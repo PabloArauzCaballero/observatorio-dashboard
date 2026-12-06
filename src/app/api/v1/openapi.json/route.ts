@@ -1,4 +1,5 @@
 import { CORS_HEADERS } from '@/lib/api-v1/auth';
+import { CATALOG_NAMES } from '@/lib/api-v1/catalogo';
 import {
   DEFAULT_BURST_PER_MINUTE,
   DEFAULT_PAGE_SIZE,
@@ -97,7 +98,7 @@ const errors = {
 const badRequest = {
   '400': {
     description:
-      'Un parámetro no es válido o falta uno obligatorio. `error` dice cuál y qué se espera de él; `parametro` lo nombra.',
+      'Un parámetro no es válido o falta uno obligatorio. `error` dice cuál y qué se espera de él; `parametro` lo nombra. Un valor que no existe en los datos (una ciudad, familia, tono, tema, región, medio, término, departamento o municipio mal escritos) también es un 400, y el `error` trae los valores que más se le parecen; las listas completas están en `/api/v1/catalogos/{nombre}`. Si el catálogo no se pudo leer en ese momento, el valor no se valida y pasa tal cual.',
     headers: quotaHeaders,
     content: errorContent,
   },
@@ -135,11 +136,27 @@ const text = (name: string, description: string, maxLength = MAX_TEXT_LENGTH) =>
   schema: { type: 'string', maxLength },
 });
 
-const list = (name: string, description: string, maxItems: number, pattern?: string) => ({
+/**
+ * `catalog` es el catálogo (`/api/v1/catalogos/{catalog}`) contra el que se
+ * valida el filtro: un valor que no existe es un 400 con sugerencias.
+ */
+const list = (name: string, description: string, maxItems: number, pattern?: string, catalog?: string) => ({
   name,
   in: 'query',
-  description: `${description} Varios valores van separados por coma (hasta ${maxItems}); uno de más o mal escrito es un 400.`,
+  description: `${description} Varios valores van separados por coma (hasta ${maxItems}); uno de más o mal escrito es un 400.${
+    catalog
+      ? ` Se valida contra \`/api/v1/catalogos/${catalog}\`: no importan mayúsculas ni tildes y un valor desconocido da un 400 con los más parecidos.`
+      : ''
+  }`,
   schema: { type: 'string', ...(pattern ? { pattern } : {}) },
+});
+
+/** Un filtro de texto que se valida contra un catálogo (los de `/api/v1/empresas`). */
+const catalogued = (name: string, description: string, catalog: string, maxLength: number) => ({
+  name,
+  in: 'query',
+  description: `${description} Se valida contra \`/api/v1/catalogos/${catalog}\`: no importan mayúsculas ni tildes y un valor desconocido da un 400 con los más parecidos.`,
+  schema: { type: 'string', maxLength },
 });
 
 const ACTUALIZADO =
@@ -188,7 +205,7 @@ const DOCUMENT = {
   info: {
     title: 'API de DatosBolivia.com',
     version: '1.0.0',
-    description: `Series (tipo de cambio, UFV, mercados, anuales de Bolivia, Banco Mundial y Banco Central), lugares, prensa, directorio de empresas y base aduanera, en JSON o CSV. Cada consulta respondida cuenta una vez contra el cupo mensual del plan, sea cual sea el tamaño de la página. Todas las rutas admiten CORS (GET y OPTIONS desde cualquier origen). Documentación: https://datosbolivia.com/servicios/api`,
+    description: `Series (tipo de cambio, UFV, mercados, anuales de Bolivia, Banco Mundial y Banco Central), lugares, prensa, directorio de empresas y base aduanera, en JSON o CSV, y los catálogos de valores de cada filtro. Cada consulta respondida cuenta una vez contra el cupo mensual del plan, sea cual sea el tamaño de la página. En CSV, una celda de texto que empieza con \`=\`, \`+\`, \`-\` o \`@\` sale con un apóstrofo delante para que una planilla no la ejecute como fórmula. Todas las rutas admiten CORS (GET y OPTIONS desde cualquier origen). Documentación: https://datosbolivia.com/servicios/api`,
   },
   servers: [{ url: 'https://datosbolivia.com' }],
   security: [{ llave: [] }],
@@ -304,8 +321,23 @@ const DOCUMENT = {
         summary: 'Lugares por ciudad y familia',
         description: `Ordenados por ciudad, familia y nombre. El plan fija cuántos lugares da una misma consulta, también recorrida por cursor (${topes}). La página que llega a ese tope trae \`siguiente\` en null, y toda página de una consulta recortada lleva el encabezado \`X-Tope-Lugares\`. Una consulta lee como máximo ${miles(EXPORT_PLACE_LIMIT)} lugares; si pasa de ahí y el plan no la recortó antes, toda página lleva \`X-Lectura-Truncada\` y conviene pedir menos ciudades o familias por consulta.`,
         parameters: [
-          { ...list('ciudad', 'Obligatorio. La ciudad, como la escribe el mapa.', 12), required: true },
-          list('familia', 'Las familias de lugares; sin ella, todas.', 60),
+          {
+            ...list(
+              'ciudad',
+              'Obligatorio. La ciudad. Las grafías que el dato trae para una misma ciudad se unifican en la canónica: `Santa Cruz`, `Municipio Santa Cruz de la Sierra` y `Santa Cruz de la Sierra` son la misma; se leen todas las grafías, ningún lugar sale dos veces y la columna `ciudad` trae la canónica.',
+              12,
+              undefined,
+              'ciudades',
+            ),
+            required: true,
+          },
+          list(
+            'familia',
+            'Las familias de lugares, con el nombre de la base (`FARMACIA`, no `Farmacias`); sin ella, todas.',
+            60,
+            undefined,
+            'familias',
+          ),
           ...paging,
         ],
         responses: {
@@ -332,11 +364,11 @@ const DOCUMENT = {
           'De la más nueva a la más vieja. Como la lectura no cuenta el total, una página llena trae `siguiente` aunque la próxima resulte vacía.',
         parameters: [
           list('anio', 'Años de cuatro cifras.', 50),
-          list('tono', 'Tonos, como en el panel de Prensa.', 50),
-          list('tema', 'Temas.', 50),
-          list('region', 'Regiones.', 50),
-          list('medio', 'Medios.', 50),
-          list('termino', 'Términos vigilados.', 50),
+          list('tono', 'Tonos, como en el panel de Prensa.', 50, undefined, 'tonos'),
+          list('tema', 'Temas; `ECONOMICOS` son todos menos el residuo `OTROS`.', 50, undefined, 'temas'),
+          list('region', 'Regiones.', 50, undefined, 'regiones'),
+          list('medio', 'Medios.', 50, undefined, 'medios'),
+          list('termino', 'Términos vigilados, por su código o por su nombre.', 50, undefined, 'terminos'),
           text('buscar', 'Texto que tiene que aparecer en el titular o la entradilla.'),
           ...paging,
         ],
@@ -370,8 +402,8 @@ const DOCUMENT = {
         summary: 'Directorio de empresas (subconjunto público del SEPREC)',
         description: 'Ordenado por departamento, municipio, nombre y registro.',
         parameters: [
-          text('departamento', 'Un departamento, como aparece en la tabla de Empresas.', 100),
-          text('municipio', 'Un municipio.', 100),
+          catalogued('departamento', 'Un departamento, como aparece en la tabla de Empresas.', 'departamentos', 100),
+          catalogued('municipio', 'Un municipio.', 'municipios', 100),
           text('buscar', 'Texto en el nombre.', 100),
           ...paging,
         ],
@@ -391,6 +423,47 @@ const DOCUMENT = {
               },
             },
             'La fecha de corte del registro.',
+          ),
+          ...badRequest,
+          ...errors,
+        },
+      },
+    },
+    '/api/v1/catalogos/{nombre}': {
+      get: {
+        summary: 'Los valores que acepta cada filtro',
+        description:
+          'Los valores que de verdad existen para un filtro, con el número de filas que tiene cada uno, de la más a la menos poblada. Con la misma llave y el mismo cupo que el resto: cada consulta cuenta una vez. Las listas se rehacen en el servidor cada cinco minutos. Los códigos del INE de `/api/v1/aduana` no están aquí: esa ruta devuelve el código y el nombre en cada fila.',
+        parameters: [
+          {
+            name: 'nombre',
+            in: 'path',
+            required: true,
+            description:
+              '`ciudades` y `familias` (filtros de `/api/v1/lugares`); `tonos`, `temas`, `regiones`, `medios` y `terminos` (de `/api/v1/prensa`); `departamentos` y `municipios` (de `/api/v1/empresas`). Otro nombre es un 400.',
+            schema: { type: 'string', enum: [...CATALOG_NAMES] },
+          },
+          ...paging,
+        ],
+        responses: {
+          '200': pageOf(
+            {
+              type: 'object',
+              description:
+                'Siempre `valor` (lo que se pasa al filtro, en su grafía canónica). Según el catálogo: `lugares` (ciudades y familias), `variantes` (ciudades: las otras grafías que el dato trae y también se aceptan, separadas por « | »), `grupo` y `ciudades` (familias), `notas` (prensa), `nombre` y `familia` (términos), `empresas` (departamentos y municipios).',
+              properties: {
+                valor: { type: 'string' },
+                lugares: { type: 'integer' },
+                variantes: { type: 'string' },
+                grupo: nullable('string'),
+                ciudades: { type: 'integer' },
+                notas: { type: 'integer' },
+                nombre: nullable('string'),
+                familia: nullable('string'),
+                empresas: { type: 'integer' },
+              },
+            },
+            'Siempre null: la lista es una lectura reciente, no una fuente con fecha.',
           ),
           ...badRequest,
           ...errors,
@@ -505,7 +578,7 @@ const DOCUMENT = {
         type: 'object',
         properties: {
           id: { type: 'string' },
-          ciudad: { type: 'string' },
+          ciudad: { type: 'string', description: 'La grafía canónica de la ciudad (`/api/v1/catalogos/ciudades`).' },
           nombre: { type: 'string' },
           grupo: { type: 'string' },
           familia: { type: 'string' },

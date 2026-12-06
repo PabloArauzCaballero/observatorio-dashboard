@@ -1,11 +1,17 @@
+import { resolveValues, type CatalogName } from '@/lib/api-v1/catalogo';
+import { catalogIndex } from '@/lib/api-v1/catalogos';
 import { encodeCursor, parseListParam, parseTextParam } from '@/lib/api-v1/contrato';
-import { OPTIONS, accept, serve } from '@/lib/api-v1/responder';
+import { BadParam, OPTIONS, accept, serve } from '@/lib/api-v1/responder';
 import { readPressPage } from '@/lib/series';
 
 /**
  * Las notas de prensa del archivo, con el mismo predicado que cuenta el panel
  * de Prensa y arma su descarga: la página se elige en la base, por año, tono,
  * tema, región, medio y término, y llega de la más nueva a la más vieja.
+ *
+ * Tono, tema, región, medio y término se validan contra el catálogo
+ * (`/api/v1/catalogos/…`): un valor que no existe es un 400 con los más
+ * cercanos, no un 200 vacío. No importan mayúsculas ni tildes.
  */
 
 export const runtime = 'nodejs';
@@ -25,23 +31,34 @@ async function newestInArchive(): Promise<string | null> {
 
 export function GET(request: Request): Promise<Response> {
   return serve(request, 'prensa', async ({ params, offset, pageSize }) => {
-    const many = (name: string, pattern?: RegExp, what?: string): string[] | undefined => {
-      const values = accept(
+    const many = (name: string, pattern?: RegExp, what?: string): string[] => {
+      return accept(
         parseListParam(name, params.get(name), {
           limit: MAX_VALUES,
           ...(pattern ? { pattern } : {}),
           ...(what ? { what } : {}),
         }),
       );
-      return values.length ? values : undefined;
     };
+    const known = async (
+      name: string,
+      catalog: CatalogName,
+      what: string,
+    ): Promise<string[] | undefined> => {
+      const asked = many(name);
+      if (asked.length === 0) return undefined;
+      const resolved = resolveValues(await catalogIndex(catalog), asked, what, `/api/v1/catalogos/${catalog}`);
+      if (!resolved.ok) throw BadParam.invalid(name, resolved.rule);
+      return resolved.canonical;
+    };
+    const years = many('anio', /^\d{4}$/u, 'un año de cuatro cifras');
     const query = {
-      year: many('anio', /^\d{4}$/u, 'un año de cuatro cifras'),
-      tone: many('tono'),
-      topic: many('tema'),
-      region: many('region'),
-      outlet: many('medio'),
-      term: many('termino'),
+      year: years.length ? years : undefined,
+      tone: await known('tono', 'tonos', 'un tono conocido'),
+      topic: await known('tema', 'temas', 'un tema conocido'),
+      region: await known('region', 'regiones', 'una región conocida'),
+      outlet: await known('medio', 'medios', 'un medio conocido'),
+      term: await known('termino', 'terminos', 'un término vigilado conocido'),
       search: accept(parseTextParam('buscar', params.get('buscar'))) || undefined,
     };
     const [{ articles }, actualizado] = await Promise.all([
