@@ -533,16 +533,26 @@ export const EXPORT_PLACE_LIMIT = 60_000;
 
 /**
  * Lo mismo que `readPlacesForExport`, diciendo además si la lectura llegó a su
- * techo de `EXPORT_PLACE_LIMIT` filas y dejó lugares fuera. Se pide una fila de
- * más para saberlo sin contar la selección entera.
+ * techo de filas y dejó lugares fuera. Se pide una fila de más para saberlo sin
+ * contar la selección entera.
+ *
+ * `limit` baja ese techo (nunca lo sube sobre `EXPORT_PLACE_LIMIT`): quien no
+ * tiene un plan se lleva quinientas filas y no hace falta leer sesenta mil para
+ * recortarlas después. Una selección por cocina se filtra por nombre *después*
+ * de la lectura, así que a esa se le lee el techo entero: recortar antes dejaría
+ * fuera lugares que sí encajan.
  */
 export async function readPlacesForExportChecked(
   cities: readonly string[],
   families: readonly string[],
+  limit: number = EXPORT_PLACE_LIMIT,
 ): Promise<{ places: Place[]; truncated: boolean }> {
   if (cities.length === 0) return { places: [], truncated: false };
   const plan = planFamilies(families);
   const { where, values } = placeScope(cities, plan.queryFamilies);
+  const readLimit = plan.cuisines
+    ? EXPORT_PLACE_LIMIT
+    : Math.min(Math.max(1, Math.floor(limit)), EXPORT_PLACE_LIMIT);
   try {
     const { rows } = await pool().query<{
       place_id: string;
@@ -569,12 +579,12 @@ export async function readPlacesForExportChecked(
        FROM ${PLACE_UNION}
        ${where}
        ORDER BY city, entity_family, name
-       LIMIT ${EXPORT_PLACE_LIMIT + 1}`,
+       LIMIT ${readLimit + 1}`,
       values,
     );
 
-    const truncated = rows.length > EXPORT_PLACE_LIMIT;
-    const places = rows.slice(0, EXPORT_PLACE_LIMIT).map((row) => ({
+    const truncated = rows.length > readLimit;
+    const places = rows.slice(0, readLimit).map((row) => ({
       placeId: row.place_id,
       name: row.name,
       city: row.city,

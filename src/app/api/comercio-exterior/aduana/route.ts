@@ -1,4 +1,6 @@
 import { jsonResponse } from '@/lib/respond';
+import { puerta } from '@/lib/rodeo';
+import { RODEO } from '@/lib/rodeo-constantes';
 import { isUnaffordableRead } from '@/lib/series';
 import { readTradeViews } from '@/lib/trade-records';
 import type { ViewSpec } from '@/lib/trade-records';
@@ -41,6 +43,13 @@ export async function GET(request: Request): Promise<Response> {
   const query = parseQuery(params);
   const specs = viewsOf(params.get('views'));
   if (!specs.length) return Response.json({ error: 'Falta views' }, { status: 400 });
+  /*
+   * Explorar es libre: cada cambio de filtro lanza varios pedidos. Lo que se
+   * frena es el ritmo de quien llama sin parar (`rodeo-constantes.ts`); con un
+   * plan vigente no hay tope, y con llave está `/api/v1/aduana`.
+   */
+  const gate = await puerta(request, RODEO.aduana);
+  if (!gate.ok) return gate.response;
   try {
     const views = await readTradeViews(query, specs);
     return jsonResponse(
