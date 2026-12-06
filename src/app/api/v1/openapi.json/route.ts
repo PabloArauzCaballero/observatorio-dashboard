@@ -98,7 +98,7 @@ const errors = {
 const badRequest = {
   '400': {
     description:
-      'Un parámetro no es válido o falta uno obligatorio. `error` dice cuál y qué se espera de él; `parametro` lo nombra. Un valor que no existe en los datos (una ciudad, familia, tono, tema, región, medio, término, departamento o municipio mal escritos) también es un 400, y el `error` trae los valores que más se le parecen; las listas completas están en `/api/v1/catalogos/{nombre}`. Si el catálogo no se pudo leer en ese momento, el valor no se valida y pasa tal cual.',
+      'Un parámetro no es válido o falta uno obligatorio. `error` dice cuál y qué se espera de él; `parametro` lo nombra. Un valor que no existe en los datos (una ciudad, familia, tono, tema, región, medio, término, departamento o municipio mal escritos) también es un 400, y el `error` trae los valores que más se le parecen; las listas completas están en `/api/v1/catalogos/{nombre}`. Esa comprobación se hace con la llave ya autorizada, así que ese 400 sí cuenta una consulta. Si el catálogo no se pudo leer en ese momento, el valor no se valida y pasa tal cual. Las grafías de departamento y municipio de `/api/v1/empresas` no se funden: si lo escrito coincide con varias (que solo difieren en mayúsculas o tildes), el 400 pide la grafía exacta del catálogo.',
     headers: quotaHeaders,
     content: errorContent,
   },
@@ -429,6 +429,30 @@ const DOCUMENT = {
         },
       },
     },
+    '/api/v1/catalogos': {
+      get: {
+        summary: 'Índice de los catálogos de valores',
+        description:
+          'Los nueve nombres que acepta `/api/v1/catalogos/{nombre}`, el filtro que valida cada uno (ruta y parámetro) y las columnas que trae. Es una lista fija: no lee la base. Cada consulta cuenta una vez.',
+        parameters: [...paging],
+        responses: {
+          '200': pageOf(
+            {
+              type: 'object',
+              properties: {
+                nombre: { type: 'string', enum: [...CATALOG_NAMES] },
+                ruta: { type: 'string' },
+                filtro: { type: 'string' },
+                columnas: { type: 'string' },
+              },
+            },
+            'Siempre null: la lista es fija.',
+          ),
+          ...badRequest,
+          ...errors,
+        },
+      },
+    },
     '/api/v1/catalogos/{nombre}': {
       get: {
         summary: 'Los valores que acepta cada filtro',
@@ -440,7 +464,7 @@ const DOCUMENT = {
             in: 'path',
             required: true,
             description:
-              '`ciudades` y `familias` (filtros de `/api/v1/lugares`); `tonos`, `temas`, `regiones`, `medios` y `terminos` (de `/api/v1/prensa`); `departamentos` y `municipios` (de `/api/v1/empresas`). Otro nombre es un 400.',
+              '`ciudades` y `familias` (filtros de `/api/v1/lugares`); `tonos`, `temas`, `regiones`, `medios` y `terminos` (de `/api/v1/prensa`); `departamentos` y `municipios` (de `/api/v1/empresas`). Otro nombre es un 404, que no cuenta consulta.',
             schema: { type: 'string', enum: [...CATALOG_NAMES] },
           },
           ...paging,
@@ -465,6 +489,11 @@ const DOCUMENT = {
             },
             'Siempre null: la lista es una lectura reciente, no una fuente con fecha.',
           ),
+          '404': {
+            description:
+              'El nombre no es uno de los nueve catálogos. `error` los lista; no cuenta consulta.',
+            content: errorContent,
+          },
           ...badRequest,
           ...errors,
         },

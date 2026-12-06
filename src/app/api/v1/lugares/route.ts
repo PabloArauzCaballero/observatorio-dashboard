@@ -1,4 +1,4 @@
-import { resolveValues } from '@/lib/api-v1/catalogo';
+import { resolveFilter, resolveValues } from '@/lib/api-v1/catalogo';
 import { catalogIndex } from '@/lib/api-v1/catalogos';
 import { breakTies, paginate, parseListParam } from '@/lib/api-v1/contrato';
 import { BadParam, OPTIONS, accept, serve } from '@/lib/api-v1/responder';
@@ -19,7 +19,16 @@ import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
  * vacío. No importan mayúsculas ni tildes, y las grafías que el dato trae para
  * una misma ciudad («Santa Cruz», «Municipio Santa Cruz de la Sierra»…) se
  * resuelven a la canónica: se leen todas, ningún lugar sale dos veces y la
- * columna `ciudad` siempre trae la canónica.
+ * columna `ciudad` siempre trae la canónica. (La equivalencia «Santa Cruz» =
+ * Santa Cruz de la Sierra está PENDIENTE DE MEDIR: ver `CITY_ALIASES`.)
+ *
+ * Los dos pasos de la validación van separados a propósito. `parseQuery` es la
+ * SINTAXIS (ciudad obligatoria, listas, largos): síncrona y sin base, es lo que
+ * `serve` de #25 corre antes de `authorize` (un 400 de sintaxis no cuenta). La
+ * resolución contra el catálogo es asíncrona y va dentro de `produce`, ya
+ * autorizada: ese 400 SÍ cuenta una consulta mientras `verify` del núcleo sume
+ * antes de leer, y `validate` no puede volverse asíncrono sin reescribir
+ * `serve`. Al rebasar sobre #25: `serve(request, 'lugares', produce, parseQuery)`.
  *
  * La lectura misma tiene un techo (`EXPORT_PLACE_LIMIT`, sesenta mil lugares).
  * Si una consulta lo pasa y el plan no la recortó antes, toda página lleva
@@ -35,28 +44,41 @@ export { OPTIONS };
 const MAX_CITIES = 12;
 const MAX_FAMILIES = 60;
 
+interface LugaresQuery {
+  cities: string[];
+  families: string[];
+}
+
+/** La sintaxis de la consulta: síncrona, sin catálogo, sin base. */
+const parseQuery = (params: URLSearchParams): LugaresQuery => {
+  const cities = accept(
+    parseListParam('ciudad', params.get('ciudad'), { limit: MAX_CITIES, maxLength: 60 }),
+  );
+  if (cities.length === 0) {
+    throw BadParam.missing('ciudad', 'una o varias ciudades separadas por coma, p. ej. «La Paz,El Alto»');
+  }
+  const families = accept(
+    parseListParam('familia', params.get('familia'), { limit: MAX_FAMILIES, maxLength: 60 }),
+  );
+  return { cities, families };
+};
+
 export function GET(request: Request): Promise<Response> {
   return serve(request, 'lugares', async ({ caller, params, offset, pageSize }) => {
-    const cities = accept(
-      parseListParam('ciudad', params.get('ciudad'), { limit: MAX_CITIES, maxLength: 60 }),
-    );
-    if (cities.length === 0) {
-      throw BadParam.missing('ciudad', 'una o varias ciudades separadas por coma, p. ej. «La Paz,El Alto»');
-    }
-    const families = accept(
-      parseListParam('familia', params.get('familia'), { limit: MAX_FAMILIES, maxLength: 60 }),
-    );
-    const [cityIndex, familyIndex] = await Promise.all([catalogIndex('ciudades'), catalogIndex('familias')]);
+    const query = parseQuery(params);
+    // La ciudad es obligatoria, así que su catálogo siempre se lee (también da la grafía canónica
+    // de cada fila); el de familias solo si se pidió alguna.
+    const cityIndex = await catalogIndex('ciudades');
     const askedCities = resolveValues(
       cityIndex,
-      cities,
+      query.cities,
       'una ciudad conocida',
       '/api/v1/catalogos/ciudades',
     );
     if (!askedCities.ok) throw BadParam.invalid('ciudad', askedCities.rule);
-    const askedFamilies = resolveValues(
-      familyIndex,
-      families,
+    const askedFamilies = await resolveFilter(
+      () => catalogIndex('familias'),
+      query.families,
       'una familia de lugares conocida',
       '/api/v1/catalogos/familias',
     );
