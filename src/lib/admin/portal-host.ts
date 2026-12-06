@@ -58,9 +58,51 @@ export function decidePortalRoute(input: {
 
   // Detrás del proxy `request.url` trae el host interno del contenedor, no el
   // que escribió la persona: la redirección se arma con el host público.
-  const proto = input.forwardedProto?.split(',')[0]?.trim() || 'https';
-  return {
-    action: 'redirect',
-    location: new URL('/admin/login', `${proto}://${forwarded}`).toString(),
-  };
+  // `X-Forwarded-Proto` solo puede ser http o https; cualquier otra cosa (un
+  // esquema inventado, texto basura) se trata como https.
+  const given = input.forwardedProto?.split(',')[0]?.trim().toLowerCase();
+  const proto = given === 'http' || given === 'https' ? given : 'https';
+  try {
+    return {
+      action: 'redirect',
+      location: new URL('/admin/login', `${proto}://${forwarded}`).toString(),
+    };
+  } catch {
+    // Un host con puerto fuera de rango o caracteres que no son de un host
+    // (`x-forwarded-host: portal.ejemplo.com:99999`) hacía lanzar `new URL` y
+    // la petición terminaba en 500. Sin una dirección válida no se redirige.
+    return { action: 'next' };
+  }
+}
+
+/** Lo que `decidePortalRoute` lee de una petición: las cabeceras y la ruta. */
+export interface PortalRequestLike {
+  headers: { get(name: string): string | null };
+  nextUrl: { pathname: string };
+}
+
+/**
+ * La decisión del portal para una petición de Next, con las cabeceras de
+ * verdad. El middleware solo traduce `redirect` a una respuesta; esta función
+ * existe para que el cableado de cabeceras tenga prueba sin cargar Next.
+ *
+ * Contrato con `/api/v1` (rama `fix/api-v1-limites`): el middleware responde
+ * ANTES el 405 de los métodos que `/api/v1` no admite
+ * (`if (path.startsWith('/api/v1') && !V1_METHODS.has(request.method)) return
+ * methodNotAllowedResponse(request.method);` como PRIMERA sentencia) y solo
+ * después llama a esta función. Aquí no hay nada que ese 405 estorbe: una ruta
+ * `/api/v1/...` en el host del portal no es del portal y se manda al acceso,
+ * igual que antes; en cualquier otro host, `next`.
+ */
+export function portalDecisionFor(
+  request: PortalRequestLike,
+  portalHost: string | undefined,
+): PortalDecision {
+  return decidePortalRoute({
+    portalHost,
+    forwardedHost: request.headers.get('x-forwarded-host'),
+    host: request.headers.get('host'),
+    pathname: request.nextUrl.pathname,
+    forwardedProto: request.headers.get('x-forwarded-proto'),
+  });
 }

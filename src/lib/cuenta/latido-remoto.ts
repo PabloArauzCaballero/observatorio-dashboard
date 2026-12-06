@@ -1,7 +1,7 @@
 import 'server-only';
 import { noticesSecret } from './avisos';
 import type { HeartbeatFinding } from './latido-puro';
-import { siteOriginFromProcess } from './origen';
+import { secretMayTravelTo, siteOriginFromProcess } from './origen';
 
 /**
  * El latido de los avisos visto desde el portal.
@@ -49,6 +49,13 @@ export async function remoteHeartbeat(): Promise<RemoteHeartbeat> {
     };
   }
   const origin = resolved.origin;
+  // El portador viaja en la cabecera: por http:// y a otra máquina quedaría a la vista de la red.
+  if (!secretMayTravelTo(origin)) {
+    return {
+      state: 'skipped',
+      reason: `SITE_ORIGIN (${origin}) es http:// y no es esta misma máquina: el portal no manda AVISOS_SECRET en claro por la red, así que no consulta el latido. Usar una dirección https:// para el sitio público o mirar el latido en ese despliegue.`,
+    };
+  }
   try {
     const response = await fetch(`${origin}/api/servicios/avisos`, {
       headers: { authorization: `Bearer ${secret}` },

@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { Panel } from '@/components/admin/panel';
 import { StateBadge, type Tone } from '@/components/admin/state-badge';
 import { checkEnvironment, configEnvFromProcess, type ConfigLevel } from '@/lib/admin/config-check';
@@ -34,15 +36,27 @@ export async function OperacionPanel() {
   const rows: Row[] = [];
 
   const roster = rosterReport();
+  // `partial`: entran los operadores válidos y se descartó alguna entrada; es «Revisar», no «Falla».
+  const rosterTone: Tone =
+    roster.state === 'ok' ? 'ok' : roster.state === 'missing' ? 'unknown' : roster.state === 'partial' ? 'warn' : 'bad';
   rows.push({
     key: 'roster',
     scope: 'Operadores de este portal',
-    tone: roster.state === 'ok' ? 'ok' : roster.state === 'missing' ? 'unknown' : 'bad',
-    label: roster.state === 'ok' ? 'Bien' : roster.state === 'missing' ? 'Sin lista' : 'Falla',
+    tone: rosterTone,
+    label:
+      roster.state === 'ok'
+        ? 'Bien'
+        : roster.state === 'missing'
+          ? 'Sin lista'
+          : roster.state === 'partial'
+            ? 'Revisar'
+            : 'Falla',
     message: roster.message,
   });
 
-  for (const finding of checkEnvironment(configEnvFromProcess())) {
+  for (const finding of checkEnvironment(configEnvFromProcess(), {
+    publicFileExists: (path) => existsSync(join(process.cwd(), 'public', path)),
+  })) {
     rows.push({
       key: `config-${finding.id}`,
       scope: 'Configuración',
@@ -53,10 +67,12 @@ export async function OperacionPanel() {
   }
 
   const remote = await remoteHeartbeat();
+  const configured = noticesAreConfigured();
   const local = heartbeatReport({
     secret: noticesSecret() !== null,
-    core: noticesAreConfigured().core,
-    mail: noticesAreConfigured().mail,
+    core: configured.core,
+    mail: configured.mail,
+    origin: configured.origin,
   });
   const beat = (scope: string, findings: readonly HeartbeatFinding[]) => {
     findings.forEach((finding, index) =>
@@ -83,10 +99,10 @@ export async function OperacionPanel() {
       message: remote.reason,
     });
     beat('Correo de este portal', mailFindings(local.snapshot));
-  } else if (noticesSecret()) {
-    // Falta el origen pero el secreto está: este proceso podría ser el que corre la tarea.
-    beat('Avisos y correo de este proceso', local.findings);
   } else {
+    // No se sabe a qué sitio preguntar (o no es seguro mandarle el secreto): se
+    // dice por qué. NO se muestran los hallazgos locales de «sin corrida»: este
+    // proceso es el portal, no el que corre la tarea, y marcaría una falla falsa.
     rows.push({
       key: 'remote',
       scope: 'Avisos a clientes',

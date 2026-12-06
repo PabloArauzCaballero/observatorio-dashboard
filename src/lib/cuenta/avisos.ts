@@ -4,7 +4,7 @@ import type { AdminSession } from '../admin/session';
 import { PLANS } from '../plans';
 import { decideNotices, noticeMail, type NoticeCandidate, type NoticeKind } from './avisos-puro';
 import { mailIsConfigured, sendMail } from './correo';
-import { siteOriginFromProcess } from './origen';
+import { linkOriginProblemFromProcess, siteOriginFromProcess } from './origen';
 
 /**
  * La corrida de avisos: lee las cuentas candidatas del núcleo, decide qué
@@ -50,9 +50,13 @@ export function noticesSecret(): string | null {
   return secret ? secret : null;
 }
 
-/** Lo que se puede correr: núcleo y correo. Sin uno de los dos, la corrida no reclama nada. */
-export function noticesAreConfigured(): { core: boolean; mail: boolean } {
-  return { core: coreIsConfigured(), mail: mailIsConfigured() };
+/**
+ * Lo que se puede correr: núcleo, correo y un origen público seguro para los
+ * enlaces. Sin uno de los tres, la corrida no reclama nada. `origin` es `false`
+ * fuera de producción sin `SITE_ORIGIN`: los enlaces apuntarían a producción.
+ */
+export function noticesAreConfigured(): { core: boolean; mail: boolean; origin: boolean } {
+  return { core: coreIsConfigured(), mail: mailIsConfigured(), origin: linkOriginProblemFromProcess() === null };
 }
 
 type Counts = Record<NoticeKind, number>;

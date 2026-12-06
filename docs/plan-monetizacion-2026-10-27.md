@@ -88,7 +88,7 @@ Navegador ──► Tablero (Next.js) ──► Núcleo (NestJS) ──► Postg
 1. **Botón «Servicios»** al lado de «Donar», con la misma presencia en la cabecera.
 2. **Página `/servicios`** (indexable): los cuatro planes, la comparación, preguntas frecuentes y cómo se paga (QR, activación en el día hábil).
 3. **Formulario de contacto** → `POST /api/servicios/contacto` → núcleo `service_inquiry`. Lleva protección contra bots: campo trampa, tiempo mínimo de llenado y 5 envíos por IP por hora.
-4. **WhatsApp y correo** desde variables (`SERVICIOS_WHATSAPP`, `SERVICIOS_CORREO`). Sin variable, el botón no aparece; nada queda en el código.
+4. **WhatsApp y correo** desde variables (`SERVICIOS_WHATSAPP`, `SERVICIOS_CORREO`), **opcionales**: si existen se muestran; si no, no aparecen ni bloquean el cobro, que es solo por Yape (QR, beneficiario y medio tienen valor por omisión en el código; ver `docs/operacion-cuentas-y-avisos.md`, sección 7). Nada del contacto queda escrito en el código.
 5. **Topes sin cuenta**:
    - `/api/export`: 500 filas por archivo, con la marca de «incompleto» que ya existe (`truncated`) y el aviso «completo con un plan».
    - Excel del directorio empresarial y demás descargas de servidor: el mismo tope.

@@ -46,10 +46,19 @@ export interface MailFailureRecord {
   status: number | null;
 }
 
+/** Peticiones a la ruta de avisos rechazadas por portador malo. Solo cuenta y hora: ni IP ni cabeceras. */
+export interface UnauthorizedRecord {
+  count: number;
+  /** ISO de la última. */
+  lastAt: string;
+}
+
 export interface HeartbeatSnapshot {
   /** ISO: cuándo arrancó este proceso. Sin corrida registrada, el reloj de la alerta parte de aquí. */
   processStartedAt: string;
   lastRun: NoticesRunRecord | null;
+  /** 401 desde que arrancó el proceso. Ausente o `null`: ninguno. */
+  unauthorized?: UnauthorizedRecord | null;
   mail: {
     lastFailure: MailFailureRecord | null;
     failuresSinceStart: number;
@@ -69,6 +78,11 @@ export interface HeartbeatConfig {
   secret: boolean;
   core: boolean;
   mail: boolean;
+  /**
+   * El enlace de los avisos tiene un origen público seguro (ver
+   * `linkOriginProblem`). Ausente se toma como que sí; `false` frena la corrida.
+   */
+  origin?: boolean;
 }
 
 const sumar = (counts: Record<string, number>): number =>
@@ -178,15 +192,26 @@ export function evaluateHeartbeat(
     });
   }
 
+  if (config.origin === false) {
+    findings.push({
+      level: 'bad',
+      message:
+        'SITE_ORIGIN no está definida y este entorno no es producción: la corrida no reclama ningún aviso, porque sus enlaces apuntarían a datosbolivia.com. Fijar SITE_ORIGIN y reiniciar.',
+    });
+  }
+
   const reference = snapshot.lastRun
     ? timeOf(snapshot.lastRun.at)
     : timeOf(snapshot.processStartedAt);
   const age = Number.isFinite(reference) ? nowMs - reference : Number.NaN;
+  const rejected = snapshot.unauthorized && snapshot.unauthorized.count > 0 ? snapshot.unauthorized : null;
   if (snapshot.lastRun === null) {
     if (Number.isFinite(age) && age > STALE_AFTER_MS) {
       findings.push({
         level: 'bad',
-        message: `Ninguna corrida de avisos desde que arrancó el proceso (${agoLabel(age)}). La tarea programada de Coolify no existe, no corre o no llega a la ruta.`,
+        message: rejected
+          ? `Ninguna corrida de avisos desde que arrancó el proceso (${agoLabel(age)}), pero la ruta SÍ recibió ${rejected.count} petición(es) con una credencial no válida (la última ${rejected.lastAt}): la tarea llega y su AVISOS_SECRET no coincide con la de esta aplicación (o es alguien más golpeando la ruta).`
+          : `Ninguna corrida de avisos desde que arrancó el proceso (${agoLabel(age)}). La tarea programada de Coolify no existe, no corre o no llega a la ruta.`,
       });
     } else {
       findings.push({
@@ -215,6 +240,13 @@ export function evaluateHeartbeat(
         message: `La última corrida no pudo mandar ${snapshot.lastRun.totals.mailFailed} correo(s); se reintentan en la hora siguiente.`,
       });
     }
+  }
+
+  if (rejected && snapshot.lastRun !== null) {
+    findings.push({
+      level: 'warn',
+      message: `La ruta de avisos rechazó ${rejected.count} petición(es) por credencial no válida desde el arranque (la última ${rejected.lastAt}). Si la tarea programada corre bien, es alguien más golpeando la ruta.`,
+    });
   }
 
   findings.push(...mailFindings(snapshot, now));

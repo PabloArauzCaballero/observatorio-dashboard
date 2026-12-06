@@ -186,3 +186,40 @@ test('agoLabel', () => {
   assert.equal(agoLabel(3 * HORA), 'hace 3 h');
   assert.equal(agoLabel(72 * HORA), 'hace 3 días');
 });
+
+/* ----------------- 401 contados y origen no seguro (revisión R6) ----------------- */
+
+const SIN_CORRIDA = { processStartedAt: hace(5 * HORA), lastRun: null, mail: { lastFailure: null, failuresSinceStart: 0, lastSuccessAt: null } };
+
+test('sin corrida pero con 401: dice que la tarea llega con otra clave, no que «no llega»', () => {
+  const sin = evaluateHeartbeat(SIN_CORRIDA, TODO_BIEN, AHORA);
+  assert.match(sin[0].message, /no existe, no corre o no llega/);
+  const con = evaluateHeartbeat(
+    { ...SIN_CORRIDA, unauthorized: { count: 7, lastAt: hace(10 * 60 * 1000) } },
+    TODO_BIEN,
+    AHORA,
+  );
+  assert.equal(con[0].level, 'bad');
+  assert.match(con[0].message, /SÍ recibió 7 petición/);
+  assert.match(con[0].message, /AVISOS_SECRET no coincide/);
+  assert.doesNotMatch(con[0].message, /no llega a la ruta/);
+});
+
+test('con una corrida buena y 401 sueltos: solo una advertencia, sin bajar a falla', () => {
+  const findings = evaluateHeartbeat(
+    { ...SIN_CORRIDA, lastRun: corrida(), unauthorized: { count: 3, lastAt: hace(HORA) } },
+    TODO_BIEN,
+    AHORA,
+  );
+  assert.equal(worstLevel(findings), 'warn');
+  assert.match(findings.find((f) => f.level === 'warn').message, /rechazó 3 petición/);
+});
+
+test('origin: false frena la corrida y se dice; ausente o true no dice nada', () => {
+  const base = { ...SIN_CORRIDA, lastRun: corrida() };
+  const frenada = evaluateHeartbeat(base, { ...TODO_BIEN, origin: false }, AHORA);
+  assert.equal(frenada[0].level, 'bad');
+  assert.match(frenada[0].message, /SITE_ORIGIN/);
+  assert.equal(worstLevel(evaluateHeartbeat(base, TODO_BIEN, AHORA)), 'ok');
+  assert.equal(worstLevel(evaluateHeartbeat(base, { ...TODO_BIEN, origin: true }, AHORA)), 'ok');
+});

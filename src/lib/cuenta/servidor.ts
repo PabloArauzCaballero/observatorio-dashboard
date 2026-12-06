@@ -4,7 +4,7 @@ import { callCore, type CoreResult } from '../admin/core-client';
 import type { AdminSession } from '../admin/session';
 import { PLANS, type Plan } from '../plans';
 import { mailIsConfigured, sendMail } from './correo';
-import { siteOriginFromProcess } from './origen';
+import { linkOriginProblemFromProcess, siteOriginFromProcess } from './origen';
 import {
   CUENTA_COOKIE,
   CUENTA_TTL_SECONDS,
@@ -436,6 +436,13 @@ export function recordUsage(accountId: string, usageKind: UsageKind, amount = 1)
  * Es el mismo resolvedor que usan el portal y los avisos (`./origen`).
  */
 export const publicSiteOrigin = (): string => siteOriginFromProcess().origin;
+
+/**
+ * Por qué no se puede emitir un enlace al cliente ahora, o `null`: fuera de
+ * producción y sin `SITE_ORIGIN` el enlace apuntaría a producción. Se consulta
+ * ANTES de pedir el token al núcleo (emitirlo anula el anterior).
+ */
+export const linkOriginProblem = (): string | null => linkOriginProblemFromProcess();
 
 /** Si este despliegue puede mandar correos: Resend y un remitente. */
 export { mailIsConfigured };

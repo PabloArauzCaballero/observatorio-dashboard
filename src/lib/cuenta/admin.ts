@@ -4,7 +4,7 @@ import { callCore, type CoreResult } from '../admin/core-client';
 import { currentSession, mutationIsAuthentic, type AdminSession } from '../admin/session';
 import { linkMail } from './avisos-puro';
 import { mailIsConfigured, sendMail } from './correo';
-import { siteOriginFromProcess } from './origen';
+import { linkOriginProblemFromProcess, siteOriginFromProcess } from './origen';
 import {
   activationLink,
   type AccountSummary,
@@ -170,11 +170,24 @@ export const issueToken = (session: AdminSession, id: string, purpose: 'ACTIVATE
  * siempre que no sea el del portal (`ADMIN_HOST`): un enlace al dominio del
  * portal llevaría al cliente al formulario de los operadores.
  */
+const requestAddress = (request: Request) => ({
+  host: request.headers.get('x-forwarded-host') ?? request.headers.get('host'),
+  proto: request.headers.get('x-forwarded-proto'),
+});
+
 export function publicOrigin(request: Request): string {
-  return siteOriginFromProcess({
-    host: request.headers.get('x-forwarded-host') ?? request.headers.get('host'),
-    proto: request.headers.get('x-forwarded-proto'),
-  }).origin;
+  return siteOriginFromProcess(requestAddress(request)).origin;
+}
+
+/**
+ * La respuesta que rechaza emitir un enlace si este entorno no puede dar un
+ * origen seguro (fuera de producción y sin `SITE_ORIGIN`), o `null` si puede.
+ * Se consulta ANTES de crear la cuenta o emitir el token: ambos se harían en el
+ * núcleo y un enlace a producción no sirve para una cuenta de este entorno.
+ */
+export function linkOriginRefusal(request: Request): Response | null {
+  const problem = linkOriginProblemFromProcess(requestAddress(request));
+  return problem ? adminError(503, 'ORIGIN_NOT_CONFIGURED', problem) : null;
 }
 
 export function linkFor(request: Request, token: string): string {

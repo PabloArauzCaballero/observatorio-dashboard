@@ -10,8 +10,11 @@ import { test } from 'node:test';
 
 import {
   DEFAULT_SITE_ORIGIN,
+  isProductionDeployment,
+  linkOriginProblem,
   normalizeOrigin,
   resolveSiteOrigin,
+  secretMayTravelTo,
 } from '../../src/lib/cuenta/origen.ts';
 
 const PRODUCCION = 'https://datosbolivia.com';
@@ -156,4 +159,55 @@ test('en test el enlace nunca apunta a producción si SITE_ORIGIN está fijada',
       PRODUCCION,
     );
   }
+});
+
+/* ------------------- Enlaces fuera de producción: falla cerrado ------------------- */
+
+test('isProductionDeployment: NODE_ENV=production y sin etiqueta, o con etiqueta de producción', () => {
+  assert.equal(isProductionDeployment({}), false);
+  assert.equal(isProductionDeployment({ NODE_ENV: 'development' }), false);
+  assert.equal(isProductionDeployment({ NODE_ENV: 'production' }), true);
+  assert.equal(isProductionDeployment({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: ' ' }), true);
+  for (const label of ['producción', 'produccion', 'Production', 'PROD']) {
+    assert.equal(isProductionDeployment({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: label }), true, label);
+  }
+  for (const label of ['test', 'dev', 'staging', 'por confirmar']) {
+    assert.equal(isProductionDeployment({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: label }), false, label);
+  }
+});
+
+test('linkOriginProblem: solo el origen predeterminado fuera de producción es un problema', () => {
+  const porOmision = resolveSiteOrigin({});
+  assert.match(linkOriginProblem(porOmision, { NODE_ENV: 'development' }), /SITE_ORIGIN/);
+  assert.match(
+    linkOriginProblem(porOmision, { NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: 'test' }),
+    /https:\/\/datosbolivia\.com/,
+  );
+  // En producción el predeterminado ES el origen correcto.
+  assert.equal(linkOriginProblem(porOmision, { NODE_ENV: 'production' }), null);
+  // Con variable válida, en cualquier entorno.
+  const fijada = resolveSiteOrigin({ SITE_ORIGIN: 'https://test.datosbolivia.com' });
+  assert.equal(linkOriginProblem(fijada, { NODE_ENV: 'development' }), null);
+  // El host del operador (fuera del portal) tampoco es el predeterminado.
+  const deLaPeticion = resolveSiteOrigin({ ADMIN_HOST: 'portal.x.com' }, { host: 'test.x.com' });
+  assert.equal(deLaPeticion.source, 'request');
+  assert.equal(linkOriginProblem(deLaPeticion, { NODE_ENV: 'development' }), null);
+  // Desde el host del portal sin variable: predeterminado, y fuera de producción se rechaza.
+  const delPortal = resolveSiteOrigin({ ADMIN_HOST: 'portal.x.com' }, { host: 'portal.x.com' });
+  assert.equal(delPortal.source, 'default');
+  assert.ok(linkOriginProblem(delPortal, { NODE_ENV: 'development' }));
+});
+
+test('secretMayTravelTo: https siempre; http solo hacia esta máquina', () => {
+  assert.equal(secretMayTravelTo('https://test.datosbolivia.com'), true);
+  assert.equal(secretMayTravelTo('https://161.97.85.216:8443'), true);
+  assert.equal(secretMayTravelTo('http://localhost:3000'), true);
+  assert.equal(secretMayTravelTo('http://127.0.0.1:3050'), true);
+  assert.equal(secretMayTravelTo('http://[::1]:3000'), true);
+  // La IP cruda de Contabo por http: el secreto iría en claro por la red.
+  assert.equal(secretMayTravelTo('http://161.97.85.216:3050'), false);
+  assert.equal(secretMayTravelTo('http://test.datosbolivia.com'), false);
+  assert.equal(secretMayTravelTo('http://127.0.0.1.evil.example'), false);
+  assert.equal(secretMayTravelTo('ftp://localhost'), false);
+  assert.equal(secretMayTravelTo('no es una dirección'), false);
 });
