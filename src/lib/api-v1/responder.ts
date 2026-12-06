@@ -1,5 +1,5 @@
 import 'server-only';
-import { runInScope, ScopeAborted, ScopeBusy } from '@/lib/db-scope';
+import { QuerySlots, runInScope, ScopeAborted, ScopeBusy } from '@/lib/db-scope';
 import { jsonResponse } from '@/lib/respond';
 import { CORS_HEADERS, apiError, authorize, type ApiCaller } from './auth';
 import {
@@ -14,7 +14,7 @@ import {
   type CsvValue,
   type Parsed,
 } from './contrato';
-import { API_V1_LIMITS } from './limites';
+import { API_V1_LIMITS, RequestDeadline, withDeadline } from './limites';
 
 /**
  * El recorrido común de toda ruta de `/api/v1`: leer y validar los parámetros,
@@ -22,9 +22,16 @@ import { API_V1_LIMITS } from './limites';
  * encabezados de cupo.
  *
  * Los parámetros se validan ANTES de autorizar (y por tanto de contar cupo):
- * un pedido mal escrito da 400 sin gastar una consulta del plan. Lo que la ruta
- * valida sin necesitar el plan ni la base va en su `validate`; lo que necesita
- * leer la base (un código que no existe) sigue siendo un error de `produce`.
+ * un pedido mal escrito da 400 —y un código de serie sin forma válida, 404—
+ * sin gastar una consulta del plan. Lo que la ruta valida sin necesitar el plan
+ * ni la base va en su `validate` (que lanza `BadParam` o `NotFound`); lo que
+ * necesita leer la base (una serie con forma válida que no existe, un 400 que
+ * solo la base puede juzgar) sigue siendo un error de `produce`, y ESE sí
+ * cuenta: el núcleo suma la consulta al verificar la llave, antes de leer
+ * (DIN-07, abierto en el núcleo). Por la misma razón cuentan el 503 (base
+ * ocupada o plazo agotado) y el 499 (el cliente cortó). Solo no cuentan los
+ * rechazos anteriores a la verificación: llave, `validate`, ritmo y, para una
+ * llave recordada, concurrencia.
  *
  * La ruta solo dice qué filas son y de dónde salen; el contrato —la forma
  * `{data, siguiente, fuente, actualizado}`, los errores, el registro— se
@@ -108,14 +115,26 @@ function badRequest(error: BadParam, headers: Record<string, string>): Response 
 /** Lo que la base contestó fuera de plazo (`statement_timeout`), según PostgreSQL. */
 const QUERY_CANCELED = '57014';
 
+/**
+ * Cuántas consultas con ámbito corren a la vez en todo el proceso (las
+ * conexiones del pool que la API puede tener ocupadas). En `globalThis` por lo
+ * mismo que el tope de pedidos: Next puede cargar este módulo más de una vez.
+ */
+const slotHolder = globalThis as unknown as { __apiV1Slots?: QuerySlots };
+const querySlots = (slotHolder.__apiV1Slots ??= new QuerySlots(API_V1_LIMITS.concurrentQueries));
+
+/** Lo que `validate` de una ruta recibe: los parámetros de la consulta. */
+export type Validate<Q> = (query: URLSearchParams) => Q;
+
 export async function serve<Q = undefined>(
   request: Request,
   route: string,
   produce: (page: PageRequest<Q>) => Promise<ApiPage>,
-  validate?: (params: URLSearchParams) => Q,
+  validate?: Validate<Q>,
 ): Promise<Response> {
   const params = new URL(request.url).searchParams;
-  let invalid: BadParam | null = null;
+  // Lo que se rechaza antes de autorizar: gratis, y lleva el cupo de la última consulta, si se conoce.
+  let refused: BadParam | NotFound | null = null;
   let format: 'json' | 'csv' = 'json';
   let pageSize = 0;
   let offset = 0;
@@ -126,14 +145,22 @@ export async function serve<Q = undefined>(
     offset = accept(parseCursorParam(params.get('cursor')));
     if (validate) query = validate(params);
   } catch (error) {
-    if (!(error instanceof BadParam)) throw error;
-    invalid = error;
+    if (error instanceof BadParam || error instanceof NotFound) refused = error;
+    else {
+      // Un `validate` que revienta es un defecto de la ruta, no del pedido: JSON, no el 500 vacío de Next.
+      console.error(`[observatorio] api-v1 ${route}: la validación falló`, error);
+      return apiError(500, 'Error interno al validar el pedido.', {});
+    }
   }
 
-  // El 400 previo no cuenta: lleva el cupo de la última consulta respondida, si se conoce.
   const auth = await authorize(request, {
     heavy: true,
-    precheck: (quota) => (invalid ? badRequest(invalid, quota) : null),
+    precheck: (quota) => {
+      if (!refused) return null;
+      return refused instanceof NotFound
+        ? apiError(404, refused.message, quota)
+        : badRequest(refused, quota);
+    },
   });
   if (!auth.ok) return auth.response;
   const { caller } = auth;
@@ -142,17 +169,32 @@ export async function serve<Q = undefined>(
   try {
     // El pedido ya se cortó (el cliente se fue mientras esperaba): no se lee nada.
     if (request.signal.aborted) throw new ScopeAborted();
-    page = await runInScope(
-      {
-        timeoutMs: API_V1_LIMITS.queryTimeoutMs,
-        acquireMs: API_V1_LIMITS.poolAcquireMs,
-        signal: request.signal,
-      },
-      () => produce({ caller, params, offset, pageSize, query }),
+    // Con tope de tiempo de punta a punta: si `produce` no termina, el pedido
+    // responde 503 igual y el `finally` devuelve el lugar de concurrencia.
+    page = await withDeadline(
+      { ms: API_V1_LIMITS.requestTimeoutMs, signal: request.signal },
+      (signal) =>
+        runInScope(
+          {
+            timeoutMs: API_V1_LIMITS.queryTimeoutMs,
+            acquireMs: API_V1_LIMITS.poolAcquireMs,
+            signal,
+            slots: querySlots,
+          },
+          () => produce({ caller, params, offset, pageSize, query }),
+        ),
     );
   } catch (error) {
     if (error instanceof BadParam) return badRequest(error, caller.headers);
     if (error instanceof NotFound) return apiError(404, error.message, caller.headers);
+    if (error instanceof RequestDeadline) {
+      console.warn(`[observatorio] api-v1 ${route}: el pedido pasó del tiempo máximo`);
+      return apiError(
+        503,
+        `La consulta pasó de ${API_V1_LIMITS.requestTimeoutMs / 1000} segundos. Conviene acotarla con filtros o pedir páginas más chicas.`,
+        { ...caller.headers, 'Retry-After': '30' },
+      );
+    }
     if (error instanceof ScopeAborted) {
       return apiError(
         499,

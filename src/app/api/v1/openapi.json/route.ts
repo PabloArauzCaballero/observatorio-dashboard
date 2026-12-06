@@ -49,7 +49,7 @@ const quotaHeaders = {
     schema: { type: 'integer', minimum: 0 },
   },
   'X-Cupo-Reinicio': {
-    description: 'Día en que el cupo vuelve a cero: el primer día del mes siguiente, a medianoche UTC.',
+    description: 'Día en que el cupo vuelve a cero: el primer día del mes siguiente, a medianoche hora de La Paz (UTC-4, las 04:00 UTC).',
     schema: { type: 'string', format: 'date' },
   },
 };
@@ -82,14 +82,25 @@ const errors = {
     content: errorContent,
   },
   '429': {
-    description: `Tres causas, distinguibles por el campo \`error\`. Llaves rechazadas: más de ${FAILED_KEYS_PER_WINDOW} llaves mal escritas, desconocidas o revocadas desde una misma dirección en diez minutos; no se pregunta al núcleo hasta que pase \`Retry-After\` (una llave aceptada en el último minuto no se frena por esto). Ritmo: más consultas por minuto de las que admite el plan (${porMinuto}); una llave que el sitio todavía no verificó en el último minuto va con ${DEFAULT_BURST_PER_MINUTE}. Un pedido frenado por ritmo no llega al núcleo ni descuenta cupo. Cupo: se agotó el cupo mensual; \`Retry-After\` cuenta hasta el reinicio y el campo \`planes\` lleva a Servicios.`,
+    description: `Cuatro causas, distinguibles por el campo \`error\`. Llaves rechazadas: más de ${FAILED_KEYS_PER_WINDOW} llaves mal escritas, desconocidas o revocadas desde una misma dirección en diez minutos (la misma llave repetida cuenta a ritmo menor); no se pregunta al núcleo hasta que pase \`Retry-After\` (una llave que el núcleo aceptó en las últimas horas no se frena por esto). Concurrencia: la misma llave ya tiene una consulta de datos en curso (se atiende una a la vez); no descuenta cupo. Ritmo: más consultas por minuto de las que admite el plan (${porMinuto}); una llave que el sitio todavía no verificó en el último minuto va con ${DEFAULT_BURST_PER_MINUTE}. Un pedido frenado por ritmo no llega al núcleo ni descuenta cupo. Cupo: se agotó el cupo mensual; \`Retry-After\` cuenta hasta el reinicio y el campo \`planes\` lleva a Servicios.`,
     headers: { ...quotaHeaders, ...retryAfter },
     content: errorContent,
   },
   '503': {
     description:
-      'El servicio de cuentas (Retry-After: 30) o la base de datos (Retry-After: 60) no respondieron. No es un error de la llave.',
+      'No es un error de la llave. Causas: el servicio de cuentas no respondió (Retry-After: 30; no cuenta cupo); el servicio atiende ya el máximo de consultas pesadas (no descuenta cupo si la llave ya estaba reconocida); no hubo conexión libre a la base (Retry-After: 5), la lectura falló (Retry-After: 60) o la consulta pasó de 25 segundos (Retry-After: 30). Estos tres últimos SÍ cuentan cupo si el servicio de cuentas ya había verificado la llave: la consulta se suma al verificar, antes de leer.',
     headers: { ...quotaHeaders, ...retryAfter },
+    content: errorContent,
+  },
+  '404': {
+    description:
+      'La ruta no existe en la API, o el código de serie no tiene la forma `fuente.clave`: no cuentan cupo. Un código con forma válida que no está en el catálogo también es 404, pero solo se descubre leyendo y sí cuenta.',
+    headers: quotaHeaders,
+    content: errorContent,
+  },
+  '405': {
+    description: 'Método distinto de GET, HEAD u OPTIONS: la API es de solo lectura. `Allow` lo dice.',
+    headers: { Allow: { description: 'Los métodos que la API admite.', schema: { type: 'string' } } },
     content: errorContent,
   },
 };
@@ -265,7 +276,7 @@ const DOCUMENT = {
     '/api/v1/series/{codigo}': {
       get: {
         summary: 'Observaciones de una serie',
-        description: 'De la más vieja a la más nueva. Un código que no está en el catálogo es un 400.',
+        description: 'De la más vieja a la más nueva. Un código que no está en el catálogo, o sin la forma `fuente.clave`, es un 404 (el segundo sin gastar cupo).',
         parameters: [
           {
             name: 'codigo',

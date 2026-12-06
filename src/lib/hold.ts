@@ -1,4 +1,5 @@
 import 'server-only';
+import { outsideScope } from './db-scope';
 
 /**
  * Una lectura del corpus, calculada una vez y sostenida unos minutos.
@@ -81,7 +82,8 @@ function store(key: string, build: () => Promise<unknown>, now: number): Entry {
     build,
     value: Promise.resolve(),
   };
-  entry.value = build().then(
+  // Fuera del ámbito de `/api/v1`: la lectura es de todos, no del pedido que la pidió primero.
+  entry.value = outsideScope(build).then(
     (value) => {
       entry.settled = true;
       return value;
@@ -107,8 +109,7 @@ function renew(key: string, entry: Entry): Promise<void> {
   if (entry.renewing) return Promise.resolve();
   entry.renewing = true;
   const started = Date.now();
-  return entry
-    .build()
+  return outsideScope(entry.build)
     .then((value) => {
       if (HELD.get(key) !== entry) return;
       entry.value = Promise.resolve(value);
@@ -149,7 +150,7 @@ let turning = false;
  */
 function keepFresh(): void {
   if (clock) return;
-  clock = setInterval(() => void turn(), HOLD_MS);
+  clock = outsideScope(() => setInterval(() => void turn(), HOLD_MS));
   clock.unref?.();
 }
 

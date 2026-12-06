@@ -18,7 +18,8 @@ const ventanas = new Map<string, Map<string, number[]>>();
  * según cuántos proxies haya— está en `client-address.ts`.
  *
  * `PROXY_SALTOS` es cuántos proxies propios hay delante del tablero. Se declara
- * en `docker-compose.coolify.yml` (1 por omisión: un solo proxy).
+ * en `docker-compose.coolify.yml` (1 por omisión: un solo proxy; 0 si el puerto
+ * se publica sin proxy: no se lee ninguna cabecera).
  */
 export function clientIp(request: Request): string {
   return clientAddress(request.headers, proxyHops(process.env.PROXY_SALTOS));

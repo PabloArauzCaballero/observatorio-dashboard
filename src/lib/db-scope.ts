@@ -25,8 +25,75 @@ export interface QueryScope {
   acquireMs: number;
   /** El pedido que originó las consultas: si se corta, se cancelan. */
   signal?: AbortSignal;
+  /**
+   * Cuántas consultas del proceso pueden correr a la vez: las conexiones del
+   * pool que el ámbito puede tener ocupadas. Sin él, sin tope propio.
+   */
+  slots?: QuerySlots;
   /** Verdadero cuando el ámbito terminó: lo que quede corriendo ya no lo usa. */
   closed: boolean;
+}
+
+/**
+ * Un número de lugares que se piden y se devuelven, con espera acotada.
+ *
+ * Es el tope de CONEXIONES de las consultas con ámbito: el tope de pedidos
+ * (`ConcurrencyGate`) no lo es, porque un pedido abre varias consultas a la vez.
+ * Los que esperan se atienden por orden de llegada.
+ */
+export class QuerySlots {
+  private readonly size: number;
+  private free: number;
+  private readonly waiting: Array<() => void> = [];
+
+  constructor(size: number) {
+    this.size = size;
+    this.free = size;
+  }
+
+  /** Un lugar, o `ScopeBusy` si no queda ninguno en `waitMs`. Devuelve cómo soltarlo. */
+  async take(waitMs: number): Promise<() => void> {
+    if (this.free > 0) {
+      this.free -= 1;
+      return this.giver();
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let wake: (() => void) | undefined;
+    const turn = new Promise<void>((resolve) => {
+      wake = resolve;
+      this.waiting.push(resolve);
+    });
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new ScopeBusy()), waitMs);
+    });
+    try {
+      // `release` le pasa el lugar directo a quien espera: `free` no sube.
+      await Promise.race([turn, expired]);
+    } catch (error) {
+      const at = wake ? this.waiting.indexOf(wake) : -1;
+      if (at >= 0) this.waiting.splice(at, 1);
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    return this.giver();
+  }
+
+  private giver(): () => void {
+    let given = false;
+    return () => {
+      if (given) return;
+      given = true;
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.free = Math.min(this.size, this.free + 1);
+    };
+  }
+
+  /** Lugares ocupados ahora mismo. */
+  get busy(): number {
+    return this.size - this.free;
+  }
 }
 
 const storage = new AsyncLocalStorage<QueryScope>();
@@ -40,7 +107,12 @@ const storage = new AsyncLocalStorage<QueryScope>();
  * ya respondió.
  */
 export function runInScope<T>(
-  options: { timeoutMs: number; acquireMs: number; signal?: AbortSignal | undefined },
+  options: {
+    timeoutMs: number;
+    acquireMs: number;
+    signal?: AbortSignal | undefined;
+    slots?: QuerySlots | undefined;
+  },
   work: () => Promise<T>,
 ): Promise<T> {
   const scope: QueryScope = {
@@ -48,6 +120,7 @@ export function runInScope<T>(
     acquireMs: options.acquireMs,
     closed: false,
     ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.slots ? { slots: options.slots } : {}),
   };
   return storage.run(scope, async () => {
     try {
@@ -56,6 +129,23 @@ export function runInScope<T>(
       scope.closed = true;
     }
   });
+}
+
+/**
+ * Corre `build` FUERA de cualquier ámbito, también en todo lo que arranque
+ * (promesas, temporizadores).
+ *
+ * Para lo que se comparte entre pedidos: la lectura sostenida de `held`, su
+ * renovación y el reloj que la renueva, y la memoria de `trade-records`. Una
+ * lectura así se construye una vez y la esperan visitantes del sitio y de la
+ * API por igual. Si naciera dentro del ámbito del primer pedido —uno de la API—
+ * heredaría su tope de diez segundos, su espera de conexión y su señal, y el
+ * visitante que espera la misma promesa recibiría el `ScopeAborted` o el 57014
+ * de un pedido que no era suyo. Fuera del ámbito corre con el pool del sitio,
+ * como si la hubiera pedido el sitio.
+ */
+export function outsideScope<T>(build: () => T): T {
+  return storage.exit(build);
 }
 
 /** El ámbito vigente, o `undefined` si no hay uno o ya se cerró. */
@@ -127,10 +217,18 @@ async function acquire(pool: ScopedPool, acquireMs: number): Promise<ScopedClien
  * Si el pedido se corta mientras la consulta corre, se pide a PostgreSQL que
  * la cancele (`pg_cancel_backend`) y la conexión se destruye en vez de volver
  * al pool: una cancelación que llegara tarde no puede alcanzar la consulta de
- * otro pedido. Lo que `held` comparta entre pedidos corre con el ámbito del
- * primero que lo pidió, así que la cancelación de un pedido de la API puede
- * cortar una lectura compartida en curso; falla ese pedido y se rehace en el
- * siguiente, no se sirve nada a medias.
+ * otro pedido. Lo que se comparte entre pedidos (`held`, `remembered`) NO corre
+ * aquí: se construye con `outsideScope`, y la cancelación de un pedido de la
+ * API no la toca.
+ *
+ * Límites que esto no cierra:
+ *  - `pg_cancel_backend` se pide por el mismo pool: si el sitio lo tiene
+ *    lleno, la cancelación espera conexión. El `statement_timeout` local sigue
+ *    siendo el techo de la consulta.
+ *  - `pool.connect()` no se puede cancelar: un pedido que se rinde por
+ *    `acquireMs` deja su petición en la cola de `pg` hasta que haya conexión
+ *    (la conexión que llega se devuelve al instante). El lugar de
+ *    `QuerySlots` sí se suelta al rendirse.
  */
 export async function scopedQuery(
   pool: ScopedPool,
@@ -138,9 +236,18 @@ export async function scopedQuery(
   args: unknown[],
 ): Promise<unknown> {
   if (scope.signal?.aborted) throw new ScopeAborted();
-  const client = await acquire(pool, scope.acquireMs);
+  // Primero el lugar del proceso (cuántas conexiones puede tener la API), luego la conexión.
+  const giveSlot = scope.slots ? await scope.slots.take(scope.acquireMs) : () => undefined;
+  let client: ScopedClient;
+  try {
+    client = await acquire(pool, scope.acquireMs);
+  } catch (error) {
+    giveSlot();
+    throw error;
+  }
   if (scope.signal?.aborted) {
     client.release();
+    giveSlot();
     throw new ScopeAborted();
   }
   const ms = Math.max(1, Math.trunc(scope.timeoutMs));
@@ -169,5 +276,6 @@ export async function scopedQuery(
   } finally {
     scope.signal?.removeEventListener('abort', onAbort);
     client.release(broken || aborted);
+    giveSlot();
   }
 }

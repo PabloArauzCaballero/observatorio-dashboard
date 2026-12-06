@@ -1,5 +1,6 @@
 import 'server-only';
 import { pool } from './db';
+import { outsideScope } from './db-scope';
 import { HS_CHAPTERS } from './trade-names';
 import { sentenced, titled } from './trade-text';
 import { aggregateSql } from './trade-records-sql';
@@ -57,7 +58,8 @@ function remembered<T>(key: string, build: () => Promise<T>): Promise<T> {
   const now = Date.now();
   const hit = cache.get(key);
   if (hit && now - hit.at < TTL_MS) return hit.value as Promise<T>;
-  const value = build();
+  // Fuera del ámbito de `/api/v1`: la espera la comparten el sitio y la API.
+  const value = outsideScope(build);
   cache.set(key, { at: now, value });
   value.catch(() => cache.delete(key));
   while (cache.size > MAX_ENTRIES) cache.delete(cache.keys().next().value as string);
