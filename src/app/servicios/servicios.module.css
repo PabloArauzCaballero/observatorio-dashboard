@@ -478,7 +478,7 @@
   width: 11rem;
   height: 11rem;
   /* Blanco fijo, también en el tema oscuro: un QR sobre fondo oscuro no se lee. */
-  background: #fff;
+  background: white;
   padding: 0.35rem;
   border: 1px solid var(--rule);
 }

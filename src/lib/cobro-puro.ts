@@ -6,10 +6,12 @@
  * Puro, para usarlo en el servidor, en el navegador y con `node --test`; por
  * eso los planes llegan como argumento y de `./plans` solo se importan tipos.
  *
- * Ningún dato de pago vive en el código: el QR, el beneficiario, el banco, el
- * WhatsApp y el correo de ventas salen de variables de entorno. Si falta una,
- * `pagoEstado` lo dice y la página escribe «Pago en configuración» en lugar de
- * inventar un dato.
+ * El único medio de pago es Yape. Quien paga necesita el QR, el beneficiario,
+ * el medio, el monto y el código de pedido; WhatsApp y correo son opcionales.
+ * Los tres datos obligatorios traen un valor por defecto en el código, que una
+ * variable de entorno puede reemplazar. Si el QR es un archivo del sitio y no
+ * está, `pagoEstado` lo dice y la página escribe «Pago en configuración» en
+ * lugar de dibujar una imagen rota.
  */
 
 import type { Plan } from './plans';
@@ -57,23 +59,28 @@ export function isOrderCode(texto: string): boolean {
 
 /* ------------------------------------------------------ datos de pago */
 
-/** Las variables de entorno con los datos de pago, en el orden en que se piden. */
-export const PAGO_VARIABLES = [
-  'SERVICIOS_QR_URL',
-  'SERVICIOS_PAGO_BENEFICIARIO',
-  'SERVICIOS_PAGO_BANCO',
-  'SERVICIOS_WHATSAPP',
-  'SERVICIOS_CORREO',
-] as const;
+/** Lo que el sitio muestra si el despliegue no pone otra cosa. */
+export const PAGO_DEFAULTS = {
+  qrUrl: '/cobro/yape-qr-tarjeta.png',
+  beneficiario: 'Pablo Arauz Caballero',
+  medio: 'Yape',
+} as const;
+
+/** Variables con valor por defecto: reemplazarlas es opcional, pero si se ponen deben ser válidas. */
+export const PAGO_VARIABLES = ['SERVICIOS_QR_URL', 'SERVICIOS_PAGO_BENEFICIARIO', 'SERVICIOS_PAGO_MEDIO'] as const;
+
+/** Variables que solo agregan una vía de contacto: sin ellas el bloque no las nombra. */
+export const PAGO_VARIABLES_OPCIONALES = ['SERVICIOS_WHATSAPP', 'SERVICIOS_CORREO'] as const;
 
 export interface PagoDatos {
-  /** Ruta pública (`/qr-cobro.png`) o https de la imagen del QR de cobro. */
+  /** Ruta pública (`/cobro/yape-qr-tarjeta.png`) o https de la imagen del QR de cobro. */
   qrUrl: string;
   beneficiario: string;
-  banco: string;
-  /** Solo dígitos, con el prefijo del país: `59170000000`. */
-  whatsapp: string;
-  correo: string;
+  /** El medio que se nombra al cliente: «Yape». */
+  medio: string;
+  /** Solo dígitos, con el prefijo del país (`59170000000`), o `null` si no hay WhatsApp. */
+  whatsapp: string | null;
+  correo: string | null;
 }
 
 export type PagoEstado =
@@ -93,26 +100,63 @@ export function qrUrlValida(valor: string): boolean {
 }
 
 /**
- * Los datos de pago que el despliegue tiene configurados. Con que falte o sea
- * inválida una de las cinco, el pago no se habilita: media configuración es
- * peor que ninguna, porque el cliente vería un QR sin beneficiario o un
- * beneficiario sin QR. `faltan` nombra las variables para el operador.
+ * La ruta de un QR del sitio, relativa a `public/` (`cobro/yape-qr-tarjeta.png`),
+ * o `null` si el QR es una dirección https o la ruta intenta salirse de `public/`.
+ * Es lo que el servidor busca en disco; la búsqueda no vive aquí para que esta
+ * función se pruebe sin tocar archivos.
  */
-export function pagoEstado(env: Entorno): PagoEstado {
-  const qrUrl = (env['SERVICIOS_QR_URL'] ?? '').trim();
-  const beneficiario = sinControl(env['SERVICIOS_PAGO_BENEFICIARIO'] ?? '').slice(0, 120);
-  const banco = sinControl(env['SERVICIOS_PAGO_BANCO'] ?? '').slice(0, 120);
+export function rutaPublicaDeQr(qrUrl: string): string | null {
+  if (!qrUrl.startsWith('/') || qrUrl.startsWith('//')) return null;
+  const sinConsulta = qrUrl.split(/[?#]/u)[0] ?? '';
+  let ruta: string;
+  try {
+    ruta = decodeURIComponent(sinConsulta);
+  } catch {
+    return null;
+  }
+  if (ruta.includes('\\') || ruta.includes('\u0000')) return null;
+  const partes = ruta.split('/').filter((parte) => parte !== '');
+  if (partes.length === 0 || partes.some((parte) => parte === '.' || parte === '..')) return null;
+  return partes.join('/');
+}
+
+/**
+ * Los datos de pago que el despliegue tiene configurados.
+ *
+ * Una variable vacía o ausente toma el valor por defecto; una variable con un
+ * valor inválido no se disimula con el defecto: el pago no se habilita y
+ * `faltan` la nombra para el operador. `existeEnPublic` dice si un archivo
+ * local del QR existe (el servidor lo comprueba en disco); sin esa función no
+ * se comprueba, que es lo que conviene en el navegador. WhatsApp y correo son
+ * opcionales: si faltan o son inválidos simplemente no se ofrecen.
+ */
+export function pagoEstado(env: Entorno, existeEnPublic?: (rutaRelativa: string) => boolean): PagoEstado {
+  const qrUrl = (env['SERVICIOS_QR_URL'] ?? '').trim() || PAGO_DEFAULTS.qrUrl;
+  const beneficiario = sinControl(env['SERVICIOS_PAGO_BENEFICIARIO'] ?? '').slice(0, 120) || PAGO_DEFAULTS.beneficiario;
+  const medio = sinControl(env['SERVICIOS_PAGO_MEDIO'] ?? '').slice(0, 40) || PAGO_DEFAULTS.medio;
   const whatsapp = (env['SERVICIOS_WHATSAPP'] ?? '').replace(/\D/gu, '');
   const correo = (env['SERVICIOS_CORREO'] ?? '').trim();
 
   const faltan: string[] = [];
-  if (!qrUrlValida(qrUrl)) faltan.push('SERVICIOS_QR_URL');
+  if (!qrUrlValida(qrUrl)) {
+    faltan.push('SERVICIOS_QR_URL');
+  } else if (existeEnPublic && qrUrl.startsWith('/')) {
+    const local = rutaPublicaDeQr(qrUrl);
+    if (local === null || !existeEnPublic(local)) faltan.push('SERVICIOS_QR_URL');
+  }
   if (beneficiario.length < 2) faltan.push('SERVICIOS_PAGO_BENEFICIARIO');
-  if (banco.length < 2) faltan.push('SERVICIOS_PAGO_BANCO');
-  if (whatsapp.length < 8) faltan.push('SERVICIOS_WHATSAPP');
-  if (!CORREO.test(correo)) faltan.push('SERVICIOS_CORREO');
+  if (medio.length < 2) faltan.push('SERVICIOS_PAGO_MEDIO');
   if (faltan.length > 0) return { configurado: false, faltan };
-  return { configurado: true, datos: { qrUrl, beneficiario, banco, whatsapp, correo } };
+  return {
+    configurado: true,
+    datos: {
+      qrUrl,
+      beneficiario,
+      medio,
+      whatsapp: whatsapp.length >= 8 ? whatsapp : null,
+      correo: CORREO.test(correo) ? correo : null,
+    },
+  };
 }
 
 /* -------------------------------------------------------------- precios */
@@ -132,6 +176,17 @@ export function precioDeLista(planes: readonly PrecioPlan[], codigo: string, per
   if (!plan || plan.code === 'gratis') return null;
   const monto = periodo === 'ANNUAL' ? plan.anual : plan.mensual;
   return { monto: monto === null || monto <= 0 ? null : monto, desde: plan.desde === true };
+}
+
+/**
+ * El monto exacto que se le pide pagar a alguien por QR, o `null` si el plan no
+ * tiene precio fijo en ese periodo (se cotiza, o el monto es un piso «desde»).
+ * Se decide por el precio recibido y no por el nombre del plan: un plan con
+ * precio fijo muestra QR y monto; uno sin él, «a convenir».
+ */
+export function montoExacto(precio: Precio | null): number | null {
+  if (!precio || precio.monto === null || precio.desde) return null;
+  return precio.monto;
 }
 
 export const miles = (valor: number): string => String(Math.round(valor)).replace(/\B(?=(\d{3})+(?!\d))/gu, '.');
@@ -159,6 +214,9 @@ export function lineaDePrecio(planes: readonly PrecioPlan[], codigo: string): st
 
 export type MontoLeido = { ok: true; value: number } | { ok: false; reason: string };
 
+/** El mayor monto que se acepta escribir (Bs 10.000.000): arriba de eso es un error de tecleo, no un cobro. */
+export const MONTO_MAXIMO = 10_000_000;
+
 /**
  * El monto que escribió el operador, en el formato boliviano: el punto separa
  * miles y la coma es el decimal («1.250,50»).
@@ -167,10 +225,13 @@ export type MontoLeido = { ok: true; value: number } | { ok: false; reason: stri
  * son 1,25 bolivianos en Bolivia y 1.250 en el formato inglés, y un error ahí
  * mueve el cobro por mil. Se acepta «1.250» (miles, sin decimales), «350.5» y
  * «350.50» (un punto con uno o dos decimales no puede ser de miles) y «1.250,50».
+ * No se aceptan ceros a la izquierda («0.500», «01.250»: ¿quinientos, o medio
+ * boliviano?), ni más de 20 caracteres, ni montos sobre `MONTO_MAXIMO`.
  */
 export function parseAmount(raw: string): MontoLeido {
   const texto = raw.replace(/\s/gu, '').replace(/^bs\.?/iu, '');
   if (texto === '') return { ok: false, reason: 'Falta el monto.' };
+  if (texto.length > 20) return { ok: false, reason: 'El monto es demasiado largo.' };
   if (!/^[0-9.,]+$/u.test(texto)) return { ok: false, reason: 'El monto lleva solo cifras, punto y coma.' };
 
   const ambiguo = (): MontoLeido => ({
@@ -179,28 +240,34 @@ export function parseAmount(raw: string): MontoLeido {
   });
   const formato = (): MontoLeido => ({
     ok: false,
-    reason: 'No se entiende el monto. Escribirlo como 1.250,00 (punto para los miles, coma para los decimales).',
+    reason: 'No se entiende el monto. Escribirlo como 1.250,00 (punto para los miles, coma para los decimales), sin ceros a la izquierda.',
   });
+
+  // Enteros sin ceros a la izquierda, con o sin puntos de miles.
+  const entero = /^(0|[1-9]\d*|[1-9]\d{0,2}(\.\d{3})+)$/u;
 
   let numero: string;
   if (texto.includes(',')) {
     const partes = texto.split(',');
     if (partes.length !== 2) return formato();
-    const [entero = '', decimales = ''] = partes;
+    const [parteEntera = '', decimales = ''] = partes;
     if (/^\d{3}$/u.test(decimales)) return ambiguo();
     if (!/^\d{1,2}$/u.test(decimales)) return formato();
-    if (!/^(\d+|\d{1,3}(\.\d{3})+)$/u.test(entero)) return formato();
-    numero = `${entero.replace(/\./gu, '')}.${decimales}`;
-  } else if (/^\d{1,3}(\.\d{3})+$/u.test(texto)) {
+    if (!entero.test(parteEntera)) return formato();
+    numero = `${parteEntera.replace(/\./gu, '')}.${decimales}`;
+  } else if (/^[1-9]\d{0,2}(\.\d{3})+$/u.test(texto)) {
     numero = texto.replace(/\./gu, '');
-  } else if (/^\d+(\.\d{1,2})?$/u.test(texto)) {
+  } else if (/^(0|[1-9]\d*)(\.\d{1,2})?$/u.test(texto)) {
     numero = texto;
+  } else if (/^\d+\.\d{3}$/u.test(texto)) {
+    return ambiguo();
   } else {
     return formato();
   }
 
   const value = Math.round(Number(numero) * 100) / 100;
   if (!Number.isFinite(value) || value <= 0) return { ok: false, reason: 'El monto debe ser mayor que cero.' };
+  if (value > MONTO_MAXIMO) return { ok: false, reason: `El monto no puede pasar de Bs ${miles(MONTO_MAXIMO)}.` };
   return { ok: true, value };
 }
 
@@ -217,14 +284,89 @@ export function cotejarMonto(monto: number, lista: Precio | null): Cotejo {
   return Math.abs(monto - lista.monto) < 0.005 ? 'igual' : 'distinto';
 }
 
-/** Si la referencia ya está en un pago de la cuenta (sin importar mayúsculas ni espacios). */
+/**
+ * La referencia de un pago como el núcleo la compara (`referenceKey`): Unicode
+ * NFKC, minúsculas y solo letras y dígitos ASCII. Espacios, guiones, caracteres
+ * de ancho cero y cualquier otra puntuación no hacen distinta a una referencia.
+ * Es la misma regla que usa la base para su índice único; si el núcleo la
+ * cambia, esta función y su prueba deben cambiar con ella.
+ *
+ * La referencia obligatoria de un pago es el NÚMERO DE OPERACIÓN DE YAPE que
+ * muestra el comprobante, no el código de pedido: el código identifica el
+ * pedido y se repite en cada renovación, la operación es única por pago.
+ */
+export function claveReferencia(referencia: string): string {
+  return referencia.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]+/gu, '');
+}
+
+/**
+ * Aviso, no decisión: si la referencia ya consta en un pago del libro que el
+ * tablero conoce. Quien decide si una referencia es única es el núcleo (índice
+ * único global); el tablero solo avisa antes de enviar. La referencia de un
+ * pago anulado sigue gastada, así que cuenta; la fila del reverso no, porque
+ * no es un pago sino la anulación de uno.
+ */
 export function referenciaRepetida(
   referencia: string,
-  pagos: ReadonlyArray<{ reference: string | null }>,
+  pagos: ReadonlyArray<{ reference: string | null; kind?: string | null }>,
 ): boolean {
-  const clave = (valor: string): string => valor.replace(/\s+/gu, ' ').trim().toLowerCase();
-  const buscada = clave(referencia);
-  return buscada !== '' && pagos.some((pago) => clave(pago.reference ?? '') === buscada);
+  const buscada = claveReferencia(referencia);
+  return buscada !== '' && pagos.some((pago) => pago.kind !== 'REVERSAL' && claveReferencia(pago.reference ?? '') === buscada);
+}
+
+/* -------------------------------------------------------------- portapapeles */
+
+export interface MediosDeCopia {
+  /** `navigator.clipboard`; no existe en una página http (Contabo :3050) ni en navegadores viejos. */
+  clipboard?: { writeText?: (texto: string) => Promise<void> } | null;
+  /** Plan B: copiar con `document.execCommand('copy')` sobre un campo temporal. */
+  execCommand?: ((texto: string) => boolean) | null;
+}
+
+/** Copia un texto con lo que el navegador ofrezca; `false` si nada lo logra, sin lanzar nunca. */
+export async function copiarTexto(texto: string, medios: MediosDeCopia): Promise<boolean> {
+  const portapapeles = medios.clipboard;
+  if (portapapeles && typeof portapapeles.writeText === 'function') {
+    try {
+      await portapapeles.writeText(texto);
+      return true;
+    } catch {
+      // Permiso denegado o contexto no seguro: se prueba el plan B.
+    }
+  }
+  if (medios.execCommand) {
+    try {
+      return medios.execCommand(texto) === true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/* ----------------------------------------------------------- límite del acuse */
+
+/**
+ * La clave con que se cuentan los acuses por correo: la misma persona escribe
+ * `Ana.Perez+a@gmail.com` y `anaperez@googlemail.com` y es un solo buzón. NFKC,
+ * minúsculas, sin caracteres de ancho cero, sin el sufijo `+etiqueta` y, en
+ * Gmail, sin puntos; `googlemail.com` es `gmail.com`.
+ */
+export function claveCorreo(correo: string): string {
+  const normal = correo
+    .normalize('NFKC')
+    .replace(/[​-‍⁠﻿]/gu, '')
+    .trim()
+    .toLowerCase();
+  const arroba = normal.lastIndexOf('@');
+  if (arroba <= 0) return normal;
+  let local = normal.slice(0, arroba);
+  let dominio = normal.slice(arroba + 1);
+  const mas = local.indexOf('+');
+  if (mas > 0) local = local.slice(0, mas);
+  if (dominio === 'googlemail.com') dominio = 'gmail.com';
+  if (dominio === 'gmail.com') local = local.replace(/\./gu, '');
+  return `${local}@${dominio}`;
 }
 
 /* ---------------------------------------------------------------- fechas */
@@ -287,28 +429,37 @@ function armar(subject: string, parrafos: readonly string[]): Correo {
 }
 
 export interface AcuseEntrada {
-  nombre: string;
   codigo: string;
+  /** El nombre del plan sale de la lista fija del sitio, nunca de lo que escribió quien hizo el pedido. */
   planNombre: string;
   /** «Bs 350 por mes o Bs 3.500 por año», o `null` si el plan se cotiza. */
   precio: string | null;
   pago: PagoEstado;
 }
 
-/** El acuse que recibe quien hizo un pedido: el código, y cómo pagar si el sitio lo tiene configurado. */
+/**
+ * El acuse que recibe quien hizo un pedido, a una dirección que nadie verificó.
+ *
+ * Texto fijo más el código de pedido: ningún dato que haya escrito quien llena
+ * el formulario (ni su nombre) entra al cuerpo, porque ese cuerpo llega con la
+ * firma del sitio a un buzón ajeno y serviría para suplantarlo. Los datos de
+ * pago salen de la configuración, no del formulario.
+ */
 export function acuseCorreo(entrada: AcuseEntrada): Correo {
-  const nombre = unaLinea(entrada.nombre, 160);
   const parrafos: string[] = [
-    `${nombre ? `${nombre}: ` : ''}recibimos el pedido de «${unaLinea(entrada.planNombre, 80)}».`,
-    `Código de pedido: ${entrada.codigo}\nGuardarlo: es la referencia obligatoria del pago. Sin ese código en la glosa o el concepto no se puede saber a qué pedido corresponde.`,
+    `Recibimos el pedido de «${unaLinea(entrada.planNombre, 80)}».`,
+    `Código de pedido: ${entrada.codigo}\nGuardarlo: identifica el pedido. Al pagar, escribirlo en el mensaje del pago; el número de operación del comprobante se pide después para confirmarlo.`,
   ];
   if (entrada.pago.configurado && entrada.precio) {
     const d = entrada.pago.datos;
+    const contacto: string[] = [];
+    if (d.correo) contacto.push(`a ${d.correo}`);
+    if (d.whatsapp) contacto.push(`por WhatsApp al +${d.whatsapp}`);
     parrafos.push(
-      `Precio de lista: ${entrada.precio}.\nBeneficiario: ${d.beneficiario}\nBanco: ${d.banco}\nEl código QR está en la sección «Cómo pagar» de Planes y servicios del sitio. Después de pagar, enviar el comprobante con el código a ${d.correo} o por WhatsApp al +${d.whatsapp}.`,
+      `Precio de lista: ${entrada.precio}.\nPago por ${d.medio} a nombre de ${d.beneficiario}. El código QR y el monto exacto están en la sección «Cómo pagar» de Planes y servicios del sitio.${contacto.length > 0 ? ` Después de pagar, enviar el comprobante con el código ${contacto.join(' o ')}.` : ''}`,
     );
   } else {
-    parrafos.push('En un día hábil llega la propuesta con el monto y los datos de pago, que se pagan con ese mismo código.');
+    parrafos.push('En un día hábil llega la propuesta con el monto, que se paga por Yape con ese mismo código.');
   }
   parrafos.push('La cuenta se activa el mismo día hábil en que se confirma el pago.', 'DatosBolivia.com');
   return armar(`DatosBolivia.com: pedido recibido (${entrada.codigo})`, parrafos);
