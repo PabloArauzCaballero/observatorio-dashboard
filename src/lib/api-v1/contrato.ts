@@ -133,6 +133,11 @@ export class PlanMemory {
     return { planCode: entry.planCode, used: entry.used };
   }
 
+  /** Olvida una llave: la que el núcleo ya no acepta no se recuerda ni un minuto más. */
+  forget(keyHash: string): void {
+    this.entries.delete(keyHash);
+  }
+
   get size(): number {
     return this.entries.size;
   }
@@ -185,8 +190,15 @@ export function ledgerKey(address: string): string {
 /** Donde cuentan juntas las direcciones nuevas cuando el registro está lleno. */
 export const LEDGER_OVERFLOW = '*desborde*';
 
+interface FailureEntry {
+  at: number;
+  pending: boolean;
+  /** La huella de la llave que falló, si se conoce: la misma llave cuenta una vez. */
+  key?: string;
+}
+
 export class FailureLedger {
-  private readonly entries = new Map<string, Array<{ at: number; pending: boolean }>>();
+  private readonly entries = new Map<string, FailureEntry[]>();
   private readonly limit: number;
   private readonly windowMs: number;
   private readonly maxAddresses: number;
@@ -198,14 +210,22 @@ export class FailureLedger {
     this.maxAddresses = maxAddresses;
   }
 
-  private live(address: string, now: number): Array<{ at: number; pending: boolean }> {
+  private live(address: string, now: number): FailureEntry[] {
     const kept = (this.entries.get(address) ?? []).filter((entry) => now - entry.at < this.windowMs);
     if (kept.length) this.entries.set(address, kept);
     else this.entries.delete(address);
     return kept;
   }
 
-  admit(direccion: string, now: number): FailureAdmission {
+  /**
+   * Reserva un lugar en la cuenta de `direccion`.
+   *
+   * Con `keyId` (la huella de la llave) la cuenta es por llaves distintas: la
+   * misma llave que sigue fallando no suma otra vez mientras la dirección esté
+   * por debajo del tope, porque lo que se frena es probar llaves al azar, no
+   * insistir con una. Ya en el tope no hay excepción: el pedido se rechaza.
+   */
+  admit(direccion: string, now: number, keyId?: string): FailureAdmission {
     let address = ledgerKey(direccion);
     /*
      * Con el registro lleno, a lo sumo una vez por segundo se barre lo vencido
@@ -237,7 +257,11 @@ export class FailureLedger {
           : 1;
       return { ok: false, retryAfter };
     }
-    const entry = { at: now, pending: true };
+    if (keyId !== undefined && kept.some((one) => one.key === keyId)) {
+      // La misma llave ya cuenta en esta dirección: no ocupa otro lugar.
+      return { ok: true, ticket: { confirm: () => undefined, release: () => undefined } };
+    }
+    const entry: FailureEntry = { at: now, pending: true, ...(keyId !== undefined ? { key: keyId } : {}) };
     kept.push(entry);
     this.entries.set(address, kept);
     let settled = false;

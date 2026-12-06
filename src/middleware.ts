@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { methodNotAllowedResponse } from '@/lib/api-v1/errores';
 
 /**
  * El dominio del portal administrativo solo sirve el portal.
@@ -14,7 +15,18 @@ import { NextResponse, type NextRequest } from 'next/server';
  */
 const PORTAL_PREFIXES = ['/admin', '/api/admin', '/api/analytics', '/_next'];
 
-export function middleware(request: NextRequest): NextResponse {
+/**
+ * `/api/v1` solo se lee. Un método que ninguna ruta exporta lo contestaría Next
+ * con un 405 sin cuerpo; aquí sale en JSON, como el resto de los errores de la
+ * API. (Las rutas que no existen las contesta `src/app/api/v1/[...ruta]`.)
+ */
+const V1_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+export function middleware(request: NextRequest): NextResponse | Response {
+  const { pathname: path } = request.nextUrl;
+  if ((path === '/api/v1' || path.startsWith('/api/v1/')) && !V1_METHODS.has(request.method)) {
+    return methodNotAllowedResponse(request.method);
+  }
   const portalHost = process.env.ADMIN_HOST?.trim().toLowerCase();
   if (!portalHost) return NextResponse.next();
 

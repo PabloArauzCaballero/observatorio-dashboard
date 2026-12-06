@@ -28,6 +28,12 @@ services:
       HOSTNAME: 0.0.0.0
       PORT: 3000
       NEXT_TELEMETRY_DISABLED: '1'
+      # Cuantos proxies propios hay delante del tablero (uno: Traefik de Coolify).
+      # De esto depende la IP con que se cuentan los topes por direccion (mapa,
+      # asistente, llaves rechazadas de /api/v1): con un CDN delante, ponerlo en 2;
+      # con el valor equivocado los topes se vuelven globales o falsificables.
+      # Ver src/lib/client-address.ts.
+      PROXY_SALTOS: ${PROXY_SALTOS:-1}
       # Unica variable que el codigo lee para hablar con la base. Apunta a
       # `economic_observatory`, no a la base `postgres` del mismo servidor, que
       # conserva una copia antigua.
