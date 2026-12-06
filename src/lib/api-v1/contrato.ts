@@ -434,22 +434,35 @@ export function breakTies<T>(
 export type CsvValue = string | number | boolean | null | undefined;
 
 /**
+ * Un número escrito como texto («-16.5», «-1e5»): no es una fórmula y no se toca.
+ * Sin «+» ni punto inicial («+5», «-.5»): `campoCsv` del tablero tampoco los
+ * deja pasar, y un teléfono «+591…» no debe salir como fórmula.
+ */
+const PLAIN_NUMBER = /^-?\d+\.?\d*(?:[eE][+-]?\d+)?$/u;
+
+/**
  * Una celda de CSV, entre comillas solo cuando lo pide y sin fórmulas inyectadas.
  *
  * Los nombres de empresa, los titulares y los lugares son texto de terceros, y
  * una planilla ejecuta como fórmula lo que empieza con `=`, `+`, `-` o `@`
  * (también tabulación o retorno de carro). Ese texto sale con un apóstrofo
- * delante, igual que en las descargas del tablero (`campoCsv` en
- * `lib/export/datos.ts`). Un número de verdad —un `number`, o un texto que es
- * exactamente un número como «-16.5»— no es una fórmula y no se toca.
+ * delante, como en las descargas del tablero (`campoCsv` en
+ * `lib/export/datos.ts`, del que esta función es la versión de la API: mismo
+ * apóstrofo, mismas comillas —también con `;`—, y la prueba
+ * `api-v1-catalogos.test.mjs` fija que neutraliza todo lo que `campoCsv`
+ * neutraliza). Difiere en dos cosas, a propósito: un número solo se deja pasar
+ * si TODA la celda es un número (`campoCsv` deja pasar «-1+cmd|calc» por
+ * empezar con «-1»), y también se cubren tabulación y retorno de carro. Un
+ * número de verdad —un `number`, o un texto que es exactamente un número como
+ * «-16.5»— no se toca.
  */
 export function csvField(value: CsvValue): string {
   if (value === null || value === undefined) return '';
   const text = String(value);
   const formula =
-    typeof value === 'string' && /^[=+\-@\t\r]/u.test(text) && !/^-?\d+(\.\d+)?$/u.test(text);
+    typeof value === 'string' && /^[=+\-@\t\r]/u.test(text) && !PLAIN_NUMBER.test(text);
   const safe = formula ? `'${text}` : text;
-  return /[",\r\n]/u.test(safe) ? `"${safe.replace(/"/gu, '""')}"` : safe;
+  return /[",;\r\n]/u.test(safe) ? `"${safe.replace(/"/gu, '""')}"` : safe;
 }
 
 /**

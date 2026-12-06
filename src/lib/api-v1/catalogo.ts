@@ -4,8 +4,9 @@
  * cómo se resuelve lo que escribe quien llama contra ellos.
  *
  * Puro —sin `server-only`, sin base, sin importar valores de otros módulos—
- * para probarlo con `node --test`. Lo que lee los catálogos de la base y los
- * sostiene en memoria vive en `catalogos.ts`.
+ * para probarlo con `node --test`. La lectura de los catálogos y su sostén en
+ * memoria están aquí también (`createCatalogs`), con las lecturas y `held`
+ * inyectados; `catalogos.ts` solo les conecta la base y `held` de verdad.
  *
  * Por qué existe: un filtro con un valor que no está en los datos daba un 200
  * vacío, y el 200 vacío cuenta una consulta. «familia=Farmacias» (la familia
@@ -33,6 +34,21 @@ export const CATALOG_NAMES = [
 ] as const;
 export type CatalogName = (typeof CATALOG_NAMES)[number];
 
+/** Qué filtro valida cada catálogo y qué columnas trae: las filas de `GET /api/v1/catalogos`. */
+export const CATALOG_ROWS: Readonly<
+  Record<CatalogName, { ruta: string; filtro: string; columnas: string }>
+> = {
+  ciudades: { ruta: '/api/v1/lugares', filtro: 'ciudad', columnas: 'valor, lugares, variantes' },
+  familias: { ruta: '/api/v1/lugares', filtro: 'familia', columnas: 'valor, grupo, lugares, ciudades' },
+  tonos: { ruta: '/api/v1/prensa', filtro: 'tono', columnas: 'valor, notas' },
+  temas: { ruta: '/api/v1/prensa', filtro: 'tema', columnas: 'valor, notas' },
+  regiones: { ruta: '/api/v1/prensa', filtro: 'region', columnas: 'valor, notas' },
+  medios: { ruta: '/api/v1/prensa', filtro: 'medio', columnas: 'valor, notas' },
+  terminos: { ruta: '/api/v1/prensa', filtro: 'termino', columnas: 'valor, nombre, familia, notas' },
+  departamentos: { ruta: '/api/v1/empresas', filtro: 'departamento', columnas: 'valor, empresas' },
+  municipios: { ruta: '/api/v1/empresas', filtro: 'municipio', columnas: 'valor, empresas' },
+};
+
 /** Un valor del dato tal como está escrito y cuántas filas tiene. */
 export interface CatalogEntry {
   value: string;
@@ -56,6 +72,16 @@ export interface CatalogIndex {
   /** Cada grafía exacta del dato → la canónica. */
   canonicalOf: ReadonlyMap<string, string>;
   normalize: (text: string) => string;
+  /**
+   * Con qué se busca cuando la clave exacta no existe (y con qué se comparan las
+   * sugerencias): `normalize` salvo que el catálogo no pliega grafías (ver
+   * `buildCatalogIndex`, opción `loose`).
+   */
+  searchKey: (text: string) => string;
+  /** Clave de búsqueda → los grupos que la comparten (casi siempre uno). */
+  search: ReadonlyMap<string, readonly CatalogGroup[]>;
+  /** `true` si `normalize` no pliega mayúsculas/tildes y `search` hace de segunda vía. */
+  loose: boolean;
 }
 
 /** Sin mayúsculas, tildes, signos ni espacios repetidos: la clave con que se comparan los valores. */
@@ -69,19 +95,47 @@ export function plainKey(text: string): string {
 }
 
 /**
- * Las grafías de una ciudad que no son otra mayúscula o tilde de la misma:
- * «Santa Cruz» (el departamento, que el dato también usa como localidad) es
- * Santa Cruz de la Sierra. Es la única equivalencia que se declara; cualquier
- * otra necesita su propia medición, no una suposición.
+ * PENDIENTE DE MEDIR contra Postgres (no se pudo en esta entrega).
+ *
+ * «Santa Cruz» es el departamento, que el dato también usa como localidad
+ * (27 filas con esa grafía exacta, medido el 2026-12-06 en /api/familias).
+ * Tratarlo como Santa Cruz de la Sierra hace que `ciudad=Santa Cruz` pase de
+ * 27 filas a ~54.000 (53.962 entre las cinco grafías), que es cerca del techo de
+ * lectura (`EXPORT_PLACE_LIMIT` = 60.000: queda un margen de ~6.000, y cualquier
+ * ciudad más pedida junto a ella la truncaría). Es un cambio de significado de
+ * una consulta que antes devolvía 27 filas; falta medir cuántas de las 27 son
+ * de verdad la ciudad y si la lectura de 54.000 filas cabe en el plazo de la API.
+ *
+ * Mientras no se mida, el alias está detrás de `MERGE_SANTA_CRUZ_DEPARTMENT`:
+ * `true` es el comportamiento que fija la prueba (api-v1-catalogos.test.mjs);
+ * ponerlo en `false` deja «Santa Cruz» como grafía propia (27 filas) sin tocar
+ * nada más.
  */
-export const CITY_ALIASES: Readonly<Record<string, string>> = {
-  'santa cruz': 'santa cruz de la sierra',
-};
+export const MERGE_SANTA_CRUZ_DEPARTMENT = true;
+
+/**
+ * Las grafías de una ciudad que no son otra mayúscula o tilde de la misma.
+ * Es la única equivalencia que se declara; cualquier otra necesita su propia
+ * medición, no una suposición.
+ */
+export const CITY_ALIASES: Readonly<Record<string, string>> = MERGE_SANTA_CRUZ_DEPARTMENT
+  ? { 'santa cruz': 'santa cruz de la sierra' }
+  : {};
 
 /** La clave de una ciudad: «Municipio Santa Cruz de la Sierra» y «Santa Cruz» son «santa cruz de la sierra». */
 export function cityKey(text: string): string {
   const key = plainKey(text).replace(/^municipio( de)? /u, '');
   return CITY_ALIASES[key] ?? key;
+}
+
+/**
+ * La clave de un valor que NO se pliega: solo espacios. Para los filtros que la
+ * base compara por igualdad (departamento y municipio de empresas): leer
+ * «Potosí» no lee «POTOSI», así que fundirlos en un grupo perdía filas en
+ * silencio. Cada grafía del dato es su propio valor.
+ */
+export function exactKey(text: string): string {
+  return text.trim().replace(/\s+/gu, ' ');
 }
 
 /**
@@ -94,6 +148,13 @@ export function buildCatalogIndex(
   entries: ReadonlyArray<CatalogEntry>,
   normalize: (text: string) => string = plainKey,
   synonyms: ReadonlyArray<readonly [synonym: string, value: string]> = [],
+  /**
+   * Segunda vía para los catálogos que no pliegan (`normalize` = `exactKey`):
+   * lo escrito sin la grafía exacta se busca por esta clave. Si la coincidencia
+   * es una sola grafía, se usa; si son varias («Potosi» y «POTOSI»), es
+   * ambigua y el 400 pide la grafía tal cual figura en el catálogo.
+   */
+  loose?: (text: string) => string,
 ): CatalogIndex {
   const draft = new Map<string, CatalogEntry[]>();
   for (const entry of entries) {
@@ -130,54 +191,123 @@ export function buildCatalogIndex(
     const key = normalize(synonym);
     if (group && key !== '' && !lookup.has(key)) lookup.set(key, group);
   }
-  return { groups, lookup, canonicalOf, normalize };
+  const searchKey = loose ?? normalize;
+  const search = new Map<string, CatalogGroup[]>();
+  for (const [key, group] of lookup) {
+    const at = loose ? loose(key) : key;
+    const list = search.get(at);
+    if (!list) search.set(at, [group]);
+    else if (!list.includes(group)) list.push(group);
+  }
+  return { groups, lookup, canonicalOf, normalize, searchKey, search, loose: loose !== undefined };
 }
 
-/** Distancia de edición entre dos claves cortas. */
-function distance(left: string, right: string): number {
+/**
+ * Distancia de edición entre dos claves, acotada: si pasa de `limit` devuelve
+ * `limit + 1` sin terminar. Descarta por diferencia de largo (la distancia no
+ * puede ser menor que ella), calcula solo la banda de ±`limit` alrededor de la
+ * diagonal (fuera de ella ya pasa del tope) y corta en cuanto toda la banda de
+ * una fila pasa de `limit`.
+ */
+let bufferA = new Int32Array(128);
+let bufferB = new Int32Array(128);
+
+export function boundedDistance(left: string, right: string, limit: number): number {
   if (left === right) return 0;
-  let previous = Array.from({ length: right.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= left.length; i += 1) {
-    const row = [i];
-    for (let j = 1; j <= right.length; j += 1) {
-      const cost = left[i - 1] === right[j - 1] ? 0 : 1;
-      row[j] = Math.min(
-        (previous[j] ?? 0) + 1,
-        (row[j - 1] ?? 0) + 1,
-        (previous[j - 1] ?? 0) + cost,
-      );
-    }
-    previous = row;
+  const over = limit + 1;
+  const m = left.length;
+  const n = right.length;
+  if (Math.abs(m - n) > limit) return over;
+  if (m === 0 || n === 0) return Math.max(m, n);
+  // Dos filas reutilizadas entre llamadas: esto corre por cada candidato de cada 400.
+  if (bufferA.length < n + 2) {
+    bufferA = new Int32Array(n + 2);
+    bufferB = new Int32Array(n + 2);
   }
-  return previous[right.length] ?? Math.max(left.length, right.length);
+  let previous = bufferA;
+  let row = bufferB;
+  for (let at = 0; at <= n; at += 1) previous[at] = at <= limit ? at : over;
+  for (let i = 1; i <= m; i += 1) {
+    const from = Math.max(1, i - limit);
+    const to = Math.min(n, i + limit);
+    row[from - 1] = from === 1 ? Math.min(i, over) : over;
+    let lowest = from === 1 ? (row[0] ?? over) : over;
+    const letter = left.charCodeAt(i - 1);
+    for (let j = from; j <= to; j += 1) {
+      const diagonal = (previous[j - 1] ?? over) + (letter === right.charCodeAt(j - 1) ? 0 : 1);
+      const above = (previous[j] ?? over) + 1;
+      const side = (row[j - 1] ?? over) + 1;
+      let here = diagonal < above ? diagonal : above;
+      if (side < here) here = side;
+      if (here > over) here = over;
+      row[j] = here;
+      if (here < lowest) lowest = here;
+    }
+    if (to + 1 <= n) row[to + 1] = over;
+    if (lowest > limit) return over;
+    const swap = previous;
+    previous = row;
+    row = swap;
+  }
+  return Math.min(previous[n] ?? over, over);
 }
+
+/** Las últimas sugerencias por índice: el mismo error de tipeo no se recalcula. */
+const SUGGESTION_CACHE_SIZE = 64;
+const suggestionCache = new WeakMap<CatalogIndex, Map<string, string[]>>();
 
 /**
  * Hasta `max` valores canónicos que se parecen a lo escrito: los que lo
  * contienen o están contenidos en él, y los que difieren en pocas letras
  * («farmacias» y «FARMACIA»). Primero los más cercanos; a igual cercanía, los
  * que más filas tienen.
+ *
+ * Cada 400 de valor desconocido recorre todo el catálogo, y es CPU síncrona del
+ * proceso: por eso la distancia está acotada (`boundedDistance`) y el resultado
+ * se recuerda (64 por índice, el más viejo sale primero).
  */
 export function suggestValues(index: CatalogIndex, input: string, max = 3): string[] {
-  const key = index.normalize(input.slice(0, 80));
+  const key = index.searchKey(input.slice(0, 80));
   if (key === '') return [];
+  let cache = suggestionCache.get(index);
+  if (!cache) {
+    cache = new Map();
+    suggestionCache.set(index, cache);
+  }
+  const cacheKey = `${max}|${key}`;
+  const remembered = cache.get(cacheKey);
+  if (remembered) {
+    cache.delete(cacheKey);
+    cache.set(cacheKey, remembered);
+    return [...remembered];
+  }
   const found: Array<{ canonical: string; score: number; weight: number }> = [];
-  for (const [candidate, group] of index.lookup) {
-    const gap = distance(key, candidate);
+  for (const [candidate, groups] of index.search) {
     const reach = Math.max(2, Math.floor(Math.max(key.length, candidate.length) * 0.3));
     const near =
       key.length >= 3 &&
       candidate.length >= 3 &&
       (candidate.includes(key) || key.includes(candidate));
+    if (!near && Math.abs(key.length - candidate.length) > reach) continue;
+    // Lo contenido solo distingue 0, 1 y «2 o más» (`Math.min(gap, 1.5)`): con tope 2 basta.
+    const gap = boundedDistance(key, candidate, near ? 2 : reach);
     if (gap > reach && !near) continue;
-    found.push({
-      canonical: group.canonical,
-      score: near ? Math.min(gap, 1.5) : gap,
-      weight: group.weight,
-    });
+    for (const group of groups) {
+      found.push({
+        canonical: group.canonical,
+        score: near ? Math.min(gap, 1.5) : gap,
+        weight: group.weight,
+      });
+    }
   }
   found.sort((left, right) => left.score - right.score || right.weight - left.weight);
-  return [...new Set(found.map((one) => one.canonical))].slice(0, max);
+  const result = [...new Set(found.map((one) => one.canonical))].slice(0, max);
+  cache.set(cacheKey, result);
+  if (cache.size > SUGGESTION_CACHE_SIZE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  return [...result];
 }
 
 /** Lo que dicen los valores pedidos una vez resueltos contra un catálogo. */
@@ -210,6 +340,13 @@ export function unknownValueRule(
   return `«${value.slice(0, 40)}» no es ${what}${hint}; los valores válidos están en ${listing}`;
 }
 
+/** Lo que lleva un valor pedido a un grupo: uno, varios (ambiguo) o ninguno. */
+function findGroups(index: CatalogIndex, value: string): readonly CatalogGroup[] {
+  const exact = index.lookup.get(index.normalize(value));
+  if (exact) return [exact];
+  return index.loose ? (index.search.get(index.searchKey(value)) ?? []) : [];
+}
+
 /**
  * Cada valor pedido contra el catálogo: su grafía canónica y todas las grafías
  * del dato que le corresponden, o la frase del primer valor que no existe.
@@ -227,14 +364,22 @@ export function resolveValues(
   if (index.groups.size === 0) return { ok: true, canonical: [...values], variants: [...values] };
   const picked = new Map<string, CatalogGroup>();
   for (const value of values) {
-    const group = index.lookup.get(index.normalize(value));
-    if (!group) {
+    const found = findGroups(index, value);
+    if (found.length === 0) {
       return {
         ok: false,
         rule: unknownValueRule(value, what, listing, suggestValues(index, value)),
       };
     }
-    picked.set(group.key, group);
+    if (found.length > 1) {
+      const spellings = found.map((group) => `«${group.canonical}»`).join(', ');
+      return {
+        ok: false,
+        rule: `«${value.slice(0, 40)}» coincide con varias grafías del dato (${spellings}); escribe una tal cual figura en ${listing}`,
+      };
+    }
+    const [group] = found;
+    if (group) picked.set(group.key, group);
   }
   return {
     ok: true,
@@ -245,7 +390,7 @@ export function resolveValues(
 
 /**
  * Un solo valor opcional (el departamento o el municipio de las empresas): vacío
- * es «sin filtro»; lo demás, la grafía canónica.
+ * es «sin filtro»; lo demás, la grafía exacta del dato.
  */
 export function resolveOne(
   index: CatalogIndex,
@@ -256,4 +401,361 @@ export function resolveOne(
   if (value === '') return { ok: true, value: '' };
   const resolved = resolveValues(index, [value], what, listing);
   return resolved.ok ? { ok: true, value: resolved.canonical[0] ?? value } : resolved;
+}
+
+/**
+ * Los valores de un filtro contra el catálogo que `load` lee, y SOLO si hay algo
+ * que validar: sin filtro no se lee ni se espera el catálogo (una petición sin
+ * `familia` no paga el catálogo de familias).
+ */
+export async function resolveFilter(
+  load: () => Promise<CatalogIndex>,
+  values: readonly string[],
+  what: string,
+  listing: string,
+): Promise<Resolution> {
+  if (values.length === 0) return { ok: true, canonical: [], variants: [] };
+  return resolveValues(await load(), values, what, listing);
+}
+
+/** Lo mismo para un valor opcional único (`resolveOne`). */
+export async function resolveOneFilter(
+  load: () => Promise<CatalogIndex>,
+  value: string,
+  what: string,
+  listing: string,
+): Promise<{ ok: true; value: string } | { ok: false; rule: string }> {
+  if (value === '') return { ok: true, value: '' };
+  return resolveOne(await load(), value, what, listing);
+}
+
+/* ===================================================================== lectura
+ *
+ * De dónde salen los catálogos y cómo se sostienen. Vive aquí, y no en
+ * `catalogos.ts`, para que las pruebas lo ejerzan con una base y un `held` de
+ * mentira (`createCatalogs`); `catalogos.ts` solo le conecta los de verdad.
+ */
+
+/** Una fila de un catálogo publicado: valores simples, listos para JSON y CSV. */
+export type CatalogRow = Record<string, string | number | boolean | null>;
+
+export interface CatalogBundle {
+  index: CatalogIndex;
+  rows: CatalogRow[];
+  fuente: string;
+}
+
+/** Lo que el catálogo de lugares necesita de una fila de `readPlaceFamilies`. */
+export interface PlaceFamilyLike {
+  city: string;
+  entityGroup: string;
+  entityFamily: string;
+  places: number;
+}
+
+/** Lo que los catálogos de prensa necesitan de `readPressCube`. */
+export interface PressCubeLike {
+  tones: string[];
+  topics: string[];
+  regions: string[];
+  outlets: string[];
+  terms: Array<{ term: string; label: string; family: string }>;
+  /** [año, tono, tema, región, medio, notas] */
+  cells: number[][];
+  /** [término, año, tono, tema, región, medio, notas] */
+  termCells: number[][];
+}
+
+/** Una fila del `GROUP BY department, locality` del directorio de empresas. */
+export interface BusinessCountRow {
+  department: string | null;
+  municipality: string | null;
+  companies: string | number;
+}
+
+export interface CatalogSources {
+  placeFamilies: () => Promise<PlaceFamilyLike[]>;
+  pressCube: () => Promise<PressCubeLike>;
+  businessCounts: () => Promise<BusinessCountRow[]>;
+  /** `held` de `lib/hold.ts`: una lectura por clave, la promesa compartida, los fallos no se recuerdan. */
+  hold: <T>(key: string, build: () => Promise<T>) => Promise<T>;
+  /** Dónde queda dicho que un catálogo no se pudo leer (el mensaje puede llevar el host: al registro, no a quien llama). */
+  warn?: (message: string, error: unknown) => void;
+}
+
+/**
+ * Un catálogo que salió vacío porque la lectura no encontró nada (tabla sin
+ * permiso, vista sin crear: `readPlaceFamilies` devuelve `[]` en esos casos).
+ * Es un fallo, no un catálogo vacío legítimo: se propaga para que `held` no lo
+ * sostenga cinco minutos y para que `/catalogos/…` conteste 503 en vez de un
+ * 200 vacío cobrado.
+ */
+export class CatalogUnreadable extends Error {
+  constructor(what: string) {
+    super(`el catálogo de ${what} salió vacío`);
+    this.name = 'CatalogUnreadable';
+  }
+}
+
+/** Ordena filas por peso descendente y valor ascendente: estable entre páginas. */
+function byWeight<T extends { valor: string }>(rows: T[], weight: (row: T) => number): T[] {
+  return rows.sort(
+    (left, right) =>
+      weight(right) - weight(left) ||
+      (left.valor < right.valor ? -1 : left.valor > right.valor ? 1 : 0),
+  );
+}
+
+/** «ECONOMICOS» no es un tema del dato sino el complemento del residuo `OTROS`; el filtro de prensa lo acepta siempre. */
+export const ECONOMIC_TOPIC = 'ECONOMICOS';
+export const RESIDUAL_TOPIC = 'OTROS';
+
+/** Un índice sin valores: no rechaza nada (ver `resolveValues`). */
+export const EMPTY_INDEX: CatalogIndex = buildCatalogIndex([]);
+
+type PlaceCatalogs = { ciudades: CatalogBundle; familias: CatalogBundle };
+type PressCatalogs = Record<'tonos' | 'temas' | 'regiones' | 'medios' | 'terminos', CatalogBundle>;
+type BusinessCatalogs = Record<'departamentos' | 'municipios', CatalogBundle>;
+
+export function buildPlaceCatalogs(families: readonly PlaceFamilyLike[]): PlaceCatalogs {
+  if (families.length === 0) throw new CatalogUnreadable('lugares');
+  const cityWeights = new Map<string, number>();
+  const familyStats = new Map<string, { places: number; group: string; cities: Set<string> }>();
+  for (const row of families) {
+    cityWeights.set(row.city, (cityWeights.get(row.city) ?? 0) + row.places);
+    const stat = familyStats.get(row.entityFamily) ?? {
+      places: 0,
+      group: row.entityGroup,
+      cities: new Set<string>(),
+    };
+    stat.places += row.places;
+    stat.cities.add(row.city);
+    familyStats.set(row.entityFamily, stat);
+  }
+  const cityIndex = buildCatalogIndex(
+    [...cityWeights].map(([value, weight]) => ({ value, weight })),
+    cityKey,
+  );
+  const familyIndex = buildCatalogIndex(
+    [...familyStats].map(([value, stat]) => ({ value, weight: stat.places })),
+    plainKey,
+  );
+  const fuente = 'DatosBolivia.com: catálogo de lugares (los valores que acepta /api/v1/lugares)';
+  return {
+    ciudades: {
+      index: cityIndex,
+      fuente,
+      rows: byWeight(
+        [...cityIndex.groups.values()].map((group) => ({
+          valor: group.canonical,
+          lugares: group.weight,
+          variantes: group.variants.slice(1).join(' | '),
+        })),
+        (row) => row.lugares,
+      ),
+    },
+    familias: {
+      index: familyIndex,
+      fuente,
+      rows: byWeight(
+        [...familyIndex.groups.values()].map((group) => {
+          const stat = familyStats.get(group.canonical);
+          return {
+            valor: group.canonical,
+            grupo: stat?.group ?? null,
+            lugares: group.weight,
+            ciudades: stat?.cities.size ?? 0,
+          };
+        }),
+        (row) => row.lugares,
+      ),
+    },
+  };
+}
+
+export function buildPressCatalogs(cube: PressCubeLike): PressCatalogs {
+  if (cube.cells.length === 0) throw new CatalogUnreadable('prensa');
+  /** [año, tono, tema, región, medio, notas] → notas por valor de cada diccionario. */
+  const tally = (dimension: 1 | 2 | 3 | 4, values: readonly string[]): CatalogEntry[] => {
+    const counts = new Map<string, number>();
+    for (const cell of cube.cells) {
+      const value = values[cell[dimension] ?? -1];
+      if (value !== undefined) counts.set(value, (counts.get(value) ?? 0) + (cell[5] ?? 0));
+    }
+    return [...counts].map(([value, weight]) => ({ value, weight }));
+  };
+  const fuente = 'DatosBolivia.com: archivo de prensa (los valores que acepta /api/v1/prensa)';
+  const simple = (entries: CatalogEntry[]): CatalogBundle => {
+    const index = buildCatalogIndex(entries, plainKey);
+    return {
+      index,
+      fuente,
+      rows: byWeight(
+        [...index.groups.values()].map((group) => ({
+          valor: group.canonical,
+          notas: group.weight,
+        })),
+        (row) => row.notas,
+      ),
+    };
+  };
+
+  // El filtro de prensa acepta ECONOMICOS con o sin residuo en el dato (series.ts):
+  // se lista siempre que haya temas; pesa todo menos el residuo (todo, si no hay).
+  const topics = tally(2, cube.topics);
+  if (topics.length > 0 && !topics.some((entry) => entry.value === ECONOMIC_TOPIC)) {
+    const all = topics.reduce((sum, entry) => sum + entry.weight, 0);
+    const residual = topics.find((entry) => entry.value === RESIDUAL_TOPIC)?.weight ?? 0;
+    topics.push({ value: ECONOMIC_TOPIC, weight: all - residual });
+  }
+
+  const termWeights = new Map<number, number>();
+  for (const cell of cube.termCells) {
+    termWeights.set(cell[0] ?? -1, (termWeights.get(cell[0] ?? -1) ?? 0) + (cell[6] ?? 0));
+  }
+  const termEntries: CatalogEntry[] = [];
+  const termInfo = new Map<string, { label: string; family: string }>();
+  cube.terms.forEach((term, at) => {
+    termEntries.push({ value: term.term, weight: termWeights.get(at) ?? 0 });
+    termInfo.set(term.term, { label: term.label, family: term.family });
+  });
+  const termIndex = buildCatalogIndex(
+    termEntries,
+    plainKey,
+    cube.terms.map((term) => [term.label, term.term] as const),
+  );
+
+  return {
+    tonos: simple(tally(1, cube.tones)),
+    temas: simple(topics),
+    regiones: simple(tally(3, cube.regions)),
+    medios: simple(tally(4, cube.outlets)),
+    terminos: {
+      index: termIndex,
+      fuente,
+      rows: byWeight(
+        [...termIndex.groups.values()].map((group) => ({
+          valor: group.canonical,
+          nombre: termInfo.get(group.canonical)?.label ?? null,
+          familia: termInfo.get(group.canonical)?.family ?? null,
+          notas: group.weight,
+        })),
+        (row) => row.notas,
+      ),
+    },
+  };
+}
+
+export function buildBusinessCatalogs(rows: readonly BusinessCountRow[]): BusinessCatalogs {
+  if (rows.length === 0) throw new CatalogUnreadable('empresas');
+  const departments = new Map<string, number>();
+  const municipalities = new Map<string, number>();
+  for (const row of rows) {
+    const companies = Number(row.companies);
+    if (row.department)
+      departments.set(row.department, (departments.get(row.department) ?? 0) + companies);
+    if (row.municipality) {
+      municipalities.set(row.municipality, (municipalities.get(row.municipality) ?? 0) + companies);
+    }
+  }
+  const fuente =
+    'SEPREC, directorio de empresas del tablero (los valores que acepta /api/v1/empresas)';
+  const bundle = (counts: Map<string, number>): CatalogBundle => {
+    // El filtro de empresas es de igualdad en la base (`department = $n`): las
+    // grafías NO se funden —«Potosi» y «POTOSI» son dos valores—, o leer una
+    // perdería en silencio las filas de la otra. Quien escribe sin acertar la
+    // grafía exacta llega a ella por `plainKey` si es única (ver `loose`).
+    const index = buildCatalogIndex(
+      [...counts].map(([value, weight]) => ({ value, weight })),
+      exactKey,
+      [],
+      plainKey,
+    );
+    return {
+      index,
+      fuente,
+      rows: byWeight(
+        [...index.groups.values()].map((group) => ({
+          valor: group.canonical,
+          empresas: group.weight,
+        })),
+        (row) => row.empresas,
+      ),
+    };
+  };
+  return { departamentos: bundle(departments), municipios: bundle(municipalities) };
+}
+
+export interface Catalogs {
+  /** El catálogo `name` completo; un fallo de lectura se propaga (es el 503 de la ruta). */
+  readCatalog: (name: CatalogName) => Promise<CatalogBundle>;
+  /**
+   * El índice del catálogo `name` para validar un filtro. Si no se pudo leer
+   * devuelve un índice vacío —que no rechaza nada— y lo deja en el registro.
+   */
+  catalogIndex: (name: CatalogName) => Promise<CatalogIndex>;
+  /**
+   * Lee los tres grupos de catálogos, uno tras otro, para que la primera
+   * petición de la API no pague la lectura fría. Nunca lanza.
+   */
+  warmCatalogs: () => Promise<{ readable: CatalogName[]; unreadable: CatalogName[] }>;
+}
+
+export function createCatalogs(sources: CatalogSources): Catalogs {
+  const warn = sources.warn ?? ((message, error) => console.warn(message, error));
+  const places = (): Promise<PlaceCatalogs> =>
+    sources.hold('apiV1:catalogo:lugares', async () =>
+      buildPlaceCatalogs(await sources.placeFamilies()),
+    );
+  const press = (): Promise<PressCatalogs> =>
+    sources.hold('apiV1:catalogo:prensa', async () =>
+      buildPressCatalogs(await sources.pressCube()),
+    );
+  const business = (): Promise<BusinessCatalogs> =>
+    sources.hold('apiV1:catalogo:empresas', async () =>
+      buildBusinessCatalogs(await sources.businessCounts()),
+    );
+
+  async function readCatalog(name: CatalogName): Promise<CatalogBundle> {
+    switch (name) {
+      case 'ciudades':
+      case 'familias':
+        return (await places())[name];
+      case 'tonos':
+      case 'temas':
+      case 'regiones':
+      case 'medios':
+      case 'terminos':
+        return (await press())[name];
+      case 'departamentos':
+      case 'municipios':
+        return (await business())[name];
+    }
+  }
+
+  async function catalogIndex(name: CatalogName): Promise<CatalogIndex> {
+    try {
+      return (await readCatalog(name)).index;
+    } catch (error) {
+      warn(`[observatorio] api-v1 catálogo «${name}» ilegible; el filtro no se valida`, error);
+      return EMPTY_INDEX;
+    }
+  }
+
+  async function warmCatalogs() {
+    const readable: CatalogName[] = [];
+    const unreadable: CatalogName[] = [];
+    for (const name of ['ciudades', 'tonos', 'departamentos'] as const) {
+      try {
+        await readCatalog(name);
+        readable.push(name);
+      } catch (error) {
+        unreadable.push(name);
+        warn(`[observatorio] api-v1 calentamiento del catálogo «${name}» falló`, error);
+      }
+    }
+    return { readable, unreadable };
+  }
+
+  return { readCatalog, catalogIndex, warmCatalogs };
 }

@@ -1,4 +1,4 @@
-import { resolveValues, type CatalogName } from '@/lib/api-v1/catalogo';
+import { resolveFilter } from '@/lib/api-v1/catalogo';
 import { catalogIndex } from '@/lib/api-v1/catalogos';
 import { encodeCursor, parseListParam, parseTextParam } from '@/lib/api-v1/contrato';
 import { BadParam, OPTIONS, accept, serve } from '@/lib/api-v1/responder';
@@ -11,7 +11,16 @@ import { readPressPage } from '@/lib/series';
  *
  * Tono, tema, región, medio y término se validan contra el catálogo
  * (`/api/v1/catalogos/…`): un valor que no existe es un 400 con los más
- * cercanos, no un 200 vacío. No importan mayúsculas ni tildes.
+ * cercanos, no un 200 vacío. No importan mayúsculas ni tildes, y se lee TODA
+ * grafía del dato que coincide (`= ANY(variantes)`), no solo la canónica.
+ *
+ * Los dos pasos de la validación van separados a propósito. `parseQuery` es la
+ * SINTAXIS (años de cuatro cifras, largo de las listas): síncrona y sin base, es
+ * lo que `serve` de #25 corre antes de `authorize` (un 400 de sintaxis no
+ * cuenta). La resolución contra el catálogo es asíncrona y va dentro de
+ * `produce`, ya autorizada: ese 400 SÍ cuenta una consulta mientras `verify` del
+ * núcleo sume antes de leer, y `validate` no puede volverse asíncrono sin
+ * reescribir `serve`. Al rebasar sobre #25: `serve(request, 'prensa', produce, parseQuery)`.
  */
 
 export const runtime = 'nodejs';
@@ -29,37 +38,64 @@ async function newestInArchive(): Promise<string | null> {
   return newest ? (newest.publishedAt ?? newest.eventDate) : null;
 }
 
+interface PrensaQuery {
+  years: string[];
+  tone: string[];
+  topic: string[];
+  region: string[];
+  outlet: string[];
+  term: string[];
+  search: string;
+}
+
+/** La sintaxis de la consulta: síncrona, sin catálogo, sin base. */
+const parseQuery = (params: URLSearchParams): PrensaQuery => {
+  const many = (name: string, pattern?: RegExp, what?: string): string[] =>
+    accept(
+      parseListParam(name, params.get(name), {
+        limit: MAX_VALUES,
+        ...(pattern ? { pattern } : {}),
+        ...(what ? { what } : {}),
+      }),
+    );
+  return {
+    years: many('anio', /^\d{4}$/u, 'un año de cuatro cifras'),
+    tone: many('tono'),
+    topic: many('tema'),
+    region: many('region'),
+    outlet: many('medio'),
+    term: many('termino'),
+    search: accept(parseTextParam('buscar', params.get('buscar'))),
+  };
+};
+
 export function GET(request: Request): Promise<Response> {
   return serve(request, 'prensa', async ({ params, offset, pageSize }) => {
-    const many = (name: string, pattern?: RegExp, what?: string): string[] => {
-      return accept(
-        parseListParam(name, params.get(name), {
-          limit: MAX_VALUES,
-          ...(pattern ? { pattern } : {}),
-          ...(what ? { what } : {}),
-        }),
-      );
-    };
+    const asked = parseQuery(params);
+    /** Cada filtro contra su catálogo, y solo si se pidió (sin filtro no se lee el catálogo). */
     const known = async (
       name: string,
-      catalog: CatalogName,
+      values: string[],
+      catalog: 'tonos' | 'temas' | 'regiones' | 'medios' | 'terminos',
       what: string,
     ): Promise<string[] | undefined> => {
-      const asked = many(name);
-      if (asked.length === 0) return undefined;
-      const resolved = resolveValues(await catalogIndex(catalog), asked, what, `/api/v1/catalogos/${catalog}`);
+      const resolved = await resolveFilter(
+        () => catalogIndex(catalog),
+        values,
+        what,
+        `/api/v1/catalogos/${catalog}`,
+      );
       if (!resolved.ok) throw BadParam.invalid(name, resolved.rule);
-      return resolved.canonical;
+      return resolved.variants.length ? resolved.variants : undefined;
     };
-    const years = many('anio', /^\d{4}$/u, 'un año de cuatro cifras');
     const query = {
-      year: years.length ? years : undefined,
-      tone: await known('tono', 'tonos', 'un tono conocido'),
-      topic: await known('tema', 'temas', 'un tema conocido'),
-      region: await known('region', 'regiones', 'una región conocida'),
-      outlet: await known('medio', 'medios', 'un medio conocido'),
-      term: await known('termino', 'terminos', 'un término vigilado conocido'),
-      search: accept(parseTextParam('buscar', params.get('buscar'))) || undefined,
+      year: asked.years.length ? asked.years : undefined,
+      tone: await known('tono', asked.tone, 'tonos', 'un tono conocido'),
+      topic: await known('tema', asked.topic, 'temas', 'un tema conocido'),
+      region: await known('region', asked.region, 'regiones', 'una región conocida'),
+      outlet: await known('medio', asked.outlet, 'medios', 'un medio conocido'),
+      term: await known('termino', asked.term, 'terminos', 'un término vigilado conocido'),
+      search: asked.search || undefined,
     };
     const [{ articles }, actualizado] = await Promise.all([
       readPressPage(query, pageSize, offset),

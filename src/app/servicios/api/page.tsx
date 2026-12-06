@@ -139,7 +139,7 @@ const LUGARES = `{
       "id": "(identificador estable y opaco del lugar)",
       "ciudad": "La Paz",
       "nombre": "Farmacia Central",
-      "grupo": "SALUD",
+      "grupo": "(el grupo de la familia, como lo lista /api/v1/catalogos/familias)",
       "familia": "FARMACIA",
       "barrio": "Sopocachi",
       "direccion": "Av. 6 de Agosto",
@@ -180,7 +180,7 @@ const ERRORES: ReadonlyArray<{ codigo: string; cuando: string; que: string }> = 
   {
     codigo: '400',
     cuando: 'Un parámetro no es válido o falta uno obligatorio: un pageSize fuera de 1 a 5.000, una fecha mal escrita, un cursor ajeno, una ciudad de más o un código de serie que no existe. También un valor que no existe en los datos: una ciudad, familia, tono, tema, región, medio, término, departamento o municipio mal escritos.',
-    que: 'Corregir el pedido. El campo «error» dice qué se espera —y, en un valor desconocido, cuáles se le parecen— y «parametro» nombra el parámetro. Las listas completas están en /api/v1/catalogos.',
+    que: 'Corregir el pedido. El campo «error» dice qué se espera —y, en un valor desconocido, cuáles se le parecen— y «parametro» nombra el parámetro. Las listas completas están en /api/v1/catalogos/{nombre}; el índice de los nombres, en /api/v1/catalogos. Un valor que no existe en los datos se comprueba ya autorizada la llave, así que ese 400 sí cuenta una consulta.',
   },
   {
     codigo: '401',
@@ -497,7 +497,7 @@ export default function ApiPage() {
             </div>
             <Parametros
               filas={[
-                ['ciudad', 'Obligatorio. Una o varias, separadas por coma, hasta 12; las que existen están en /api/v1/catalogos/ciudades. No importan mayúsculas ni tildes, y las grafías de una misma ciudad se unifican: «Santa Cruz» y «Municipio Santa Cruz de la Sierra» son Santa Cruz de la Sierra. Se leen todas las grafías, ningún lugar sale dos veces y la columna ciudad trae la canónica.'],
+                ['ciudad', 'Obligatorio. Una o varias, separadas por coma, hasta 12; las que existen están en /api/v1/catalogos/ciudades. No importan mayúsculas ni tildes, y las grafías de una misma ciudad se unifican: «Municipio Santa Cruz de la Sierra» y «Santa Cruz de La Sierra» son Santa Cruz de la Sierra. Se leen todas las grafías, ningún lugar sale dos veces y la columna ciudad trae la canónica. «Santa Cruz» a secas (el departamento) también se lee como Santa Cruz de la Sierra: esa equivalencia está en revisión.'],
                 ['familia', 'Una o varias familias, separadas por coma, hasta 60; las que existen están en /api/v1/catalogos/familias, y son nombres de la base como FARMACIA, no el plural («Farmacias» da 400 con la sugerencia). Sin ella, todas.'],
                 ...PAGINA,
               ]}
@@ -539,24 +539,28 @@ export default function ApiPage() {
             </div>
             <Parametros
               filas={[
-                ['departamento', 'Un departamento, como aparece en la tabla de Empresas (/api/v1/catalogos/departamentos).'],
-                ['municipio', 'Un municipio (/api/v1/catalogos/municipios).'],
+                ['departamento', 'Un departamento, como aparece en la tabla de Empresas (/api/v1/catalogos/departamentos). Las grafías del dato no se funden: si lo escrito coincide con varias (que solo difieren en mayúsculas o tildes), el 400 pide la grafía exacta del catálogo.'],
+                ['municipio', 'Un municipio (/api/v1/catalogos/municipios), con la misma regla que el departamento.'],
                 ['buscar', 'Texto en el nombre, hasta 100 caracteres.'],
                 ...PAGINA,
               ]}
             />
           </Ruta>
 
-          <Ruta id="catalogos" ruta="/api/v1/catalogos/{nombre}">
+          <Ruta id="catalogos" ruta="/api/v1/catalogos">
             <div className={api.prosa}>
               <p>
                 Los valores que de verdad existen para cada filtro, con cuántas filas tiene cada uno,
                 de la más a la menos poblada. Sirven para no adivinar: un valor que no está en la
                 lista es un 400 con los más parecidos, no un archivo vacío. Cada consulta cuenta una
-                vez, como cualquier otra. Las listas se rehacen cada cinco minutos.
+                vez, como cualquier otra. Las listas se rehacen cada cinco minutos; si una no se
+                pudo leer, la respuesta es un 503, no una lista vacía.
               </p>
               <p>
-                <code>nombre</code> es uno de: <code>ciudades</code> y <code>familias</code> (para{' '}
+                <code>/api/v1/catalogos</code> es el índice: los nueve nombres, el filtro que valida
+                cada uno y sus columnas. <code>/api/v1/catalogos/{'{nombre}'}</code> da los valores;
+                un nombre que no existe es un 404. <code>nombre</code> es uno de:{' '}
+                <code>ciudades</code> y <code>familias</code> (para{' '}
                 <code>/lugares</code>); <code>tonos</code>, <code>temas</code>, <code>regiones</code>,{' '}
                 <code>medios</code> y <code>terminos</code> (para <code>/prensa</code>);{' '}
                 <code>departamentos</code> y <code>municipios</code> (para <code>/empresas</code>).
