@@ -15,31 +15,44 @@ export { OPTIONS };
 /** El largo que la tabla de Empresas admite en cada filtro. */
 const MAX_FILTER_LENGTH = 100;
 
+/** Los filtros, validados sin leer la base ni conocer el plan: un error no gasta cupo. */
+function parseQuery(params: URLSearchParams): {
+  department: string;
+  municipality: string;
+  search: string;
+} {
+  const text = (name: string) => accept(parseTextParam(name, params.get(name), MAX_FILTER_LENGTH));
+  return {
+    department: text('departamento'),
+    municipality: text('municipio'),
+    search: text('buscar'),
+  };
+}
+
 export function GET(request: Request): Promise<Response> {
-  return serve(request, 'empresas', async ({ params, offset, pageSize }) => {
-    const text = (name: string) =>
-      accept(parseTextParam(name, params.get(name), MAX_FILTER_LENGTH));
-    const { rows, meta } = await readBusinessDirectoryForExport({
-      department: text('departamento'),
-      municipality: text('municipio'),
-      search: text('buscar'),
-    });
-    const all = rows.map((row) => ({
-      registro: row.registrationId,
-      nombre: row.name,
-      departamento: row.department,
-      municipio: row.municipality,
-      direccion: row.address,
-      actividad: row.activity,
-      licencia: row.licence,
-      fecha_de_corte: toIsoInstant(row.cutDate),
-    }));
-    const { data, siguiente } = paginate(all, offset, pageSize);
-    return {
-      data,
-      siguiente,
-      fuente: `${meta.publisher} (${meta.sourceUrl}). ${meta.note}`,
-      actualizado: toIsoInstant(meta.cutDate),
-    };
-  });
+  return serve(
+    request,
+    'empresas',
+    async ({ offset, pageSize, query }) => {
+      const { rows, meta } = await readBusinessDirectoryForExport(query);
+      const all = rows.map((row) => ({
+        registro: row.registrationId,
+        nombre: row.name,
+        departamento: row.department,
+        municipio: row.municipality,
+        direccion: row.address,
+        actividad: row.activity,
+        licencia: row.licence,
+        fecha_de_corte: toIsoInstant(row.cutDate),
+      }));
+      const { data, siguiente } = paginate(all, offset, pageSize);
+      return {
+        data,
+        siguiente,
+        fuente: `${meta.publisher} (${meta.sourceUrl}). ${meta.note}`,
+        actualizado: toIsoInstant(meta.cutDate),
+      };
+    },
+    parseQuery,
+  );
 }

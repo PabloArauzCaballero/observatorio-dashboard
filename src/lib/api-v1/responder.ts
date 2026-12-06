@@ -1,4 +1,5 @@
 import 'server-only';
+import { runInScope, ScopeAborted, ScopeBusy } from '@/lib/db-scope';
 import { jsonResponse } from '@/lib/respond';
 import { CORS_HEADERS, apiError, authorize, type ApiCaller } from './auth';
 import {
@@ -13,11 +14,17 @@ import {
   type CsvValue,
   type Parsed,
 } from './contrato';
+import { API_V1_LIMITS } from './limites';
 
 /**
- * El recorrido común de toda ruta de `/api/v1`: autorizar, leer los parámetros
- * de página y formato, pedirle las filas a la ruta y servirlas en JSON o CSV con
- * los encabezados de cupo.
+ * El recorrido común de toda ruta de `/api/v1`: leer y validar los parámetros,
+ * autorizar, pedirle las filas a la ruta y servirlas en JSON o CSV con los
+ * encabezados de cupo.
+ *
+ * Los parámetros se validan ANTES de autorizar (y por tanto de contar cupo):
+ * un pedido mal escrito da 400 sin gastar una consulta del plan. Lo que la ruta
+ * valida sin necesitar el plan ni la base va en su `validate`; lo que necesita
+ * leer la base (un código que no existe) sigue siendo un error de `produce`.
  *
  * La ruta solo dice qué filas son y de dónde salen; el contrato —la forma
  * `{data, siguiente, fuente, actualizado}`, los errores, el registro— se
@@ -26,11 +33,13 @@ import {
 
 export type ApiRow = Record<string, CsvValue>;
 
-export interface PageRequest {
+export interface PageRequest<Q = undefined> {
   caller: ApiCaller;
   params: URLSearchParams;
   offset: number;
   pageSize: number;
+  /** Lo que devolvió el `validate` de la ruta (`undefined` si no tiene). */
+  query: Q;
 }
 
 export interface ApiPage {
@@ -71,6 +80,17 @@ export class BadParam extends Error {
   }
 }
 
+/**
+ * Un recurso que la ruta no tiene (un código de serie que no existe): se
+ * contesta 404. A diferencia de `BadParam`, el parámetro estaba bien escrito.
+ */
+export class NotFound extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotFound';
+  }
+}
+
 /** El valor de un parámetro ya leído, o el 400 que corresponde. */
 export function accept<T>(parsed: Parsed<T>): T {
   if (!parsed.ok) throw new BadParam(parsed.param, parsed.error);
@@ -85,31 +105,84 @@ function badRequest(error: BadParam, headers: Record<string, string>): Response 
   return apiError(400, error.message, headers, { parametro: error.param });
 }
 
-export async function serve(
+/** Lo que la base contestó fuera de plazo (`statement_timeout`), según PostgreSQL. */
+const QUERY_CANCELED = '57014';
+
+export async function serve<Q = undefined>(
   request: Request,
   route: string,
-  produce: (page: PageRequest) => Promise<ApiPage>,
+  produce: (page: PageRequest<Q>) => Promise<ApiPage>,
+  validate?: (params: URLSearchParams) => Q,
 ): Promise<Response> {
-  const auth = await authorize(request);
+  const params = new URL(request.url).searchParams;
+  let invalid: BadParam | null = null;
+  let format: 'json' | 'csv' = 'json';
+  let pageSize = 0;
+  let offset = 0;
+  let query = undefined as Q;
+  try {
+    format = accept(parseFormat(params.get('formato')));
+    pageSize = accept(parsePageSize(params.get('pageSize')));
+    offset = accept(parseCursorParam(params.get('cursor')));
+    if (validate) query = validate(params);
+  } catch (error) {
+    if (!(error instanceof BadParam)) throw error;
+    invalid = error;
+  }
+
+  // El 400 previo no cuenta: lleva el cupo de la última consulta respondida, si se conoce.
+  const auth = await authorize(request, {
+    heavy: true,
+    precheck: (quota) => (invalid ? badRequest(invalid, quota) : null),
+  });
   if (!auth.ok) return auth.response;
   const { caller } = auth;
 
   let page: ApiPage;
-  let format: 'json' | 'csv';
   try {
-    const params = new URL(request.url).searchParams;
-    format = accept(parseFormat(params.get('formato')));
-    const pageSize = accept(parsePageSize(params.get('pageSize')));
-    const offset = accept(parseCursorParam(params.get('cursor')));
-    page = await produce({ caller, params, offset, pageSize });
+    // El pedido ya se cortó (el cliente se fue mientras esperaba): no se lee nada.
+    if (request.signal.aborted) throw new ScopeAborted();
+    page = await runInScope(
+      {
+        timeoutMs: API_V1_LIMITS.queryTimeoutMs,
+        acquireMs: API_V1_LIMITS.poolAcquireMs,
+        signal: request.signal,
+      },
+      () => produce({ caller, params, offset, pageSize, query }),
+    );
   } catch (error) {
     if (error instanceof BadParam) return badRequest(error, caller.headers);
+    if (error instanceof NotFound) return apiError(404, error.message, caller.headers);
+    if (error instanceof ScopeAborted) {
+      return apiError(
+        499,
+        'La consulta se canceló porque el cliente cortó la conexión.',
+        caller.headers,
+      );
+    }
+    if (error instanceof ScopeBusy) {
+      console.warn(`[observatorio] api-v1 ${route}: sin conexión libre a la base`);
+      return apiError(503, 'El servicio está ocupado. Conviene reintentar en unos segundos.', {
+        ...caller.headers,
+        'Retry-After': String(API_V1_LIMITS.retryAfterGlobalS),
+      });
+    }
+    if ((error as { code?: unknown } | null)?.code === QUERY_CANCELED) {
+      console.warn(`[observatorio] api-v1 ${route}: la consulta pasó del plazo de la API`);
+      return apiError(
+        503,
+        `La consulta pasó de ${API_V1_LIMITS.queryTimeoutMs / 1000} segundos. Conviene acotarla con filtros o pedir páginas más chicas.`,
+        { ...caller.headers, 'Retry-After': '30' },
+      );
+    }
     // El detalle va al registro: un mensaje de conexión puede llevar el host.
     console.error(`[observatorio] api-v1 ${route}: lectura fallida`, error);
     return apiError(503, 'No fue posible leer los datos. Conviene reintentar en unos minutos.', {
       ...caller.headers,
       'Retry-After': '60',
     });
+  } finally {
+    caller.release();
   }
 
   console.info(usageLogLine(route, caller.account.subscriberAccountId, page.data.length));
@@ -137,6 +210,7 @@ export async function serveObject(
 ): Promise<Response> {
   const auth = await authorize(request);
   if (!auth.ok) return auth.response;
+  auth.caller.release();
   const body = produce(auth.caller);
   console.info(usageLogLine(route, auth.caller.account.subscriberAccountId, 1));
   return Response.json(body, {
