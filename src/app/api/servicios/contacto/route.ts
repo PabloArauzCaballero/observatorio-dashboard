@@ -1,6 +1,6 @@
 import { after } from 'next/server';
-import { operatorMailbox, pagoConfigurado } from '@/lib/cobro';
-import { acuseCorreo, avisoOperadorCorreo, lineaDePrecio, orderCode } from '@/lib/cobro-puro';
+import { acusesPorDia, operatorMailbox, pagoConfigurado } from '@/lib/cobro';
+import { acuseCorreo, avisoOperadorCorreo, claveCorreo, lineaDePrecio, orderCode } from '@/lib/cobro-puro';
 import { mailIsConfigured, sendMail } from '@/lib/cuenta/correo';
 import { checkInquiry, type InquiryInput } from '@/lib/inquiry';
 import { DAY_MS, HOUR_MS, admit, clientIp } from '@/lib/ip-limit';
@@ -15,8 +15,15 @@ import { inquiriesAreConfigured, recordInquiry } from '@/lib/servicios';
  * quien se equivocó y quiere corregir, y frenan a quien quiere llenar la bandeja.
  *
  * Al guardar el pedido se le devuelve a la persona su código (`DB-XXXX-XXXX`),
- * que es la glosa obligatoria del pago, y se avisa al operador. El código sale
+ * que identifica el pedido al pagar, y se avisa al operador. El código sale
  * del identificador que guarda el núcleo, así que «Pedidos» muestra el mismo.
+ *
+ * Los dos correos no se tratan igual. El aviso al operador lleva lo que escribió
+ * la persona (escapado en el HTML): va a un buzón propio. El acuse a la persona
+ * va a una dirección sin verificar, así que es texto fijo más el código: nada de
+ * lo escrito en el formulario, ni el nombre, para que no sirva de megáfono con
+ * la firma del sitio. Además se limita por buzón (normalizado: `+etiqueta` y
+ * puntos de Gmail no crean buzones nuevos) y en total por día.
  */
 
 export const dynamic = 'force-dynamic';
@@ -43,12 +50,15 @@ async function notifyInquiry(input: InquiryInput, codigo: string): Promise<void>
         }),
       });
     }
-    // Al correo que escribió quien llena el formulario: dos acuses al día por dirección, para que no sirva de buzón ajeno.
-    if (mailIsConfigured() && admit('servicios-acuse', input.email, 2, DAY_MS).ok) {
+    // Al correo que escribió quien llena el formulario: dos acuses al día por buzón y un tope diario global.
+    if (
+      mailIsConfigured() &&
+      admit('servicios-acuse', claveCorreo(input.email), 2, DAY_MS).ok &&
+      admit('servicios-acuse-global', 'todos', acusesPorDia(), DAY_MS).ok
+    ) {
       await sendMail({
         to: input.email,
         ...acuseCorreo({
-          nombre: input.fullName,
           codigo,
           planNombre,
           precio: lineaDePrecio(PLANS, input.planCode),
@@ -107,7 +117,7 @@ export async function POST(request: Request): Promise<Response> {
       ...(codigo
         ? {
             codigo,
-            mensaje: `Pedido recibido. Código de pedido: ${codigo}. Guardarlo: es la referencia obligatoria del pago. La respuesta con la propuesta llega por correo en un día hábil.`,
+            mensaje: `Pedido recibido. Código de pedido: ${codigo}. Guardarlo: se escribe en el mensaje del pago por Yape. La respuesta con la propuesta llega por correo en un día hábil.`,
           }
         : {}),
     },

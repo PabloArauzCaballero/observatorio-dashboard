@@ -1,8 +1,8 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { PLANS } from '@/lib/plans';
-import { bs, precioDeLista, type PagoEstado, type Periodo } from '@/lib/cobro-puro';
+import { bs, copiarTexto, montoExacto, precioDeLista, type PagoEstado, type Periodo } from '@/lib/cobro-puro';
 import styles from '@/app/servicios/servicios.module.css';
 
 const PLANES_DE_PAGO = PLANS.filter((plan) => plan.code !== 'gratis');
@@ -10,24 +10,49 @@ const PLANES_DE_PAGO = PLANS.filter((plan) => plan.code !== 'gratis');
 export interface PagoBloqueProps {
   /** Los datos de pago de este despliegue (ver `pagoEstado`). */
   estado: PagoEstado;
-  /** El plan a pagar; `a-medida` no tiene precio de lista. */
+  /** El plan a pagar; uno sin precio fijo (`a-medida`) no muestra QR ni monto exacto. */
   plan: string;
   periodo?: Periodo;
   /** Qué puede cambiar quien lo mira: todo, solo el periodo, o nada (la cuenta ya tiene plan). */
   selector: 'plan-y-periodo' | 'periodo' | 'ninguno';
-  /** El código de pedido o de cuenta que va en la glosa; sin él se dice dónde se obtiene. */
+  /** El código de pedido o de cuenta que identifica el pago; sin él se dice dónde se obtiene. */
   codigo?: string;
   codigoRotulo?: string;
   /** Dónde se obtiene el código cuando todavía no existe. */
   codigoPendiente?: string;
 }
 
+/** Copia con `navigator.clipboard` si existe (no en http) y, si no, con un campo temporal. */
+function copiarDelNavegador(texto: string): Promise<boolean> {
+  return copiarTexto(texto, {
+    clipboard: typeof navigator === 'undefined' ? null : navigator.clipboard,
+    execCommand: (valor) => {
+      const campo = document.createElement('textarea');
+      campo.value = valor;
+      campo.setAttribute('readonly', '');
+      campo.style.position = 'fixed';
+      campo.style.top = '0';
+      campo.style.opacity = '0';
+      document.body.appendChild(campo);
+      campo.select();
+      try {
+        return document.execCommand('copy');
+      } finally {
+        document.body.removeChild(campo);
+      }
+    },
+  });
+}
+
 /**
- * Cómo pagar: el QR, el monto exacto del plan y el código que va como glosa.
+ * Cómo pagar: el QR de Yape, el monto exacto del plan y el código de pedido.
  *
- * Todo lo que no sea el precio sale de la configuración del despliegue. Si le
- * falta algo, el bloque dice «Pago en configuración» y no dibuja ni un dato de
- * pago: un QR o un beneficiario inventados llevarían el dinero a otra parte.
+ * El QR de Yape no lleva monto, así que el monto y el código se repiten junto a
+ * él. Solo se dibuja el QR cuando el plan tiene precio fijo: uno que se cotiza
+ * (a medida) no tiene monto que pagar todavía. Si falta algo de la
+ * configuración, o la imagen del QR no carga, el bloque dice «Pago en
+ * configuración» y no dibuja ni un dato de pago: un QR o un beneficiario
+ * inventados llevarían el dinero a otra parte.
  */
 export function PagoBloque({
   estado,
@@ -42,20 +67,21 @@ export function PagoBloque({
   const [plan, setPlan] = useState(planInicial);
   const [periodo, setPeriodo] = useState<Periodo>(periodoInicial);
   const [copia, setCopia] = useState<'idle' | 'hecho' | 'fallo'>('idle');
+  const [qrRoto, setQrRoto] = useState(false);
 
-  const precio = plan === 'a-medida' ? null : precioDeLista(PLANES_DE_PAGO, plan, periodo);
+  const precio = precioDeLista(PLANES_DE_PAGO, plan, periodo);
+  const exacto = montoExacto(precio);
   const monto =
-    precio?.monto != null
-      ? `${precio.desde ? 'Desde ' : ''}${bs(precio.monto)}`
-      : 'A convenir: el monto llega en la propuesta';
+    exacto !== null
+      ? bs(exacto)
+      : precio?.monto != null
+        ? `Desde ${bs(precio.monto)}: el monto exacto llega en la propuesta`
+        : 'A convenir: el monto llega en la propuesta';
   const nombrePlan = PLANES_DE_PAGO.find((p) => p.code === plan)?.nombre ?? 'Plan a medida';
 
   const copiar = () => {
     if (!codigo) return;
-    void navigator.clipboard
-      .writeText(codigo)
-      .then(() => setCopia('hecho'))
-      .catch(() => setCopia('fallo'));
+    void copiarDelNavegador(codigo).then((hecho) => setCopia(hecho ? 'hecho' : 'fallo'));
   };
 
   const selectores = (
@@ -84,7 +110,7 @@ export function PagoBloque({
     </div>
   );
 
-  if (!estado.configurado) {
+  if (!estado.configurado || qrRoto) {
     return (
       <div className={styles.pago}>
         {selectores}
@@ -114,70 +140,134 @@ export function PagoBloque({
       : `Hola, envío el comprobante de pago del plan ${nombrePlan}.`,
   );
   const asuntoCorreo = encodeURIComponent(codigo ? `Comprobante de pago ${codigo}` : 'Comprobante de pago');
+  const filaCodigo = (
+    <div>
+      <dt>
+        {codigoRotulo} <em>(escribirlo en el mensaje del pago)</em>
+      </dt>
+      <dd>
+        {codigo ? (
+          <>
+            <code className={styles.pagoCodigo} id={`${id}-codigo`}>
+              {codigo}
+            </code>{' '}
+            <button type="button" className={styles.pagoCopiar} onClick={copiar} aria-describedby={`${id}-codigo`}>
+              Copiar
+            </button>
+            {/* Región viva: el lector de pantalla anuncia el resultado sin mover el foco. */}
+            <span role="status" aria-live="polite">
+              {copia === 'hecho' ? 'Copiado' : ''}
+              {copia === 'fallo' ? ' No se pudo copiar: seleccionar el código y copiarlo a mano.' : ''}
+            </span>
+          </>
+        ) : (
+          codigoPendiente
+        )}
+      </dd>
+    </div>
+  );
+
+  // Sin precio fijo no hay monto que pagar ni, por tanto, QR: la propuesta lo fija.
+  if (exacto === null) {
+    return (
+      <div className={styles.pago}>
+        {selectores}
+        <dl className={styles.pagoDatos}>
+          <div>
+            <dt>Monto</dt>
+            <dd className={styles.pagoMonto}>
+              {nombrePlan}: {monto}
+            </dd>
+          </div>
+          {filaCodigo}
+        </dl>
+        <p>
+          El pago se hace por {datos.medio} una vez acordado el monto. El QR y el monto exacto aparecen en la propuesta.
+        </p>
+      </div>
+    );
+  }
+
+  const contactos: ReactNode[] = [];
+  if (datos.whatsapp) {
+    contactos.push(
+      <a key="wa" href={`https://wa.me/${datos.whatsapp}?text=${mensajeWhatsapp}`} target="_blank" rel="noopener noreferrer">
+        WhatsApp
+      </a>,
+    );
+  }
+  if (datos.correo) {
+    contactos.push(
+      <a key="correo" href={`mailto:${datos.correo}?subject=${asuntoCorreo}`}>
+        {datos.correo}
+      </a>,
+    );
+  }
 
   return (
     <div className={styles.pago}>
       {selectores}
       <div className={styles.pagoCuerpo}>
-        {/* eslint-disable-next-line @next/next/no-img-element -- un QR se sirve tal cual: reescalarlo puede romper los módulos. */}
-        <img
-          className={styles.pagoQr}
-          src={datos.qrUrl}
-          alt="Código QR para pagar el plan de DatosBolivia.com"
-          width={220}
-          height={220}
-        />
+        <figure style={{ margin: 0 }}>
+          {/* eslint-disable-next-line @next/next/no-img-element -- un QR se sirve tal cual: reescalarlo puede romper los módulos. */}
+          <img
+            className={styles.pagoQr}
+            src={datos.qrUrl}
+            alt={`Código QR de ${datos.medio} para pagar a ${datos.beneficiario}`}
+            width={270}
+            height={375}
+            style={{ width: '16rem', height: 'auto', maxWidth: '100%' }}
+            onError={() => setQrRoto(true)}
+            ref={(imagen) => {
+              // Un fallo de carga anterior a la hidratación no dispara `onError`: se mira el estado de la imagen.
+              if (imagen && imagen.complete && imagen.naturalWidth === 0) setQrRoto(true);
+            }}
+          />
+          <figcaption>Escanea con la app {datos.medio}</figcaption>
+        </figure>
         <dl className={styles.pagoDatos}>
           <div>
             <dt>Monto exacto</dt>
             <dd className={styles.pagoMonto}>
               {monto}
-              {precio?.monto != null ? <small> · plan {nombrePlan}, pago {periodo === 'ANNUAL' ? 'anual' : 'mensual'}</small> : null}
+              <small> · plan {nombrePlan}, pago {periodo === 'ANNUAL' ? 'anual' : 'mensual'}</small>
             </dd>
           </div>
-          <div>
-            <dt>
-              {codigoRotulo} <em>(glosa obligatoria)</em>
-            </dt>
-            <dd>
-              {codigo ? (
-                <>
-                  <code className={styles.pagoCodigo} id={`${id}-codigo`}>
-                    {codigo}
-                  </code>{' '}
-                  <button type="button" className={styles.pagoCopiar} onClick={copiar} aria-describedby={`${id}-codigo`}>
-                    {copia === 'hecho' ? 'Copiado' : 'Copiar'}
-                  </button>
-                  {copia === 'fallo' ? <small> No se pudo copiar: seleccionar el código y copiarlo a mano.</small> : null}
-                </>
-              ) : (
-                codigoPendiente
-              )}
-            </dd>
-          </div>
+          {filaCodigo}
           <div>
             <dt>Beneficiario</dt>
             <dd>{datos.beneficiario}</dd>
           </div>
           <div>
-            <dt>Banco</dt>
-            <dd>{datos.banco}</dd>
+            <dt>Medio de pago</dt>
+            <dd>Pago por {datos.medio}</dd>
           </div>
         </dl>
       </div>
       <ol className={styles.pagoPasos}>
-        <li>Pagar el monto exacto escaneando el QR desde la aplicación del banco.</li>
         <li>
-          Escribir el código {codigo ? <strong>{codigo}</strong> : 'de pedido'} en la glosa o el concepto del pago. Sin él
-          no se puede saber a qué pedido corresponde.
+          Abrir la app {datos.medio} y escanear el QR. El QR no lleva el monto: escribir <strong>{monto}</strong>.
         </li>
         <li>
-          Enviar el comprobante, con el código, por{' '}
-          <a href={`https://wa.me/${datos.whatsapp}?text=${mensajeWhatsapp}`} target="_blank" rel="noopener noreferrer">
-            WhatsApp
-          </a>{' '}
-          o a{' '}
-          <a href={`mailto:${datos.correo}?subject=${asuntoCorreo}`}>{datos.correo}</a>.
+          Escribir el código {codigo ? <strong>{codigo}</strong> : 'de pedido'} en el mensaje del pago, para saber a qué pedido
+          corresponde.
+        </li>
+        <li>
+          Guardar el <strong>número de operación</strong> que muestra el comprobante: es la referencia del pago y se pide para
+          confirmarlo.
+          {contactos.length > 0 ? (
+            <>
+              {' '}
+              También se puede enviar el comprobante, con el código, por{' '}
+              {contactos.map((contacto, i) => (
+                <span key={i}>
+                  {i > 0 ? ' o a ' : ''}
+                  {contacto}
+                </span>
+              ))}
+              .
+            </>
+          ) : null}
         </li>
         <li>La cuenta se activa el mismo día hábil en que se confirma el pago.</li>
       </ol>
