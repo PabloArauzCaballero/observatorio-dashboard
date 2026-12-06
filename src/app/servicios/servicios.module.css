@@ -422,3 +422,152 @@
 .prosa li {
   color: var(--ink-soft);
 }
+
+/* Los beneficios que todavía no existen: rotulados, fuera de la lista de lo incluido. */
+.proximamente {
+  margin: 0;
+  padding: 0.6rem 0 0;
+  list-style: none;
+  border-top: 1px dashed var(--rule);
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--ink-faint);
+}
+
+.proximamente li {
+  margin-bottom: 0.4rem;
+}
+
+.etiqueta {
+  display: inline-block;
+  margin-right: 0.4rem;
+  padding: 0 0.35rem;
+  border: 1px solid var(--rule-strong, var(--rule));
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+/* Cómo pagar: el QR, el monto exacto y la glosa; sin cajas, con filetes. */
+.pago {
+  display: grid;
+  gap: 1rem;
+  max-width: 46rem;
+  font-family: var(--sans);
+}
+
+.pagoElige {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+}
+
+.pagoCuerpo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem 2rem;
+  align-items: flex-start;
+  padding-top: 0.75rem;
+  border-top: 2px solid var(--ink);
+}
+
+.pagoQr {
+  flex: 0 0 auto;
+  width: 11rem;
+  height: 11rem;
+  /* Blanco fijo, también en el tema oscuro: un QR sobre fondo oscuro no se lee. */
+  background: #fff;
+  padding: 0.35rem;
+  border: 1px solid var(--rule);
+}
+
+.pagoDatos {
+  display: grid;
+  flex: 1 1 16rem;
+  gap: 0.6rem;
+  margin: 0;
+}
+
+.pagoDatos dt {
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.pagoDatos dt em {
+  font-style: normal;
+  color: var(--accent);
+}
+
+.pagoDatos dd {
+  margin: 0.1rem 0 0;
+  font-size: var(--text-base);
+  overflow-wrap: anywhere;
+}
+
+.pagoDatos dd small {
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.pagoMonto {
+  font-size: var(--text-xl);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pagoCodigo {
+  padding: 0.1rem 0.4rem;
+  background: var(--panel-tint);
+  border: 1px solid var(--rule);
+  font-family: var(--mono, monospace);
+  font-size: var(--text-md, 1.05rem);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  user-select: all;
+}
+
+.pagoCopiar {
+  min-height: 1.75rem;
+  padding: 0.1rem 0.6rem;
+  border: 1px solid var(--rule-strong, var(--rule));
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.pagoPasos {
+  margin: 0;
+  padding-left: 1.25rem;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.pagoPasos a {
+  color: var(--accent);
+}
+
+.pagoPendiente {
+  margin: 0;
+  padding: 0.6rem 0 0;
+  border-top: 2px solid var(--warning);
+  font-size: var(--text-base);
+}
+
+.enviadoBloque {
+  display: grid;
+  gap: 1rem;
+}
+
+.pagoTitulo {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: var(--text-base);
+  font-weight: 700;
+}

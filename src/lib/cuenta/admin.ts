@@ -137,7 +137,7 @@ export const updateAccount = (session: AdminSession, id: string, changes: Record
 export const registerPayment = (
   session: AdminSession,
   id: string,
-  payment: { amountBob: number; coversUntil: string; reference?: string },
+  payment: { amountBob: number; coversUntil: string; reference: string; confirmAmountMismatch?: boolean },
 ) =>
   callCore<{ payment: Payment; account: AdminAccount }>(`${accountPath(id)}/payments`, session, {
     method: 'POST',

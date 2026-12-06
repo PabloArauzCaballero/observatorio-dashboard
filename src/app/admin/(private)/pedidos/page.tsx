@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { count, instant } from '@/components/admin/format';
+import { CobroAviso } from '@/components/admin/cobro-aviso';
 import { DataTable } from '@/components/admin/data-table';
 import { INQUIRY_STATUS_LABEL, InquiryStatusForm } from '@/components/admin/inquiry-status';
 import { PageHeader } from '@/components/admin/page-header';
@@ -9,6 +10,7 @@ import { StatStrip } from '@/components/admin/stat';
 import type { InquiryReport, InquiryStatus, ServiceInquiry } from '@/lib/admin/contracts';
 import { callCore } from '@/lib/admin/core-client';
 import { currentSession } from '@/lib/admin/session';
+import { orderCode } from '@/lib/cobro-puro';
 import { INQUIRY_PLANS } from '@/lib/plans';
 
 export const dynamic = 'force-dynamic';
@@ -78,6 +80,11 @@ export default async function InquiriesPage({
         }
       />
 
+      <CobroAviso
+        nuevos={result.ok ? (result.body.data.summary.find((entry) => entry.status === 'NEW')?.count ?? 0) : null}
+        enlazar={false}
+      />
+
       {!result.ok ? (
         <section className="admin-panel">
           <ProblemNote problem={result} />
@@ -125,7 +132,18 @@ export default async function InquiriesPage({
                     rows={items}
                     rowKey={(row) => row.serviceInquiryId}
                     columns={[
-                      { header: 'Recibido', cell: (row) => instant(row.createdAt) },
+                      {
+                        header: 'Recibido',
+                        cell: (row) => (
+                          <>
+                            {instant(row.createdAt)}
+                            <br />
+                            <code title="Código de pedido: la glosa con que debe llegar el pago">
+                              {orderCode(row.serviceInquiryId)}
+                            </code>
+                          </>
+                        ),
+                      },
                       {
                         header: 'Quién',
                         wrap: true,
