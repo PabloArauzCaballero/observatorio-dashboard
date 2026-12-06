@@ -10,6 +10,18 @@ COPY . .
 # El tablero lee la base en cada peticion; ninguna pagina se prerenderiza en el
 # build, asi que la construccion no necesita credenciales de base de datos.
 ENV NEXT_TELEMETRY_DISABLED=1
+# El origen publico del sitio. El codigo lo lee EN EJECUCION (`SITE_ORIGIN`, ver
+# src/lib/cuenta/origen.ts), asi que para los enlaces de correo no hace falta
+# nada aqui. Se declara tambien como ARG por dos razones: la pagina que Next
+# llegara a prerenderizar en el build fijaria su `canonical` con lo que haya
+# AHORA, y `NEXT_PUBLIC_SITE_URL` (el respaldo de antes) Next la graba en el
+# bundle al construir: sin este ARG el `docker build` no la ve y
+# queda vacia en el bundle para siempre. Vacios son inocuos: el resolvedor los ignora.
+# Ninguna es un secreto; nunca declarar aqui claves ni contrasenas.
+ARG SITE_ORIGIN=""
+ARG NEXT_PUBLIC_SITE_URL=""
+ENV SITE_ORIGIN=$SITE_ORIGIN
+ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
 # `public/` lleva el QR de donacion. `mkdir -p` no lo toca cuando ya esta y
 # evita que la copia de la etapa final falle en una rama que aun no lo traiga.
 RUN mkdir -p public && npm run build

@@ -1,5 +1,6 @@
 import 'server-only';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { parseOperators, type OperatorRecord, type RosterReport } from './operators-puro';
 
 /**
  * Who may open the private area, read from the server's configuration.
@@ -15,53 +16,40 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
  * digest and its salt, and the comparison is constant time, so a wrong password
  * and a wrong operator take the same time to refuse.
  */
-export interface OperatorAccount {
-  readonly subject: string;
-  readonly name: string;
-  readonly roles: readonly string[];
-  readonly organizationId?: string;
-  readonly salt: string;
-  readonly digest: string;
-}
+export type OperatorAccount = OperatorRecord;
 
 const SCRYPT_KEY_LENGTH = 64;
 
 /**
- * Reads the roster once per process, and treats a broken roster as an empty one.
+ * Reads the roster once per process, and treats a broken roster as an empty one
+ * — LOUDLY.
  *
  * A malformed `ADMIN_OPERATORS` must not crash the public site: the report is
  * what most visitors came for, and the private area refusing everybody is a
- * better failure than a page that will not render.
+ * better failure than a page that will not render. But an empty roster that
+ * says nothing left an operator locked out with no clue why, so the verdict
+ * (`rosterReport`) is logged as an error on the first read and at start-up
+ * (`src/instrumentation.ts`), and `/admin/health` shows it. The log never
+ * carries the variable, which holds digests and salts.
  */
-let cached: OperatorAccount[] | undefined;
+let cached: { operators: OperatorAccount[]; report: RosterReport } | undefined;
 
-export function operators(): OperatorAccount[] {
+function roster(): { operators: OperatorAccount[]; report: RosterReport } {
   if (cached) return cached;
-  const raw = process.env.ADMIN_OPERATORS;
-  if (!raw) {
-    cached = [];
-    return cached;
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    cached = Array.isArray(parsed) ? parsed.filter(isOperator) : [];
-  } catch {
-    cached = [];
-  }
+  cached = parseOperators(process.env.ADMIN_OPERATORS);
+  if (cached.report.state === 'ok') console.info('[admin]', cached.report.message);
+  else if (cached.report.state === 'missing') console.warn('[admin]', cached.report.message);
+  else console.error('[admin]', cached.report.message);
   return cached;
 }
 
-function isOperator(value: unknown): value is OperatorAccount {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Record<string, unknown>;
-  return (
-    typeof candidate.subject === 'string' &&
-    typeof candidate.name === 'string' &&
-    Array.isArray(candidate.roles) &&
-    candidate.roles.every((role) => typeof role === 'string') &&
-    typeof candidate.salt === 'string' &&
-    typeof candidate.digest === 'string'
-  );
+export function operators(): OperatorAccount[] {
+  return roster().operators;
+}
+
+/** What became of `ADMIN_OPERATORS`, without any of its contents. */
+export function rosterReport(): RosterReport {
+  return roster().report;
 }
 
 /**

@@ -12,12 +12,30 @@
 #   DASHBOARD_DATABASE_URL  cadena de solo lectura a `economic_observatory`.
 #   OPENROUTER_API_KEY      clave del asistente (opcional; sin ella contesta sin IA).
 #   GEMINI_API_KEY          respaldo del asistente con la capa gratuita de Google (opcional).
+#
+# Cuentas de cliente, correo y avisos (todas opcionales; sin ellas esas
+# funciones quedan apagadas y el tablero sigue sirviendo). Esta lista es CERRADA:
+# una variable que no aparece abajo no llega al contenedor aunque se cargue en la
+# interfaz de Coolify. Que hace cada una, quien la necesita y que pasa si falta:
+# .env.example y docs/operacion-cuentas-y-avisos.md.
+#   SITE_ORIGIN             origen publico de los enlaces de correo y del canonical.
+#   CORE_API_URL, ADMIN_JWT_PRIVATE_KEY   nucleo y la llave con que se le habla.
+#   CUENTA_SESSION_SECRET   cookie de cliente (alias: SUBSCRIBER_SESSION_SECRET).
+#   RESEND_API_KEY, SERVICIOS_CORREO_REMITENTE   correo.
+#   AVISOS_SECRET           portador de la tarea programada de avisos.
+#   SERVICIOS_*             contacto y cobro.
+#   ADMIN_*                 solo si ESTA aplicacion es tambien el portal /admin.
 
 services:
   web:
     build:
       context: .
       dockerfile: Dockerfile
+      # Para que el canonical no quede fijado en el build; los enlaces de correo
+      # se leen en ejecucion y no dependen de esto. Ver el Dockerfile.
+      args:
+        SITE_ORIGIN: ${SITE_ORIGIN:-}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-}
     environment:
       # Coolify sustituye esta variable por el dominio asignado y genera las
       # etiquetas de Traefik hacia el puerto 3000.
@@ -50,6 +68,62 @@ services:
       # es público y sin sesión, y esto es lo que separa un abuso de una factura.
       ASISTENTE_POR_IP: ${ASISTENTE_POR_IP:-40}
       ASISTENTE_TOKENS_DIA: ${ASISTENTE_TOKENS_DIA:-4000000}
+
+      # --- Origen publico de los enlaces --------------------------------------
+      # La unica que cuenta para los correos (activar, recuperar, invitar,
+      # avisos). Se lee al arrancar. Vacia: los enlaces caen en
+      # https://datosbolivia.com (produccion); en dev/test hay que fijarla.
+      # AVISOS_SITIO_URL y NEXT_PUBLIC_SITE_URL son nombres anteriores que solo
+      # sirven de respaldo.
+      SITE_ORIGIN: ${SITE_ORIGIN:-}
+      AVISOS_SITIO_URL: ${AVISOS_SITIO_URL:-}
+      NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-}
+
+      # --- Nucleo y cuentas de cliente ----------------------------------------
+      # Sin CORE_API_URL y ADMIN_JWT_PRIVATE_KEY juntas no hay cuentas, avisos
+      # ni consumo de la API (no falla: queda apagado). La llave es RSA privada.
+      CORE_API_URL: ${CORE_API_URL:-}
+      ADMIN_JWT_PRIVATE_KEY: ${ADMIN_JWT_PRIVATE_KEY:-}
+      ADMIN_JWT_KEY_ID: ${ADMIN_JWT_KEY_ID:-}
+      # Estos tres, con el mismo valor por omision que el codigo: el codigo usa
+      # `??`, y una cadena vacia NO cae en el valor por omision.
+      ADMIN_JWT_ISSUER: ${ADMIN_JWT_ISSUER:-observatorio-dashboard}
+      ADMIN_JWT_AUDIENCE: ${ADMIN_JWT_AUDIENCE:-observatorio-economico-core}
+      SITE_TELEMETRY_SUBJECT: ${SITE_TELEMETRY_SUBJECT:-observatorio-dashboard}
+      # 32+ caracteres. Sin ella (ni su alias, ni ADMIN_SESSION_SECRET) /cuenta
+      # dice «las cuentas no estan disponibles».
+      CUENTA_SESSION_SECRET: ${CUENTA_SESSION_SECRET:-}
+      SUBSCRIBER_SESSION_SECRET: ${SUBSCRIBER_SESSION_SECRET:-}
+      PROXY_SALTOS: ${PROXY_SALTOS:-1}
+
+      # --- Correo y avisos ----------------------------------------------------
+      # Las dos de Resend van juntas; sin ellas no sale ningun correo. Sin
+      # AVISOS_SECRET la ruta POST /api/servicios/avisos responde 503 y ningun
+      # aviso sale (queda visible en /admin/health).
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      SERVICIOS_CORREO_REMITENTE: ${SERVICIOS_CORREO_REMITENTE:-}
+      AVISOS_SECRET: ${AVISOS_SECRET:-}
+
+      # --- Servicios: contacto y cobro ----------------------------------------
+      # Sin WHATSAPP/CORREO el boton no aparece. Las de pago (QR, beneficiario,
+      # banco, correo del operador) las agrega la rama fix/cobro-ui.
+      SERVICIOS_WHATSAPP: ${SERVICIOS_WHATSAPP:-}
+      SERVICIOS_CORREO: ${SERVICIOS_CORREO:-}
+      SERVICIOS_QR_URL: ${SERVICIOS_QR_URL:-}
+      SERVICIOS_PAGO_BENEFICIARIO: ${SERVICIOS_PAGO_BENEFICIARIO:-}
+      SERVICIOS_PAGO_BANCO: ${SERVICIOS_PAGO_BANCO:-}
+      SERVICIOS_CORREO_OPERADOR: ${SERVICIOS_CORREO_OPERADOR:-}
+
+      # --- Portal /admin (solo si esta aplicacion es tambien el portal) -------
+      # ADMIN_OPERATORS es JSON de una linea con salt/digest de scrypt y el rol
+      # SUBSCRIPTION_ADMIN (ver .env.example). Mal escrita deja el portal SIN
+      # operadores y el arranque lo escribe en el registro (`[config]`).
+      ADMIN_OPERATORS: ${ADMIN_OPERATORS:-}
+      ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET:-}
+      ADMIN_HOST: ${ADMIN_HOST:-}
+      ADMIN_PUBLIC_ORIGIN: ${ADMIN_PUBLIC_ORIGIN:-}
+      # ADMIN_ENVIRONMENT_LABEL no se lista a proposito: vacia mostraria una
+      # etiqueta en blanco en vez de «por confirmar».
     expose: ['3000']
     # Publicado unicamente sobre la interfaz de Tailscale, nunca en 0.0.0.0 ni en
     # loopback. El 3000 y el 3002 del servidor ya estan tomados, de ahi el 3003;
