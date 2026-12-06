@@ -244,6 +244,13 @@ export function PressExplorer({
    * "we could not find out". The panel says which.
    */
   const [failed, setFailed] = useState(false);
+  /**
+   * El mensaje del tope por dirección (429), cuando eso fue lo que falló.
+   *
+   * Un 429 no es «no se pudo consultar»: la consulta funciona y el servidor dice
+   * cuánto se pidió y cuánto hay que esperar. Se muestra su texto, no uno genérico.
+   */
+  const [limitMessage, setLimitMessage] = useState<string | null>(null);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   /** Which page of the register is on screen, counted in stories skipped. */
   const [offset, setOffset] = useState(0);
@@ -331,20 +338,21 @@ export function PressExplorer({
     setLoading(true);
     const timer = setTimeout(() => {
       fetch(`/api/prensa?${address}${searching ? '&cubo=1' : ''}&desde=${offset}`)
-        .then(
-          (response) =>
-            response.json() as Promise<{
-              articles: PressArticle[];
-              cube: PressCube | null;
-              error?: string;
-            }>,
-        )
-        .then((page) => {
+        .then(async (response) => ({
+          limited: response.status === 429,
+          page: (await response.json()) as {
+            articles: PressArticle[];
+            cube: PressCube | null;
+            error?: string;
+          },
+        }))
+        .then(({ limited, page }) => {
           if (mine !== generation.current) return;
           // A search whose counts could not be rebuilt would leave every visual
           // reporting the corpus while the cards report the search.
           const broken = Boolean(page.error) || (searching && !page.cube);
           setFailed(broken);
+          setLimitMessage(limited && page.error ? page.error : null);
           if (!broken) {
             setArticles(page.articles ?? []);
             setSearchCube(searching ? (page.cube ?? null) : null);
@@ -354,6 +362,7 @@ export function PressExplorer({
         .catch(() => {
           if (mine !== generation.current) return;
           setFailed(true);
+          setLimitMessage(null);
           setLoading(false);
         });
     }, 180);
@@ -605,8 +614,10 @@ export function PressExplorer({
 
         {failed ? (
           <div className="callout callout-warn">
-            <Icon name="campana" size={14} /> No se pudo consultar esta selección, así que la página
-            no muestra cifras que no pudo verificar. Las de arriba son de la selección anterior.
+            <Icon name="campana" size={14} />{' '}
+            {limitMessage ??
+              'No se pudo consultar esta selección, así que la página no muestra cifras que no pudo verificar.'}{' '}
+            Las de arriba son de la selección anterior.
           </div>
         ) : null}
 

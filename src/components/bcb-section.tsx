@@ -73,11 +73,25 @@ function useDebounced<T>(value: T, ms: number): T {
   return later;
 }
 
+/** Un 429 del servidor: lleva en `message` el texto que dice el tope y la espera. */
+class LimitError extends Error {}
+
 async function getJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
+  if (response.status === 429) {
+    // El servidor dice qué tope se alcanzó y cuánto esperar: eso es lo que se muestra.
+    const body = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new LimitError(
+      body?.error ?? 'Se alcanzó el límite de consultas; vuelva a intentar más tarde.',
+    );
+  }
   if (!response.ok) throw new Error(url);
   return (await response.json()) as T;
 }
+
+/** El texto de un 429 si eso fue lo que falló; `null` para cualquier otro error. */
+const limitText = (error: unknown): string | null =>
+  error instanceof LimitError ? error.message : null;
 
 /** Un texto como parte de un identificador: «Millones de Bs» → «millones-de-bs». */
 const slug = (text: string): string =>
@@ -261,6 +275,7 @@ export function BcbSection() {
   const [page, setPage] = useState<BcbCatalogPage | null>(null);
   const [extra, setExtra] = useState<BcbSeriesInfo[]>([]);
   const [failed, setFailed] = useState(false);
+  const [limit, setLimit] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [manual, setManual] = useState(false);
@@ -282,8 +297,13 @@ export function BcbSection() {
         setPage(body.page);
         setExtra([]);
         setFailed(false);
+        setLimit(null);
       })
-      .catch(() => alive && setFailed(true))
+      .catch((error: unknown) => {
+        if (!alive) return;
+        setFailed(true);
+        setLimit(limitText(error));
+      })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
@@ -318,12 +338,17 @@ export function BcbSection() {
           ...Object.fromEntries(body.series.map((s) => [s.code, s])),
         }));
       })
-      .catch(() => alive && setFailed(true));
+      .catch((error: unknown) => {
+        if (!alive) return;
+        setFailed(true);
+        setLimit(limitText(error));
+      });
     return () => {
       alive = false;
     };
   }, [picked, loaded]);
 
+  if (!page && limit) return <div className="callout callout-warn">{limit}</div>;
   if (!page) return <OnOpenNotice what="las estadísticas del Banco Central" failed={failed} />;
   if (!page.families.length && !page.results.length && !family && !workbook && !text) {
     return (
@@ -387,12 +412,18 @@ export function BcbSection() {
     setManual(false);
   };
   const more = async () => {
-    const next = await getJson<{ page: BcbCatalogPage }>(`${search}&desde=${shown.length}`);
-    setExtra((old) => [...old, ...next.page.results]);
+    try {
+      const next = await getJson<{ page: BcbCatalogPage }>(`${search}&desde=${shown.length}`);
+      setExtra((old) => [...old, ...next.page.results]);
+      setLimit(null);
+    } catch (error) {
+      setLimit(limitText(error));
+    }
   };
 
   return (
     <>
+      {limit ? <div className="callout callout-warn">{limit}</div> : null}
       <header className="page-intro">
         <h3 className="page-intro-title">Estadísticas del Banco Central de Bolivia</h3>
         <p className="page-intro-lede">
