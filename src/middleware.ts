@@ -18,7 +18,7 @@ const PORTAL_PREFIXES = ['/admin', '/api/admin', '/api/analytics', '/_next'];
 /**
  * `/api/v1` solo se lee. Un método que ninguna ruta exporta lo contestaría Next
  * con un 405 sin cuerpo; aquí sale en JSON, como el resto de los errores de la
- * API. (Las rutas que no existen las contesta `src/app/api/v1/[...ruta]`.)
+ * API. (Las rutas que no existen las contesta `src/app/api/v1/[[...ruta]]`, también `/api/v1` y `/api/v1/` a secas.)
  */
 const V1_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 

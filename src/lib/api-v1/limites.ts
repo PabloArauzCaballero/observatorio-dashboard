@@ -20,12 +20,31 @@ export const API_V1_LIMITS = {
    */
   concurrentPerKey: 1,
   /**
-   * Pedidos pesados simultáneos de toda la API, en este proceso. Tres de las
-   * diez conexiones del pool como máximo: cada pedido abre hasta tres
-   * consultas en paralelo, de modo que el sitio conserva sitio aun con la API
-   * al tope. Subirlo es prestarle conexiones al sitio a la API.
+   * Pedidos pesados simultáneos de toda la API, en este proceso. Es un tope de
+   * PEDIDOS, no de conexiones: una ruta puede abrir varias consultas a la vez
+   * (prensa, aduana y series hacen un `Promise.all` de 2; un pedido llega a
+   * 3), así que tres pedidos podían tener de 6 a 9 conexiones. Las conexiones
+   * las acota `concurrentQueries`.
    */
   concurrentGlobal: 3,
+  /**
+   * Consultas con ámbito de la API que corren a la vez en todo el proceso, esto
+   * es, conexiones del pool de diez que la API tiene ocupadas como máximo. Con
+   * cuatro, el sitio conserva seis aun con la API al tope. Una consulta que no
+   * encuentra lugar espera hasta `poolAcquireMs` y, si no lo consigue, el
+   * pedido es un 503 (`ScopeBusy`). Cubre las lecturas que corren dentro del
+   * ámbito del pedido; las lecturas compartidas (`held`, `remembered`) se
+   * construyen fuera de él con el pool del sitio y no cuentan aquí.
+   */
+  concurrentQueries: 4,
+  /**
+   * Cuánto puede tardar un pedido de la API de punta a punta (ms), desde que
+   * `produce` empieza hasta que responde. El `statement_timeout` acota cada
+   * sentencia, no el pedido: varias sentencias en serie, o una función que no
+   * termina, no lo respetan. A los 25 s el pedido se corta con 503, se cancela
+   * lo que corría y el lugar de concurrencia se devuelve siempre.
+   */
+  requestTimeoutMs: 25_000,
   /** `Retry-After` (s) del 429 por llave: lo que tarda en terminar una lectura corriente. */
   retryAfterPerKeyS: 2,
   /** `Retry-After` (s) del 503 global: el servidor está ocupado, no la llave. */
@@ -126,17 +145,67 @@ export class ConcurrencyGate {
   }
 }
 
-/** El texto del rechazo por concurrencia, con la causa que le corresponde. */
-export function gateRefusal(scope: GateScope): { status: 429 | 503; error: string } {
+/**
+ * El texto del rechazo por concurrencia, con la causa que le corresponde.
+ *
+ * `counted` es verdadero cuando el rechazo llegó DESPUÉS de que el núcleo
+ * verificó la llave —la primera consulta de una llave que no se recordaba—: ahí
+ * el núcleo ya sumó una consulta al mes y decir «no se contó» sería falso.
+ */
+export function gateRefusal(
+  scope: GateScope,
+  counted = false,
+): { status: 429 | 503; error: string } {
+  const tail = counted
+    ? 'esta primera consulta de la llave sí se contó, porque el núcleo la sumó al verificarla.'
+    : 'esta no se contó.';
   return scope === 'key'
     ? {
         status: 429,
-        error:
-          'Ya hay una consulta de esta llave en curso. Conviene esperar a que termine antes de pedir la siguiente; esta no se contó.',
+        error: `Ya hay una consulta de esta llave en curso. Conviene esperar a que termine antes de pedir la siguiente; ${tail}`,
       }
     : {
         status: 503,
-        error:
-          'El servicio está atendiendo otras consultas pesadas. Conviene reintentar en unos segundos; esta no se contó.',
+        error: `El servicio está atendiendo otras consultas pesadas. Conviene reintentar en unos segundos; ${tail}`,
       };
+}
+
+/** El pedido pasó de `requestTimeoutMs` sin terminar. */
+export class RequestDeadline extends Error {
+  constructor() {
+    super('El pedido pasó del tiempo máximo de la API.');
+    this.name = 'RequestDeadline';
+  }
+}
+
+/**
+ * Corre `work` con un tope de tiempo y una señal propia que se corta si el
+ * pedido (`signal`) se corta o si el tiempo se acaba.
+ *
+ * Si el tiempo se acaba, rechaza con `RequestDeadline` aunque `work` siga
+ * colgado: quien llama puede devolver su lugar de concurrencia y responder. Lo
+ * que `work` deje corriendo recibe la señal cortada (las consultas con ámbito
+ * se cancelan) y su resultado se descarta. Siempre limpia su temporizador.
+ */
+export async function withDeadline<T>(
+  options: { ms: number; signal?: AbortSignal | undefined },
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const cut = () => controller.abort();
+  if (options.signal?.aborted) controller.abort();
+  else options.signal?.addEventListener('abort', cut, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new RequestDeadline());
+      controller.abort();
+    }, options.ms);
+  });
+  try {
+    return await Promise.race([work(controller.signal), expired]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    options.signal?.removeEventListener('abort', cut);
+  }
 }

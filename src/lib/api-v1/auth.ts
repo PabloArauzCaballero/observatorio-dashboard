@@ -95,15 +95,19 @@ export interface AuthorizeOptions {
   /**
    * Se corre justo después de comprobar que hay una llave con forma válida y
    * ANTES de reservar nada, preguntar al núcleo o contar cupo: si devuelve una
-   * respuesta (un 400 por un parámetro mal escrito), es la que se entrega y
-   * el pedido no gasta cupo. Recibe los encabezados de cupo de la última
+   * respuesta (un 400 por un parámetro mal escrito, un 404 por un código de
+   * serie sin forma válida), es la que se entrega y el pedido no gasta cupo. Recibe los encabezados de cupo de la última
    * consulta respondida a esta llave (vacíos si no se recuerda ninguna).
    * Solo para validaciones que no dependen del plan.
    */
   precheck?: (quota: Record<string, string>) => Response | null;
   /**
    * El pedido lee la base: ocupa un lugar del tope de concurrencia por llave y
-   * global, y si no lo hay se rechaza (429 / 503) antes de contar cupo.
+   * global, y si no lo hay se rechaza (429 / 503). Una llave que el núcleo
+   * aceptó en las últimas horas pide el lugar ANTES de contar cupo (el rechazo
+   * no gasta nada); una que no se recuerda lo pide DESPUÉS de que el núcleo la
+   * aceptó, para que una llave inventada no ocupe lugares mientras se la
+   * verifica, y ese primer rechazo sí queda contado.
    */
   heavy?: boolean;
 }
@@ -128,8 +132,14 @@ const planByCode = (code: string | undefined): Plan | undefined =>
  *     freno por llave, y sin esta cuenta haría trabajar al núcleo sin fin. Una
  *     llave aceptada antes no pasa por ella (M1), y la misma llave rechazada
  *     cuenta una sola vez: lo que se frena es probar llaves, no insistir.
- *  4. El tope de concurrencia (429 por llave, 503 global), antes de contar
- *     cupo: un pedido rechazado por «hay otro corriendo» no gasta nada.
+ *  4. El tope de concurrencia (429 por llave, 503 global). Para una llave que
+ *     el núcleo aceptó en las últimas horas va antes de contar cupo: un pedido
+ *     rechazado por «hay otro corriendo» no gasta nada. Para una llave que no se
+ *     recuerda va después del paso 6 (si el núcleo la aceptó): una llave
+ *     inventada no ocupa un lugar durante los hasta cuatro segundos que tarda
+ *     el núcleo en decir que no la conoce. El costo: la primera consulta de una
+ *     llave buena que no se recordaba y encuentra el tope lleno ya la sumó el
+ *     núcleo; el rechazo lo dice («sí se contó»).
  *  5. El freno por minuto, reservado antes de cualquier espera: una llave que
  *     insiste más de lo que admite su plan no gasta su cupo mensual ni hace
  *     trabajar al núcleo de más, y dos pedidos simultáneos no ven los dos el
@@ -140,6 +150,14 @@ const planByCode = (code: string | undefined): Plan | undefined =>
  *
  * Todo lo anterior al paso 6 es sincrónico: las reservas quedan anotadas antes
  * del primer `await`.
+ *
+ * «Cobro solo de lo servido» NO es una garantía de esta función. El núcleo suma
+ * antes de leer (DIN-07, abierto en el núcleo), así que un pedido que pasó el
+ * paso 6 queda cobrado aunque después `serve` conteste 404 (serie que no
+ * existe), 503 (base ocupada o plazo agotado), 499 (el cliente cortó) o el 400
+ * de un parámetro que solo la base puede juzgar. Lo gratis es lo que se decide
+ * antes: llave, parámetros y código de serie con forma válida (`validate`),
+ * ritmo y concurrencia de una llave recordada.
  */
 export async function authorize(
   request: Request,
@@ -186,14 +204,15 @@ export async function authorize(
   if (refused) return { ok: false, response: refused };
 
   let ticket: FailureTicket | null = null;
-  if (!trusted.recall(keyHash, now.getTime())) {
+  const wasTrusted = trusted.recall(keyHash, now.getTime()) !== undefined;
+  if (!wasTrusted) {
     const admission = failures.admit(address, now.getTime(), keyHash);
     if (!admission.ok) return { ok: false, response: tooManyFailures(admission.retryAfter, anonymous) };
     ticket = admission.ticket;
   }
 
   let release: () => void = () => undefined;
-  if (options.heavy) {
+  if (options.heavy && wasTrusted) {
     const slot = gate.tryAcquire(keyHash);
     if (!slot.ok) {
       ticket?.release();
@@ -334,5 +353,21 @@ export async function authorize(
   exhausted.forget(keyHash);
   plans.remember(keyHash, { planCode: account.planCode, used }, Date.now());
   trusted.remember(keyHash, { planCode: account.planCode, used }, Date.now());
+
+  // Una llave que no se recordaba pide su lugar ya aceptada por el núcleo (paso 4).
+  if (options.heavy && !wasTrusted) {
+    const slot = gate.tryAcquire(keyHash);
+    if (!slot.ok) {
+      const refusal = gateRefusal(slot.scope, true);
+      return {
+        ok: false,
+        response: apiError(refusal.status, refusal.error, {
+          ...headers,
+          'Retry-After': String(slot.retryAfter),
+        }),
+      };
+    }
+    release = slot.release;
+  }
   return { ok: true, caller: { account, plan: plan as Plan, used, headers, release } };
 }
