@@ -1,6 +1,6 @@
 import { noticesAreConfigured, noticesSecret, runNotices } from '@/lib/cuenta/avisos';
 import { bearerMatches } from '@/lib/cuenta/avisos-puro';
-import { heartbeatReport, recordNoticesRun } from '@/lib/cuenta/latido';
+import { heartbeatReport, recordNoticesRun, recordUnauthorized } from '@/lib/cuenta/latido';
 import { totalsOf } from '@/lib/cuenta/latido-puro';
 
 export const runtime = 'nodejs';
@@ -14,7 +14,9 @@ const refuse = (status: number, code: string, message: string): Response =>
 /**
  * Una corrida que falló por configuración o por el núcleo queda anotada con su
  * código: es la prueba de que la tarea programada SÍ llega, y de por qué no
- * avanza. Los 401 no se anotan: podría ser cualquiera golpeando la ruta.
+ * avanza. Los 401 NO entran como corrida (podría ser cualquiera golpeando la
+ * ruta), pero se cuentan aparte —`recordUnauthorized`, solo cuenta y hora— para
+ * que `/admin/health` distinga «la tarea no llega» de «llega con otra clave».
  */
 function refuseAndRecord(status: number, code: string, message: string, startedAt: number): Response {
   recordNoticesRun({ ok: false, httpStatus: status, errorCode: code, durationMs: Date.now() - startedAt, totals: null });
@@ -36,6 +38,7 @@ export async function POST(request: Request): Promise<Response> {
   const secret = noticesSecret();
   if (!secret) return refuse(503, 'NOT_CONFIGURED', 'Los avisos no están configurados en este despliegue.');
   if (!bearerMatches(request.headers.get('authorization'), secret)) {
+    recordUnauthorized();
     return refuse(401, 'UNAUTHORIZED', 'Credencial no válida.');
   }
 
@@ -48,7 +51,25 @@ export async function POST(request: Request): Promise<Response> {
     return refuseAndRecord(503, 'MAIL_NOT_CONFIGURED', 'El correo no está configurado en este despliegue.', startedAt);
   }
 
-  const summary = await runNotices();
+  // Fuera de producción sin SITE_ORIGIN los enlaces apuntarían a datosbolivia.com: no se reclama nada.
+  if (!configured.origin) {
+    return refuseAndRecord(
+      503,
+      'ORIGIN_NOT_CONFIGURED',
+      'SITE_ORIGIN no está definida y este entorno no es producción: no se emiten avisos con enlaces a otro sitio.',
+      startedAt,
+    );
+  }
+
+  // Una excepción no anotada saldría como un 500 de Next y el latido diría «ninguna corrida».
+  // Solo se registra el nombre del error: su mensaje podría llevar un correo.
+  let summary: Awaited<ReturnType<typeof runNotices>>;
+  try {
+    summary = await runNotices();
+  } catch (error) {
+    console.error('[avisos] la corrida lanzó una excepción', (error as Error | null)?.name ?? 'Error');
+    return refuseAndRecord(500, 'RUN_FAILED', 'La corrida de avisos falló por un error interno.', startedAt);
+  }
   if (!summary) {
     return refuseAndRecord(502, 'CORE_UNAVAILABLE', 'El núcleo no entregó las cuentas candidatas.', startedAt);
   }
@@ -70,9 +91,15 @@ export async function GET(request: Request): Promise<Response> {
   const secret = noticesSecret();
   if (!secret) return refuse(503, 'NOT_CONFIGURED', 'Los avisos no están configurados en este despliegue.');
   if (!bearerMatches(request.headers.get('authorization'), secret)) {
+    recordUnauthorized();
     return refuse(401, 'UNAUTHORIZED', 'Credencial no válida.');
   }
   const configured = noticesAreConfigured();
-  const { snapshot, findings } = heartbeatReport({ secret: true, core: configured.core, mail: configured.mail });
+  const { snapshot, findings } = heartbeatReport({
+    secret: true,
+    core: configured.core,
+    mail: configured.mail,
+    origin: configured.origin,
+  });
   return Response.json({ ...snapshot, findings }, { status: 200, headers: noStore });
 }

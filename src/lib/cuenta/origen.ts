@@ -42,6 +42,13 @@ export interface OriginEnv {
   ADMIN_HOST?: string | undefined;
 }
 
+/** Lo que decide si el origen predeterminado (producción) puede salir en un enlace. */
+export interface OriginPolicyEnv extends OriginEnv {
+  NODE_ENV?: string | undefined;
+  /** `ADMIN_ENVIRONMENT_LABEL`: «test», «dev»… Vacía o «producción»: es producción. */
+  ADMIN_ENVIRONMENT_LABEL?: string | undefined;
+}
+
 export interface ResolvedOrigin {
   /** `https://host[:puerto]`, sin barra final ni ruta. */
   origin: string;
@@ -100,6 +107,73 @@ export function resolveSiteOrigin(
     if (origin) return { origin, source: 'request', ignored };
   }
   return { origin: DEFAULT_SITE_ORIGIN, source: 'default', ignored };
+}
+
+const PRODUCTION_LABELS = new Set(['produccion', 'producción', 'production', 'prod', 'prd']);
+
+/**
+ * Si este proceso es PRODUCCIÓN. Las imágenes de test y de producción se
+ * construyen igual y las dos corren con `NODE_ENV=production`, así que ese valor
+ * solo descarta el desarrollo local; lo que separa a test de producción es la
+ * etiqueta del entorno (`ADMIN_ENVIRONMENT_LABEL`, que el compose pasa a las dos
+ * aplicaciones): una etiqueta que no sea «producción» marca un entorno de pruebas.
+ */
+export function isProductionDeployment(env: OriginPolicyEnv): boolean {
+  if (env.NODE_ENV !== 'production') return false;
+  const label = env.ADMIN_ENVIRONMENT_LABEL?.trim().toLowerCase();
+  return !label || PRODUCTION_LABELS.has(label);
+}
+
+/**
+ * Por qué un enlace de correo NO debe salir con este origen, o `null` si puede.
+ *
+ * Con el origen predeterminado (`source === 'default'`) el enlace apunta a
+ * https://datosbolivia.com. En producción eso es lo correcto; en test o en
+ * desarrollo manda al cliente a donde su cuenta no existe y le entrega allí un
+ * token de un solo uso. Fuera de producción falla cerrado: no se emite.
+ */
+export function linkOriginProblem(resolved: ResolvedOrigin, env: OriginPolicyEnv): string | null {
+  if (resolved.source !== 'default') return null;
+  if (isProductionDeployment(env)) return null;
+  return `SITE_ORIGIN no está definida en este entorno (no es producción): el enlace apuntaría a ${resolved.origin}, donde la cuenta no existe. Fijar SITE_ORIGIN y reiniciar; mientras tanto no se emiten enlaces.`;
+}
+
+/**
+ * Si el portador de la tarea de avisos puede viajar a este origen: `https:` sí;
+ * `http:` solo hacia esta misma máquina (la IP cruda de Contabo por el 3050 va
+ * en claro y el secreto quedaría a la vista de la red).
+ */
+export function secretMayTravelTo(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    if (url.protocol === 'https:') return true;
+    if (url.protocol !== 'http:') return false;
+    const host = url.hostname.toLowerCase();
+    return host === 'localhost' || host === '[::1]' || host === '::1' || /^127(?:\.\d{1,3}){3}$/u.test(host);
+  } catch {
+    return false;
+  }
+}
+
+/** El entorno del proceso para la política de enlaces. */
+export function originPolicyEnvFromProcess(): OriginPolicyEnv {
+  return {
+    NODE_ENV: process.env.NODE_ENV,
+    ADMIN_ENVIRONMENT_LABEL: process.env.ADMIN_ENVIRONMENT_LABEL,
+    ADMIN_HOST: process.env.ADMIN_HOST,
+  };
+}
+
+/**
+ * Por qué no se puede emitir un enlace de correo ahora (con las variables del
+ * proceso), o `null`. Se consulta ANTES de crear la cuenta, emitir el token o
+ * reclamar el aviso: lo que ya se hizo no se deshace.
+ */
+export function linkOriginProblemFromProcess(request?: {
+  host: string | null | undefined;
+  proto?: string | null | undefined;
+}): string | null {
+  return linkOriginProblem(siteOriginFromProcess(request), originPolicyEnvFromProcess());
 }
 
 /**

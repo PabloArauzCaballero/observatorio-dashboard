@@ -23,7 +23,8 @@
 #   CUENTA_SESSION_SECRET   cookie de cliente (alias: SUBSCRIBER_SESSION_SECRET).
 #   RESEND_API_KEY, SERVICIOS_CORREO_REMITENTE   correo.
 #   AVISOS_SECRET           portador de la tarea programada de avisos.
-#   SERVICIOS_*             contacto y cobro.
+#   SERVICIOS_*             contacto y cobro (solo Yape).
+#   PROXY_SALTOS            la declara la rama fix/api-v1-limites; no se repite aqui.
 #   ADMIN_*                 solo si ESTA aplicacion es tambien el portal /admin.
 
 services:
@@ -94,7 +95,6 @@ services:
       # dice «las cuentas no estan disponibles».
       CUENTA_SESSION_SECRET: ${CUENTA_SESSION_SECRET:-}
       SUBSCRIBER_SESSION_SECRET: ${SUBSCRIBER_SESSION_SECRET:-}
-      PROXY_SALTOS: ${PROXY_SALTOS:-1}
 
       # --- Correo y avisos ----------------------------------------------------
       # Las dos de Resend van juntas; sin ellas no sale ningun correo. Sin
@@ -104,14 +104,17 @@ services:
       SERVICIOS_CORREO_REMITENTE: ${SERVICIOS_CORREO_REMITENTE:-}
       AVISOS_SECRET: ${AVISOS_SECRET:-}
 
-      # --- Servicios: contacto y cobro ----------------------------------------
-      # Sin WHATSAPP/CORREO el boton no aparece. Las de pago (QR, beneficiario,
-      # banco, correo del operador) las agrega la rama fix/cobro-ui.
+      # --- Servicios: contacto y cobro (solo Yape) ----------------------------
+      # WHATSAPP y CORREO son opcionales: si existen se muestran, si no, no
+      # aparecen. QR, beneficiario y medio llevan aqui el MISMO valor por omision
+      # que el codigo (una cadena vacia de la interfaz no debe taparlo); se
+      # sobrescriben fijandolas en Coolify. CORREO_OPERADOR es opcional: sin el,
+      # /admin/health lo senala y la cola de /admin/pedidos sigue funcionando.
       SERVICIOS_WHATSAPP: ${SERVICIOS_WHATSAPP:-}
       SERVICIOS_CORREO: ${SERVICIOS_CORREO:-}
-      SERVICIOS_QR_URL: ${SERVICIOS_QR_URL:-}
-      SERVICIOS_PAGO_BENEFICIARIO: ${SERVICIOS_PAGO_BENEFICIARIO:-}
-      SERVICIOS_PAGO_BANCO: ${SERVICIOS_PAGO_BANCO:-}
+      SERVICIOS_QR_URL: ${SERVICIOS_QR_URL:-/cobro/yape-qr-tarjeta.png}
+      SERVICIOS_PAGO_BENEFICIARIO: ${SERVICIOS_PAGO_BENEFICIARIO:-Pablo Arauz Caballero}
+      SERVICIOS_PAGO_MEDIO: ${SERVICIOS_PAGO_MEDIO:-Yape}
       SERVICIOS_CORREO_OPERADOR: ${SERVICIOS_CORREO_OPERADOR:-}
 
       # --- Portal /admin (solo si esta aplicacion es tambien el portal) -------
@@ -122,8 +125,10 @@ services:
       ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET:-}
       ADMIN_HOST: ${ADMIN_HOST:-}
       ADMIN_PUBLIC_ORIGIN: ${ADMIN_PUBLIC_ORIGIN:-}
-      # ADMIN_ENVIRONMENT_LABEL no se lista a proposito: vacia mostraria una
-      # etiqueta en blanco en vez de «por confirmar».
+      # Etiqueta de la cabecera del portal (test, dev...). Vacia, el codigo cae en
+      # «por confirmar» (usa `||`). Tambien separa a test de produccion para los
+      # enlaces de correo: ponerla en LAS DOS aplicaciones (ver .env.example).
+      ADMIN_ENVIRONMENT_LABEL: ${ADMIN_ENVIRONMENT_LABEL:-}
     expose: ['3000']
     # Publicado unicamente sobre la interfaz de Tailscale, nunca en 0.0.0.0 ni en
     # loopback. El 3000 y el 3002 del servidor ya estan tomados, de ahi el 3003;

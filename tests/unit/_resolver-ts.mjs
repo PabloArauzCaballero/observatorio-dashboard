@@ -6,21 +6,16 @@
  *   await import('./_resolver-ts.mjs');
  *   const { algo } = await import('../../src/lib/...ts');
  *
+ * Además, para probar módulos del servidor sin Next:
+ *  - `server-only` se resuelve a un módulo vacío (en el servidor real lanza si
+ *    se importa desde el navegador; aquí no hay navegador);
+ *  - el alias `@/` apunta a `src/`, como en `tsconfig.json`.
+ *
  * Solo para pruebas; ningún archivo de `src/` cambia por esto.
  */
 import { register } from 'node:module';
 
-const hook = `
-export async function resolve(specifier, context, nextResolve) {
-  try {
-    return await nextResolve(specifier, context);
-  } catch (error) {
-    if (error && error.code === 'ERR_MODULE_NOT_FOUND' && /^\\.{1,2}\\//.test(specifier) && !/\\.[a-z]+$/.test(specifier)) {
-      return nextResolve(specifier + '.ts', context);
-    }
-    throw error;
-  }
-}
-`;
-
-register(`data:text/javascript,${encodeURIComponent(hook)}`, import.meta.url);
+register('./_resolver-hook.mjs', {
+  parentURL: import.meta.url,
+  data: { srcUrl: new URL('../../src/', import.meta.url).href },
+});

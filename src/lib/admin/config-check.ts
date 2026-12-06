@@ -12,7 +12,11 @@
  * Ninguna frase incluye el valor de una variable: llevan llaves privadas,
  * digests y secretos.
  */
-import { resolveSiteOrigin, type OriginEnv } from '../cuenta/origen';
+import {
+  linkOriginProblem,
+  resolveSiteOrigin,
+  type OriginPolicyEnv,
+} from '../cuenta/origen';
 import { parseOperators } from './operators-puro';
 
 export type ConfigLevel = 'error' | 'warn' | 'info';
@@ -24,7 +28,7 @@ export interface ConfigFinding {
   message: string;
 }
 
-export interface ConfigEnv extends OriginEnv {
+export interface ConfigEnv extends OriginPolicyEnv {
   CORE_API_URL?: string | undefined;
   ADMIN_JWT_PRIVATE_KEY?: string | undefined;
   ADMIN_SESSION_SECRET?: string | undefined;
@@ -35,6 +39,21 @@ export interface ConfigEnv extends OriginEnv {
   RESEND_API_KEY?: string | undefined;
   SERVICIOS_CORREO_REMITENTE?: string | undefined;
   AVISOS_SECRET?: string | undefined;
+  SERVICIOS_CORREO_OPERADOR?: string | undefined;
+  SERVICIOS_QR_URL?: string | undefined;
+}
+
+/**
+ * El QR de cobro por omisión, tal como lo fija el código de cobro
+ * (`cobro-puro.ts`, otra rama): debe coincidir con él. El archivo NO viaja en
+ * este PR; llega en la rama de cobro.
+ */
+export const DEFAULT_QR_URL = '/cobro/yape-qr-tarjeta.png';
+
+/** Lo que el chequeo no puede saber solo: si un archivo de `public/` existe. */
+export interface ConfigProbes {
+  /** Ruta relativa a `public/` (sin barra inicial). Ausente: no se comprueba. */
+  publicFileExists?: (path: string) => boolean;
 }
 
 /** El entorno del proceso con los nombres que se revisan. */
@@ -51,6 +70,10 @@ export function configEnvFromProcess(): ConfigEnv {
     RESEND_API_KEY: process.env.RESEND_API_KEY,
     SERVICIOS_CORREO_REMITENTE: process.env.SERVICIOS_CORREO_REMITENTE,
     AVISOS_SECRET: process.env.AVISOS_SECRET,
+    SERVICIOS_CORREO_OPERADOR: process.env.SERVICIOS_CORREO_OPERADOR,
+    SERVICIOS_QR_URL: process.env.SERVICIOS_QR_URL,
+    NODE_ENV: process.env.NODE_ENV,
+    ADMIN_ENVIRONMENT_LABEL: process.env.ADMIN_ENVIRONMENT_LABEL,
     SITE_ORIGIN: process.env.SITE_ORIGIN,
     AVISOS_SITIO_URL: process.env.AVISOS_SITIO_URL,
     NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
@@ -60,7 +83,7 @@ export function configEnvFromProcess(): ConfigEnv {
 const has = (value: string | undefined): boolean => Boolean(value?.trim());
 const SECRET_MIN = 32;
 
-export function checkEnvironment(env: ConfigEnv): ConfigFinding[] {
+export function checkEnvironment(env: ConfigEnv, probes: ConfigProbes = {}): ConfigFinding[] {
   const findings: ConfigFinding[] = [];
   const add = (id: string, level: ConfigLevel, message: string): void => {
     findings.push({ id, level, message });
@@ -175,11 +198,16 @@ export function checkEnvironment(env: ConfigEnv): ConfigFinding[] {
     );
   }
   if ((coreOk || mailOk) && resolved.source === 'default') {
-    add(
-      'origin-default',
-      'error',
-      `SITE_ORIGIN no está definida: los enlaces de correo (activar, recuperar, invitar, avisos) apuntan a ${resolved.origin}. En test y en desarrollo eso manda al cliente a PRODUCCIÓN, donde su cuenta no existe.`,
-    );
+    const blocked = linkOriginProblem(resolved, env);
+    if (blocked) {
+      add('origin-default', 'error', blocked);
+    } else {
+      add(
+        'origin-default',
+        'warn',
+        `SITE_ORIGIN no está definida: los enlaces de correo (activar, recuperar, invitar, avisos) apuntan a ${resolved.origin}. Se toma este entorno por PRODUCCIÓN (NODE_ENV=production y sin ADMIN_ENVIRONMENT_LABEL, o con «producción»); si es test, fijar SITE_ORIGIN o ADMIN_ENVIRONMENT_LABEL=test para que no se emitan enlaces a producción.`,
+      );
+    }
   } else if (
     resolved.source !== 'default' &&
     resolved.source !== 'SITE_ORIGIN' &&
@@ -197,6 +225,27 @@ export function checkEnvironment(env: ConfigEnv): ConfigFinding[] {
       'warn',
       'ADMIN_HOST está definida pero falta ADMIN_PUBLIC_ORIGIN: sin ella el portal no verifica el origen de las acciones de los operadores y solo se apoya en el token CSRF. Debe ser exactamente https://<ADMIN_HOST>, sin barra final.',
     );
+  }
+
+  // --- Servicios: cobro solo por Yape. ---
+  // SERVICIOS_WHATSAPP, SERVICIOS_CORREO y SERVICIOS_PAGO_* son opcionales: el
+  // código trae valores por omisión (QR, beneficiario, medio) y no se señalan.
+  if (coreOk && !has(env.SERVICIOS_CORREO_OPERADOR)) {
+    add(
+      'operator-mailbox-missing',
+      'warn',
+      'SERVICIOS_CORREO_OPERADOR no está definida: nadie recibe el aviso de un pedido nuevo salvo mirando /admin/pedidos (la cola del portal sigue funcionando).',
+    );
+  }
+  const qrUrl = env.SERVICIOS_QR_URL?.trim();
+  if ((!qrUrl || qrUrl === DEFAULT_QR_URL) && probes.publicFileExists) {
+    if (!probes.publicFileExists(DEFAULT_QR_URL.replace(/^\/+/u, ''))) {
+      add(
+        'qr-file-missing',
+        'info',
+        `El QR de cobro por omisión (${DEFAULT_QR_URL}) no está en public/: el bloque de pago dirá «Pago en configuración» hasta que se agregue ese archivo o se fije SERVICIOS_QR_URL.`,
+      );
+    }
   }
   return findings;
 }

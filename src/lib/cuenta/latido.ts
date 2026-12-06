@@ -5,6 +5,7 @@ import {
   type HeartbeatFinding,
   type HeartbeatSnapshot,
   type NoticesRunRecord,
+  type UnauthorizedRecord,
 } from './latido-puro';
 
 /**
@@ -29,6 +30,7 @@ interface Store {
   lastFailure: { at: string; status: number | null } | null;
   failuresSinceStart: number;
   lastSuccessAt: string | null;
+  unauthorized: UnauthorizedRecord | null;
 }
 
 function store(): Store {
@@ -41,6 +43,7 @@ function store(): Store {
       lastFailure: null,
       failuresSinceStart: 0,
       lastSuccessAt: null,
+      unauthorized: null,
     };
     holder[KEY] = current;
   }
@@ -51,6 +54,15 @@ function store(): Store {
 export function recordNoticesRun(run: Omit<NoticesRunRecord, 'at'> & { at?: Date }): void {
   const { at, ...rest } = run;
   store().lastRun = { ...rest, at: (at ?? new Date()).toISOString() };
+}
+
+/**
+ * Anota una petición a la ruta de avisos con portador malo: solo la cuenta y la
+ * hora. Sirve para distinguir «la tarea no llega» de «llega con otra clave».
+ */
+export function recordUnauthorized(at: Date = new Date()): void {
+  const s = store();
+  s.unauthorized = { count: (s.unauthorized?.count ?? 0) + 1, lastAt: at.toISOString() };
 }
 
 /** Anota el resultado de un envío a Resend: el código HTTP o `null` si no contestó. Nunca el destinatario. */
@@ -72,6 +84,7 @@ export function heartbeatSnapshot(): HeartbeatSnapshot {
   return {
     processStartedAt: s.processStartedAt,
     lastRun: s.lastRun,
+    unauthorized: s.unauthorized,
     mail: {
       lastFailure: s.lastFailure,
       failuresSinceStart: s.failuresSinceStart,
