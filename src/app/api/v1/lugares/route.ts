@@ -1,3 +1,5 @@
+import { resolveValues } from '@/lib/api-v1/catalogo';
+import { catalogIndex } from '@/lib/api-v1/catalogos';
 import { breakTies, paginate, parseListParam } from '@/lib/api-v1/contrato';
 import { BadParam, OPTIONS, accept, serve } from '@/lib/api-v1/responder';
 import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
@@ -11,6 +13,13 @@ import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
  * Institucional). La página que llega al tope trae `siguiente` en `null`, y
  * toda página de una consulta recortada lleva `X-Tope-Lugares` con el tope,
  * para que quien llama sepa que hay más lugares de los que su plan entrega.
+ *
+ * `ciudad` y `familia` se validan contra el catálogo (`/api/v1/catalogos/…`):
+ * un valor que no existe es un 400 con las grafías más cercanas, no un 200
+ * vacío. No importan mayúsculas ni tildes, y las grafías que el dato trae para
+ * una misma ciudad («Santa Cruz», «Municipio Santa Cruz de la Sierra»…) se
+ * resuelven a la canónica: se leen todas, ningún lugar sale dos veces y la
+ * columna `ciudad` siempre trae la canónica.
  *
  * La lectura misma tiene un techo (`EXPORT_PLACE_LIMIT`, sesenta mil lugares).
  * Si una consulta lo pasa y el plan no la recortó antes, toda página lleva
@@ -37,9 +46,24 @@ export function GET(request: Request): Promise<Response> {
     const families = accept(
       parseListParam('familia', params.get('familia'), { limit: MAX_FAMILIES, maxLength: 60 }),
     );
+    const [cityIndex, familyIndex] = await Promise.all([catalogIndex('ciudades'), catalogIndex('familias')]);
+    const askedCities = resolveValues(
+      cityIndex,
+      cities,
+      'una ciudad conocida',
+      '/api/v1/catalogos/ciudades',
+    );
+    if (!askedCities.ok) throw BadParam.invalid('ciudad', askedCities.rule);
+    const askedFamilies = resolveValues(
+      familyIndex,
+      families,
+      'una familia de lugares conocida',
+      '/api/v1/catalogos/familias',
+    );
+    if (!askedFamilies.ok) throw BadParam.invalid('familia', askedFamilies.rule);
     // La base ordena por ciudad, familia y nombre, que pueden repetirse; el
     // identificador desempata para que el cursor no repita ni salte lugares.
-    const read = await readPlacesForExportChecked(cities, families);
+    const read = await readPlacesForExportChecked(askedCities.variants, askedFamilies.variants);
     const places = breakTies(
       read.places,
       (left, right) =>
@@ -51,7 +75,7 @@ export function GET(request: Request): Promise<Response> {
     return {
       data: data.map((place) => ({
         id: place.placeId,
-        ciudad: place.city,
+        ciudad: cityIndex.canonicalOf.get(place.city) ?? place.city,
         nombre: place.name,
         grupo: place.entityGroup,
         familia: place.entityFamily,

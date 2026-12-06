@@ -433,10 +433,23 @@ export function breakTies<T>(
 
 export type CsvValue = string | number | boolean | null | undefined;
 
-function csvField(value: CsvValue): string {
+/**
+ * Una celda de CSV, entre comillas solo cuando lo pide y sin fórmulas inyectadas.
+ *
+ * Los nombres de empresa, los titulares y los lugares son texto de terceros, y
+ * una planilla ejecuta como fórmula lo que empieza con `=`, `+`, `-` o `@`
+ * (también tabulación o retorno de carro). Ese texto sale con un apóstrofo
+ * delante, igual que en las descargas del tablero (`campoCsv` en
+ * `lib/export/datos.ts`). Un número de verdad —un `number`, o un texto que es
+ * exactamente un número como «-16.5»— no es una fórmula y no se toca.
+ */
+export function csvField(value: CsvValue): string {
   if (value === null || value === undefined) return '';
   const text = String(value);
-  return /[",\r\n]/u.test(text) ? `"${text.replace(/"/gu, '""')}"` : text;
+  const formula =
+    typeof value === 'string' && /^[=+\-@\t\r]/u.test(text) && !/^-?\d+(\.\d+)?$/u.test(text);
+  const safe = formula ? `'${text}` : text;
+  return /[",\r\n]/u.test(safe) ? `"${safe.replace(/"/gu, '""')}"` : safe;
 }
 
 /**
