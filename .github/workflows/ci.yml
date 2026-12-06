@@ -1,0 +1,84 @@
+name: dashboard-quality
+
+# Este repositorio no tenia comprobaciones: los PR entraban sin que nada corriera
+# antes. Este flujo es el piso minimo y no construye Next (`next build` pesa y lo
+# valida el despliegue en Coolify): pruebas unitarias puras, tipos y lint.
+#
+# Corre en los PR hacia dev, test y main, y en cada push a dev y test (la rama
+# desplegable); asi un cambio que ya entro tambien queda comprobado.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev, test, main]
+  push:
+    branches: [dev, test]
+
+permissions:
+  contents: read
+
+# Solo se cancelan corridas viejas de un PR. En push a dev/test NO: si dos PR se
+# fusionan seguidos, cancelar la primera borraria el veredicto de un commit que
+# ya se desplego.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Las pruebas unitarias no necesitan base de datos ni red (comprobado: pasan
+  # con el entorno vacio); estas variables solo silencian telemetria y ruido.
+  CI: 'true'
+  NEXT_TELEMETRY_DISABLED: '1'
+
+jobs:
+  unit:
+    name: Pruebas unitarias
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          # Las pruebas importan modulos .ts directamente; Node los ejecuta sin
+          # bandera solo desde 22.18 (en 22.16.0: ERR_UNKNOWN_FILE_EXTENSION, 38 de
+          # 50 pruebas). Es la misma version con que se corren en local. La imagen
+          # de produccion (Dockerfile) sigue en 22.16.0: ahi no se ejecutan .ts.
+          node-version: 22.23.1
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pruebas unitarias (node --test)
+        run: npm run test:unit
+
+  typecheck:
+    name: Tipos (tsc --noEmit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.16.0
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Comprobar tipos
+        run: npm run typecheck
+
+  lint:
+    name: Lint (next lint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.16.0
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Lint
+        run: npm run lint
