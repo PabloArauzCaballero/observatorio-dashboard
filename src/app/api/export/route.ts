@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { reportExport } from '@/lib/admin/telemetry';
 import { entitledPlan, recordUsage } from '@/lib/cuenta/servidor';
-import { HOUR_MS, clientIp, remaining, reserve } from '@/lib/ip-limit';
 import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
 import {
-  FREE_MAP_PLACES_PER_HOUR,
   FREE_ROW_CAP,
   SERVICES_PATH,
   cutOrder,
@@ -12,8 +10,8 @@ import {
   freeCutNote,
   miles,
 } from '@/lib/plans';
-import { puerta, respuestaRodeo } from '@/lib/rodeo';
-import { REINTENTO_FILAS_HORA_S, RODEO } from '@/lib/rodeo-constantes';
+import { puerta, reservarPresupuestoDelMapa } from '@/lib/rodeo';
+import { RODEO } from '@/lib/rodeo-constantes';
 import { notaRecorteAbierto } from '@/lib/rodeo-politicas';
 import {
   readBoliviaPanel,
@@ -549,9 +547,16 @@ export async function GET(request: Request): Promise<Response> {
    * archivo que registrar.
    */
   const subscriber = await entitledPlan(request);
+  /*
+   * Solo prensa y lugares se leen hasta 500+1 filas y reservan 500: los demás
+   * conjuntos son chicos (o ya vienen recortados) y reservar 500 daba un falso
+   * 429 a quien pide uno de pocas filas con el presupuesto casi gastado. Esos
+   * no reservan y anotan al final lo que de verdad sirvieron.
+   */
+  const reserved = dataset === 'prensa' || dataset === 'lugares' ? FREE_ROW_CAP : 0;
   const gate = await puerta(request, RODEO.export, {
     suscriptor: subscriber,
-    filasEsperadas: FREE_ROW_CAP,
+    filasEsperadas: reserved,
   });
   if (!gate.ok) return gate.response;
   /*
@@ -561,12 +566,9 @@ export async function GET(request: Request): Promise<Response> {
    */
   let mapBudget: { saldar: (usadas: number) => void } | null = null;
   if (!subscriber && dataset === 'lugares') {
-    const ip = clientIp(request);
-    if (remaining('lugares-filas', ip, FREE_MAP_PLACES_PER_HOUR, HOUR_MS) < FREE_ROW_CAP) {
-      gate.saldar(0);
-      return respuestaRodeo('filas', REINTENTO_FILAS_HORA_S);
-    }
-    mapBudget = reserve('lugares-filas', ip, FREE_ROW_CAP, HOUR_MS);
+    const mapa = reservarPresupuestoDelMapa(request, gate);
+    if (!mapa.ok) return mapa.response;
+    mapBudget = mapa;
   }
   let served = 0;
 

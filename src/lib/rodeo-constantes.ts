@@ -50,9 +50,24 @@
  *   distinta (otro filtro) vuelve a empezar en la primera página y se frena con
  *   los topes de pedidos y de filas, no con este.
  *
- * Con un plan vigente (cookie de /cuenta) nada de esto se aplica. Una llave de
- * la API tampoco tiene por qué usar estas rutas: sus datos están en `/api/v1`,
- * con el cupo de su plan.
+ * ## Quién queda fuera de estos topes (SEG-15, decisión tomada)
+ *
+ * Solo quien tiene la cookie de sesión de /cuenta con un plan vigente
+ * (confirmada con el núcleo, `entitledPlan`). Una llave de API NO exime en
+ * `/api/prensa`, `/api/export` ni las demás de este archivo: la llave se manda
+ * en un encabezado y estas rutas no la verifican, y eximir por la forma de la
+ * llave la volvería falsificable (cualquiera escribiría `Authorization: Bearer
+ * x`). Las rutas internas son las del tablero; un cliente de API usa `/api/v1`,
+ * donde la llave se verifica y tiene el cupo de su plan. Quien con llave llame a
+ * una de estas rutas cuenta como anónimo, por dirección. Para que no se entere
+ * por un 429, la página pública de la API lo dice (ver el PR: frase propuesta).
+ *
+ * ## Qué pasa con la memoria
+ *
+ * Los contadores viven en `ip-limit.ts` y están acotados (10.000 direcciones por
+ * contador, las más antiguas se descartan; un barrido periódico quita las
+ * vencidas), así que un script que cambie de dirección en cada pedido no agranda
+ * la memoria del servidor sin límite.
  */
 
 export interface PoliticaRodeo {
@@ -78,7 +93,10 @@ export const SIN_IP_FACTOR = 5;
 
 /**
  * Cuántos segundos se pide esperar cuando lo que se agotó es un presupuesto de
- * filas, que se libera de a poco y no a una hora exacta.
+ * filas y el contador no sabe calcular la espera real. La espera que se
+ * responde de verdad la calcula `ip-limit.ts` (`waitFor`) desde el primer gasto
+ * de la ventana; estas cifras son solo el respaldo de un contador sin esa
+ * función.
  */
 export const REINTENTO_FILAS_HORA_S = 900;
 export const REINTENTO_FILAS_DIA_S = 3_600;
@@ -147,16 +165,36 @@ export const RODEO = {
   },
 
   /**
-   * `/api/comercio-exterior/aduana`. Hasta 6 vistas por pedido; el tablero lanza
-   * ~7 pedidos por cambio de filtro. 1.800 por hora son 250 cambios de filtro,
-   * una hora entera de exploración sin pausa. No se cuentan filas: una respuesta
-   * normal ya trae ~700 y no distingue explorar de copiar; lo que frena aquí es el
-   * ritmo. Es la lectura que `/api/v1/aduana` vende con paginación y cupo.
+   * `/api/comercio-exterior/aduana`. Hasta 6 vistas por pedido, cada una hasta
+   * 300 filas; el tablero lanza ~7 pedidos por cambio de filtro. 1.800 por hora
+   * son 250 cambios de filtro, una hora entera de exploración sin pausa.
+   *
+   * El ritmo solo no cerraba nada: 1.800 pedidos de 6×300 son ~3 millones de
+   * celdas por hora desde una dirección. Por eso, además, un presupuesto de
+   * FILAS (suma de las filas de todas las vistas servidas).
+   *
+   * Calibración, leída en los paneles (cota alta = suma de los `limit` pedidos;
+   * lo servido real es menor porque no todos los países tienen comercio):
+   * - Explorador (`trade-records-explorer.tsx`): pedido principal 392 filas
+   *   (serie 25 + productos 30 + países 300 + departamentos 12 + clase 25), y el
+   *   mapa de crecimiento pide dos años de 300 → ~990 por cambio de filtro.
+   * - Ficha de país (`trade-country-card.tsx`): cuatro pedidos, 40 + 31 + 300 +
+   *   300 → ~670 al abrirla.
+   * - Recursos (`resources-page.tsx`): un pedido de 612.
+   * Un cambio de filtro con la ficha abierta es entonces ~1.650 filas (cota) y
+   * ~1.000 reales. Cien cambios en una hora, ya extremo, son ~100.000 reales y
+   * ~165.000 en la cota. 300.000 por hora deja casi el doble de esa cota (una
+   * persona no se topa) y 1.000.000 por día son ~600 cambios de filtro. Frente a
+   * los ~3.000.000 por hora que dejaba el ritmo solo, un volcado desde una
+   * dirección cuesta diez veces más en el mejor de los casos. Son cifras de
+   * lectura de código, sin medir contra uso real: ajustar con el registro.
    */
   aduana: {
     id: 'aduana',
     pedidosPorHora: 1_800,
     pedidosPorDia: 8_000,
+    filasPorHora: 300_000,
+    filasPorDia: 1_000_000,
   },
 
   /**
@@ -210,11 +248,6 @@ export const LIBRE_A_PROPOSITO: ReadonlyArray<{ ruta: string; razon: string }> =
       'Es lo que pinta el panel. Solo se frena por ritmo y por filas servidas, no por «páginas profundas».',
   },
   {
-    ruta: 'Exploración de aduana sin tope de filas',
-    razon:
-      'Una respuesta normal ya trae ~700 filas agregadas; se frena por ritmo (1.800/h), no por volumen.',
-  },
-  {
     ruta: 'Rutas /api/* de panel sin paginación (/api/panel, /api/temas, /api/energia, /api/recursos…)',
     razon:
       'Cada una trae el recorte que pinta su pestaña; no se pagina ni se filtra para sacar más. Pendiente de revisar una por una si el usuario lo pide.',
@@ -222,7 +255,7 @@ export const LIBRE_A_PROPOSITO: ReadonlyArray<{ ruta: string; razon: string }> =
   {
     ruta: 'Llave de API en estas rutas',
     razon:
-      'No se exime por la forma de la llave (se falsifica); la llave tiene /api/v1 con su cupo. Decisión abierta.',
+      'No exime (SEG-15, decidido): estas rutas no verifican la llave y eximir por su forma la haría falsificable; el cliente de API usa /api/v1. Solo exime la cookie de /cuenta.',
   },
   {
     ruta: 'Descargas CSV/Excel de cada panel armadas en el navegador',
