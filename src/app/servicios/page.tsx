@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Masthead } from '@/components/masthead';
+import { PagoBloque } from '@/components/pago-bloque';
 import { ServiciosForm } from '@/components/servicios-form';
 import { SiteFooter } from '@/components/site-footer';
 import {
@@ -12,6 +13,7 @@ import {
   type InquiryPlan,
   type Plan,
 } from '@/lib/plans';
+import { pagoConfigurado } from '@/lib/cobro';
 import { currentCustomer } from '@/lib/cuenta/servidor';
 import { salesContacts } from '@/lib/servicios';
 import { THEME_BOOT } from '@/lib/theme';
@@ -27,7 +29,7 @@ export const metadata: Metadata = {
 /** Cada fila de la comparación: qué se mide y cómo se lee en cada plan. */
 const COMPARACION: ReadonlyArray<{ rotulo: string; valor: (plan: Plan) => string }> = [
   { rotulo: 'Usuarios', valor: (p) => (p.code === 'gratis' ? '—' : miles(p.usuarios)) },
-  { rotulo: 'Filas por archivo descargado', valor: (p) => (p.filasPorArchivo === null ? 'Sin tope' : miles(p.filasPorArchivo)) },
+  { rotulo: 'Filas por archivo en las exportaciones CSV y JSON', valor: (p) => (p.filasPorArchivo === null ? 'Sin tope' : miles(p.filasPorArchivo)) },
   {
     rotulo: 'Lugares por descarga del mapa',
     valor: (p) => (p.lugaresPorDescarga === null ? 'Completo' : miles(p.lugaresPorDescarga)),
@@ -50,22 +52,22 @@ const PREGUNTAS: ReadonlyArray<{ pregunta: string; respuesta: string }> = [
   {
     pregunta: 'Cómo se paga',
     respuesta:
-      'En bolivianos, por código QR o transferencia bancaria. Después de recibir el pedido se envía la propuesta con los datos de pago, y la cuenta se activa el mismo día hábil en que se confirma el pago.',
+      'En bolivianos, por código QR o transferencia bancaria. Al enviar el pedido se recibe un código de pedido (DB-XXXX-XXXX) que va como glosa del pago: sin él no se puede saber a qué pedido corresponde. El monto exacto, el QR y los datos del beneficiario están en «Cómo pagar», y la cuenta se activa el mismo día hábil en que se confirma el pago.',
   },
   {
     pregunta: 'Se emite factura',
     respuesta:
-      'Por ahora los planes se cobran sin factura. Si la organización necesita una, conviene indicarlo en el pedido: la razón social y el NIT quedan registrados para cuando la factura esté disponible.',
+      'Por ahora los planes se cobran sin factura. Si la organización necesita una, conviene decirlo en el mensaje del pedido. Con la cuenta abierta, la razón social y el NIT se cargan en Mi cuenta, en «Datos de facturación», y quedan registrados para cuando la factura esté disponible.',
   },
   {
     pregunta: 'Qué pasa al agotar el cupo del mes',
     respuesta:
-      'Al llegar al 80 % del cupo se envía un aviso. Al llegar al 100 %, la cuenta vuelve a los topes gratuitos hasta el mes siguiente o hasta cambiar de plan. Nada se corta sin aviso.',
+      'El cupo mensual es el de las consultas a la API. Al llegar al 80 % se envía un aviso por correo. Al llegar al 100 %, la API responde con el código 429 hasta el mes siguiente o hasta cambiar de plan. Las descargas, el mapa y el asistente no dependen de ese cupo: siguen con los topes del plan mientras esté vigente, y pasan a los topes gratuitos solo si el plan vence.',
   },
   {
     pregunta: 'Hay prueba gratuita',
     respuesta:
-      'Sí: siete días de Analista o Profesional, a pedido. Basta con indicarlo en el formulario.',
+      'Sí: siete días de Analista o Profesional, a pedido. Hay que pedirla en el mensaje del formulario; la abre el equipo al contestar. Al terminar, la cuenta conserva el acceso completo cinco días más de gracia, así que el acceso dura hasta doce días en total antes de pasar a los topes gratuitos.',
   },
   {
     pregunta: 'Hay descuento para universidades',
@@ -117,6 +119,7 @@ export default async function ServiciosPage({
   const planInicial: InquiryPlan = isInquiryPlan(pedido) ? pedido : 'analista';
   const { whatsapp, correo } = salesContacts();
   const cliente = await currentCustomer();
+  const pago = pagoConfigurado();
   const mensajeWhatsapp = encodeURIComponent(
     'Hola, quiero información sobre los planes de datos de DatosBolivia.com.',
   );
@@ -151,6 +154,16 @@ export default async function ServiciosPage({
                   <li key={linea}>{linea}</li>
                 ))}
               </ul>
+              {plan.proximamente.length > 0 ? (
+                <ul className={styles.proximamente} aria-label={`Próximamente en el plan ${plan.nombre}, todavía no incluido`}>
+                  {plan.proximamente.map((linea) => (
+                    <li key={linea}>
+                      <span className={styles.etiqueta}>Próximamente</span>
+                      {linea}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
               {plan.code === 'gratis' ? (
                 <Link className={styles.secundario} href="/">
                   Ir al tablero
@@ -204,17 +217,26 @@ export default async function ServiciosPage({
               correo, con el plan o el informe que se necesita.
             </li>
             <li>
-              <strong>Propuesta.</strong> En un día hábil llega la respuesta con el detalle del plan
-              y los datos de pago. Se puede pedir una prueba de siete días.
+              <strong>Propuesta.</strong> Al enviar el pedido aparece un código (DB-XXXX-XXXX), que
+              también se manda al correo; en un día hábil se responde con el detalle del plan. Se puede pedir
+              una prueba de siete días en el mensaje.
             </li>
             <li>
-              <strong>Pago.</strong> En bolivianos, por código QR o transferencia.
+              <strong>Pago.</strong> En bolivianos, por código QR o transferencia, con el código de
+              pedido en la glosa. El monto y los datos están en «Cómo pagar».
             </li>
             <li>
               <strong>Activación.</strong> La cuenta se activa el mismo día hábil en que se
               confirma el pago.
             </li>
           </ol>
+        </section>
+
+        <section className={styles.bloque} id="como-pagar" aria-labelledby="como-pagar-titulo">
+          <h2 id="como-pagar-titulo" className={styles.subtitulo}>
+            Cómo pagar
+          </h2>
+          <PagoBloque estado={pago} plan={planInicial === 'a-medida' ? 'analista' : planInicial} selector="plan-y-periodo" />
         </section>
 
         <section className={styles.bloque} id="contacto" aria-labelledby="contacto-titulo">
@@ -231,7 +253,7 @@ export default async function ServiciosPage({
             Pedir un plan o un informe
           </h2>
           <div className={styles.contacto}>
-            <ServiciosForm planInicial={planInicial} />
+            <ServiciosForm planInicial={planInicial} pago={pago} />
             {whatsapp || correo ? (
               <aside className={styles.directo} aria-label="Contacto directo">
                 <h3>Contacto directo</h3>

@@ -71,7 +71,7 @@ export default function TerminosPage() {
               No está permitido revender, sublicenciar ni redistribuir la base completa o partes
               sustanciales de ella como producto de datos propio.
             </li>
-            <li>Al agotar el cupo del mes, la cuenta vuelve a los topes gratuitos hasta el periodo siguiente.</li>
+            <li>Al agotar el cupo mensual de consultas a la API, la API responde con el código 429 hasta el mes siguiente. Las descargas, el mapa y el asistente siguen con los topes del plan mientras esté vigente.</li>
             <li>El plan dura el periodo pagado. Sin pago del periodo siguiente, la cuenta pasa a gratuita después de cinco días de gracia.</li>
           </ul>
 

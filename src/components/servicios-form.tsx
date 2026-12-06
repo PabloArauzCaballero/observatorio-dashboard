@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { PagoBloque } from '@/components/pago-bloque';
+import type { PagoEstado } from '@/lib/cobro-puro';
 import { INQUIRY_PLANS, type InquiryPlan } from '@/lib/plans';
 import styles from '@/app/servicios/servicios.module.css';
 
@@ -22,7 +24,7 @@ function nuevoUuid(): string {
 type Estado =
   | { tipo: 'listo' }
   | { tipo: 'enviando' }
-  | { tipo: 'enviado'; mensaje: string }
+  | { tipo: 'enviado'; mensaje: string; codigo: string | null; plan: InquiryPlan }
   | { tipo: 'error'; mensaje: string; campo: string | null };
 
 /**
@@ -34,7 +36,7 @@ type Estado =
  * identificador del pedido se fija al abrir: si la conexión falla y se reenvía,
  * el núcleo reconoce el mismo pedido y no lo guarda dos veces.
  */
-export function ServiciosForm({ planInicial }: { planInicial: InquiryPlan }) {
+export function ServiciosForm({ planInicial, pago }: { planInicial: InquiryPlan; pago: PagoEstado }) {
   const [estado, setEstado] = useState<Estado>({ tipo: 'listo' });
   const [plan, setPlan] = useState<InquiryPlan>(planInicial);
   const abierto = useRef(0);
@@ -72,11 +74,17 @@ export function ServiciosForm({ planInicial }: { planInicial: InquiryPlan }) {
       });
       const cuerpo = (await respuesta.json().catch(() => ({}))) as {
         mensaje?: string;
+        codigo?: string;
         error?: string;
         campo?: string | null;
       };
       if (respuesta.ok) {
-        setEstado({ tipo: 'enviado', mensaje: cuerpo.mensaje ?? 'Pedido recibido.' });
+        setEstado({
+          tipo: 'enviado',
+          mensaje: cuerpo.mensaje ?? 'Pedido recibido.',
+          codigo: typeof cuerpo.codigo === 'string' ? cuerpo.codigo : null,
+          plan,
+        });
         return;
       }
       setEstado({
@@ -95,9 +103,17 @@ export function ServiciosForm({ planInicial }: { planInicial: InquiryPlan }) {
 
   if (estado.tipo === 'enviado') {
     return (
-      <p className={styles.enviado} role="status">
-        {estado.mensaje}
-      </p>
+      <div className={styles.enviadoBloque}>
+        <p className={styles.enviado} role="status">
+          {estado.mensaje}
+        </p>
+        {estado.codigo ? (
+          <>
+            <h3 className={styles.pagoTitulo}>Cómo pagar</h3>
+            <PagoBloque estado={pago} plan={estado.plan} selector={estado.plan === 'a-medida' ? 'ninguno' : 'periodo'} codigo={estado.codigo} />
+          </>
+        ) : null}
+      </div>
     );
   }
 

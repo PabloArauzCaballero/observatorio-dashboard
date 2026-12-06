@@ -1,9 +1,21 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useCallback, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { day, instant } from '@/components/admin/format';
+import {
+  coberturaSugerida,
+  cotejarMonto,
+  diaDeLaPaz,
+  formatAmount,
+  orderCode,
+  parseAmount,
+  precioDeLista,
+  referenciaRepetida,
+  type Periodo,
+} from '@/lib/cobro-puro';
+import { PLANS } from '@/lib/plans';
 
 /**
  * Los formularios de «Clientes»: crear una cuenta, registrar un pago, cambiar
@@ -61,18 +73,6 @@ async function read<T>(url: string): Promise<{ ok: true; items: T[] } | { ok: fa
 
 /** Una fecha `YYYY-MM-DD` leída al mediodía, para que el huso de La Paz no la corra un día. */
 const dateOnly = (value: string): string => day(/^\d{4}-\d{2}-\d{2}$/u.test(value) ? `${value}T12:00:00Z` : value);
-
-/**
- * El monto que escribió el operador. Con coma, la coma es el decimal y los
- * puntos separan miles («1.250,50»); sin coma, un punto seguido de grupos de
- * tres cifras también separa miles («1.250»), y si no, es el decimal («350.5»).
- */
-function parseAmount(raw: string): number {
-  const text = raw.replace(/\s/gu, '');
-  if (text.includes(',')) return Number(text.replace(/\./gu, '').replace(',', '.'));
-  if (/^\d{1,3}(\.\d{3})+$/u.test(text)) return Number(text.replace(/\./gu, ''));
-  return Number(text);
-}
 
 const BOB = new Intl.NumberFormat('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const bolivianos = (value: string): string => {
@@ -198,8 +198,8 @@ export function NewClientForm({
           </select>
         </label>
         <label className="admin-cliente-check">
-          <input name="trial" type="checkbox" value="si" defaultChecked />
-          Prueba de 7 días
+          <input name="trial" type="checkbox" value="si" />
+          Prueba de 7 días (más 5 de gracia: la cuenta abierta sin pago sirve hasta 12 días)
         </label>
         <button type="submit" disabled={busy}>
           {busy ? 'Creando la cuenta…' : 'Crear cuenta'}
@@ -274,11 +274,177 @@ function ListingNote<T>({
   return listing.items.length === 0 ? <p>{empty}</p> : null;
 }
 
+/**
+ * El formulario de un pago: el monto de lista del plan y el periodo ya puestos,
+ * la fecha que corresponde sugerida y la referencia obligatoria.
+ *
+ * Lo que el operador puede equivocar en dinero se le muestra antes de enviar:
+ * un monto que no es el de lista, una referencia que ya está en otro pago de la
+ * cuenta y una fecha que ya pasó. Las dos primeras no se bloquean —hay
+ * descuentos, pagos partidos y correcciones legítimos— pero se confirman, y
+ * solo una diferencia de monto confirmada viaja como `confirmAmountMismatch`.
+ */
+function PaymentForm({
+  accountId,
+  planCode,
+  period,
+  paidUntil,
+  known,
+  busy,
+  idle,
+  onSubmit,
+}: {
+  accountId: string;
+  planCode: string;
+  period: Periodo;
+  paidUntil: string | null;
+  /** Los pagos ya registrados; `null` mientras se cargan. */
+  known: readonly PaymentItem[] | null;
+  busy: boolean;
+  idle: boolean;
+  onSubmit: (body: Record<string, unknown>, reset: () => void) => void;
+}) {
+  const formId = useId();
+  const list = precioDeLista(PLANS, planCode, period);
+  const expected = list?.monto != null ? formatAmount(list.monto) : '';
+  const suggested = coberturaSugerida(paidUntil, period, Date.now());
+  const [amount, setAmount] = useState(expected);
+  const [covers, setCovers] = useState(suggested);
+  const [reference, setReference] = useState('');
+  const [confirmDifference, setConfirmDifference] = useState(false);
+  const [confirmRepeat, setConfirmRepeat] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  // Tras un pago, o al cambiar el plan, la cuenta cambia: el monto y la fecha vuelven a ser los de lista.
+  useEffect(() => {
+    setAmount(expected);
+    setCovers(suggested);
+  }, [expected, suggested]);
+
+  const accountCode = orderCode(accountId);
+  const parsed = parseAmount(amount);
+  const comparison = parsed.ok ? cotejarMonto(parsed.value, list) : null;
+  const repeated = known !== null && referenciaRepetida(reference, known);
+  const planName = PLANS.find((plan) => plan.code === planCode)?.nombre ?? planCode;
+  const periodWord = period === 'ANNUAL' ? 'anual' : 'mensual';
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setProblem(null);
+    if (!parsed.ok) return setProblem(parsed.reason);
+    const ref = reference.replace(/\s+/gu, ' ').trim();
+    if (ref.length < 3) {
+      return setProblem('Falta la referencia: el código de pedido del cliente o el número de la transacción.');
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/u.test(covers) || covers < diaDeLaPaz(Date.now())) {
+      return setProblem('«Cubre hasta» debe ser una fecha de hoy en adelante.');
+    }
+    if (comparison === 'distinto' && !confirmDifference) {
+      return setProblem('El monto no es el de lista: confirmar la diferencia o corregir el monto.');
+    }
+    if (repeated && !confirmRepeat) {
+      return setProblem('Esa referencia ya está en otro pago de la cuenta: confirmar que es un pago distinto o corregirla.');
+    }
+    onSubmit(
+      {
+        amountBob: parsed.value,
+        coversUntil: covers,
+        reference: ref,
+        ...(comparison === 'distinto' && confirmDifference ? { confirmAmountMismatch: true } : {}),
+      },
+      () => {
+        setReference('');
+        setConfirmDifference(false);
+        setConfirmRepeat(false);
+      },
+    );
+  };
+
+  return (
+    <form className="admin-cliente-form" onSubmit={submit} aria-busy={busy} noValidate>
+      <label>
+        Monto (Bs)
+        <input
+          name="amountBob"
+          type="text"
+          inputMode="decimal"
+          required
+          placeholder="1.250,00"
+          autoComplete="off"
+          value={amount}
+          onChange={(event) => {
+            setAmount(event.target.value);
+            setConfirmDifference(false);
+          }}
+          aria-describedby={`${formId}-lista`}
+        />
+      </label>
+      <label>
+        Cubre hasta
+        <input name="coversUntil" type="date" required value={covers} onChange={(event) => setCovers(event.target.value)} />
+      </label>
+      <label>
+        Referencia o código de pedido
+        <input
+          name="reference"
+          type="text"
+          required
+          minLength={3}
+          maxLength={200}
+          autoComplete="off"
+          placeholder="DB-XXXX-XXXX"
+          value={reference}
+          onChange={(event) => {
+            setReference(event.target.value);
+            setConfirmRepeat(false);
+          }}
+        />
+      </label>
+      <p className="admin-cliente-hint" id={`${formId}-lista`}>
+        {list?.monto != null
+          ? `Precio de lista: Bs ${formatAmount(list.monto)}${list.desde ? ' o más' : ''} (${planName}, ${periodWord}). `
+          : `${planName} ${periodWord}: precio a convenir, no hay monto de lista con qué compararlo. `}
+        Fecha sugerida: un {period === 'ANNUAL' ? 'año' : 'mes'} desde el mayor entre hoy y la vigencia actual.
+      </p>
+      <p className="admin-cliente-hint">
+        Referencia: preferible el código de pedido que el cliente puso en la glosa. Código de esta cuenta:{' '}
+        <code>{accountCode}</code>{' '}
+        <button type="button" onClick={() => setReference(accountCode)} disabled={reference === accountCode}>
+          Usarlo
+        </button>
+      </p>
+      {comparison === 'distinto' && parsed.ok ? (
+        <label className="admin-cliente-alerta admin-cliente-check" role="alert">
+          <input type="checkbox" checked={confirmDifference} onChange={(event) => setConfirmDifference(event.target.checked)} />
+          El monto (Bs {formatAmount(parsed.value)}) no es el de lista (Bs {formatAmount(list?.monto ?? 0)}
+          {list?.desde ? ' o más' : ''}). Confirmo que es correcto.
+        </label>
+      ) : null}
+      {repeated ? (
+        <label className="admin-cliente-alerta admin-cliente-check" role="alert">
+          <input type="checkbox" checked={confirmRepeat} onChange={(event) => setConfirmRepeat(event.target.checked)} />
+          Esa referencia ya está en un pago de esta cuenta. Confirmo que es un pago distinto.
+        </label>
+      ) : null}
+      {problem ? (
+        <p className="admin-inquiry-problem" role="alert">
+          {problem}
+        </p>
+      ) : null}
+      <button type="submit" disabled={!idle || known === null}>
+        {busy ? 'Registrando…' : known === null ? 'Comprobando pagos anteriores…' : 'Registrar pago'}
+      </button>
+    </form>
+  );
+}
+
 export function ClientActions({
   csrf,
   id,
   fullName,
   planCode,
+  billingPeriod,
+  paidUntil,
   status,
   lockedUntilText,
   maxMembers,
@@ -288,6 +454,10 @@ export function ClientActions({
   /** Para nombrar la ficha ante un lector de pantalla. */
   fullName: string;
   planCode: string;
+  /** `MONTHLY` o `ANNUAL`: con el plan fija el monto de lista del pago. */
+  billingPeriod: string;
+  /** Hasta cuándo está vigente hoy; el pago nuevo se suma desde ahí. */
+  paidUntil: string | null;
   /** El estado guardado, no el efectivo: es el que el operador cambia. */
   status: string;
   /** Hasta cuándo está bloqueado el ingreso, ya escrito; `null` si no lo está. */
@@ -325,27 +495,13 @@ export function ClientActions({
     router.refresh();
   };
 
-  const pay = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    void run(
-      'pago',
-      `/api/admin/clientes/${id}/pagos`,
-      'POST',
-      {
-        amountBob: parseAmount(String(data.get('amountBob') ?? '')),
-        coversUntil: String(data.get('coversUntil') ?? ''),
-        reference: String(data.get('reference') ?? ''),
-      },
-      (answer) => {
-        form.reset();
-        const paidUntil = (answer?.['account'] as { paidUntil?: string | null } | undefined)?.paidUntil;
-        setDone(paidUntil ? `Pago registrado. La cuenta queda vigente hasta el ${day(paidUntil)}.` : 'Pago registrado.');
-        void loadPayments();
-      },
-    );
-  };
+  const pay = (body: Record<string, unknown>, reset: () => void) =>
+    void run('pago', `/api/admin/clientes/${id}/pagos`, 'POST', body, (answer) => {
+      reset();
+      const until = (answer?.['account'] as { paidUntil?: string | null } | undefined)?.paidUntil;
+      setDone(until ? `Pago registrado. La cuenta queda vigente hasta el ${day(until)}.` : 'Pago registrado.');
+      void loadPayments();
+    });
 
   const change = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -419,30 +575,16 @@ export function ClientActions({
 
       <section aria-labelledby={field('pago')}>
         <h3 id={field('pago')}>Registrar pago</h3>
-        <form className="admin-cliente-form" onSubmit={pay} aria-busy={busy === 'pago'}>
-          <label>
-            Monto (Bs)
-            <input
-              name="amountBob"
-              type="text"
-              inputMode="decimal"
-              required
-              placeholder="350,00"
-              autoComplete="off"
-            />
-          </label>
-          <label>
-            Cubre hasta
-            <input name="coversUntil" type="date" required />
-          </label>
-          <label>
-            Referencia o comprobante
-            <input name="reference" type="text" maxLength={200} autoComplete="off" />
-          </label>
-          <button type="submit" disabled={!idle}>
-            {busy === 'pago' ? 'Registrando…' : 'Registrar pago'}
-          </button>
-        </form>
+        <PaymentForm
+          accountId={id}
+          planCode={planCode}
+          period={billingPeriod === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY'}
+          paidUntil={paidUntil}
+          known={payments.state === 'ready' ? payments.items : payments.state === 'failed' ? [] : null}
+          busy={busy === 'pago'}
+          idle={idle}
+          onSubmit={pay}
+        />
       </section>
 
       <section aria-labelledby={field('plan')}>

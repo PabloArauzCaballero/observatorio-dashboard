@@ -36,7 +36,14 @@ export interface Plan {
   /** Lugares por descarga del mapa; `null` es completo. */
   lugaresPorDescarga: number | null;
   chatPorDia: number;
+  /** Lo que el plan entrega hoy. Nada que no exista va aquí. */
   incluye: readonly string[];
+  /**
+   * Lo que se piensa ofrecer y todavía no existe. Se muestra rotulado
+   * «Próximamente» y no cuenta como beneficio incluido, ni en la comparación
+   * ni en los términos: se cobra solo lo que está en `incluye`.
+   */
+  proximamente: readonly string[];
 }
 
 /** Filas que se llevan por archivo sin un plan: alcanzan para ver la forma, no para copiar la base. */
@@ -81,6 +88,7 @@ export const PLANS: readonly Plan[] = [
       `Descargas de hasta ${FREE_ROW_CAP} filas por archivo`,
       `${FREE_CHAT_PER_DAY} preguntas al asistente por día`,
     ],
+    proximamente: [],
   },
   {
     code: 'analista',
@@ -96,13 +104,13 @@ export const PLANS: readonly Plan[] = [
     lugaresPorDescarga: 5_000,
     chatPorDia: 100,
     incluye: [
-      'Descargas completas de todas las series y tablas',
+      'Descargas sin tope de filas en las exportaciones CSV y JSON de los conjuntos de datos',
       'Mapa de lugares: hasta 5.000 por descarga',
       'API: 10.000 consultas al mes',
       '100 preguntas al asistente por día',
-      '10 vistas guardadas',
       'Soporte por correo',
     ],
+    proximamente: ['10 vistas guardadas'],
   },
   {
     code: 'profesional',
@@ -122,9 +130,9 @@ export const PLANS: readonly Plan[] = [
       'Mapa de lugares completo, todas las ciudades',
       'API: 100.000 consultas al mes',
       '300 preguntas al asistente por día',
-      'Un informe mensual automático en Excel',
       'Soporte en 2 días hábiles',
     ],
+    proximamente: ['Un informe mensual automático en Excel'],
   },
   {
     code: 'institucional',
@@ -143,10 +151,12 @@ export const PLANS: readonly Plan[] = [
     incluye: [
       'Todo lo de Profesional, hasta 10 usuarios',
       'API: 1.000.000 de consultas al mes, o a medida',
+      'Soporte prioritario con acuerdo de servicio',
+    ],
+    proximamente: [
       'Un informe a pedido al mes',
       'Informes periódicos semanales',
       'Volcado completo mensual de la base',
-      'Soporte prioritario con acuerdo de servicio',
     ],
   },
 ];
