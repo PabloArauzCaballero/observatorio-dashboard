@@ -39,7 +39,6 @@ import {
   safeReturnPath,
   sessionFromAccount,
   sessionIsCurrent,
-  siteOrigin,
   usageLines,
   usedShare,
   verifyCustomerCookie,
@@ -117,6 +116,20 @@ test('el secreto propio manda; si falta, se deriva del del portal y no es el mis
   assert.equal(deriveCustomerSecret({ CUENTA_SESSION_SECRET: 'corto', ADMIN_SESSION_SECRET: admin }), derivado);
   assert.equal(deriveCustomerSecret({}), null);
   assert.equal(deriveCustomerSecret({ ADMIN_SESSION_SECRET: 'corto' }), null);
+});
+
+test('SUBSCRIBER_SESSION_SECRET (el nombre del plan) se acepta como alias de CUENTA_SESSION_SECRET', () => {
+  const otro = 'z'.repeat(40);
+  assert.equal(deriveCustomerSecret({ SUBSCRIBER_SESSION_SECRET: otro }), otro);
+  // Si están las dos, manda la canónica.
+  assert.equal(deriveCustomerSecret({ CUENTA_SESSION_SECRET: SECRETO, SUBSCRIBER_SESSION_SECRET: otro }), SECRETO);
+  // Una canónica demasiado corta no tapa al alias válido, ni el alias corto al secreto del portal.
+  assert.equal(deriveCustomerSecret({ CUENTA_SESSION_SECRET: 'corto', SUBSCRIBER_SESSION_SECRET: otro }), otro);
+  const admin = 'a'.repeat(48);
+  assert.equal(
+    deriveCustomerSecret({ SUBSCRIBER_SESSION_SECRET: 'corto', ADMIN_SESSION_SECRET: admin }),
+    deriveCustomerSecret({ ADMIN_SESSION_SECRET: admin }),
+  );
 });
 
 test('la cookie se encuentra en un encabezado con varias', () => {
@@ -316,14 +329,7 @@ test('el enlace de activación y la fecha en palabras', () => {
   assert.equal(longDate(null), '—');
 });
 
-test('los enlaces por correo salen de la configuración, nunca de la petición', () => {
-  assert.equal(siteOrigin('https://test.datosbolivia.com/'), 'https://test.datosbolivia.com');
-  assert.equal(siteOrigin('http://161.97.85.216:3050'), 'http://161.97.85.216:3050');
-  assert.equal(siteOrigin(undefined), 'https://datosbolivia.com');
-  assert.equal(siteOrigin('  '), 'https://datosbolivia.com');
-  assert.equal(siteOrigin('javascript:alert(1)'), 'https://datosbolivia.com');
-  assert.equal(siteOrigin('no es una url'), 'https://datosbolivia.com');
-});
+// El origen público de los enlaces vive en `origen.ts` (probado en origen.test.mjs).
 
 test('el correo con el enlace escapa el nombre y dice cuándo vence', () => {
   const link = activationLink('https://datosbolivia.com', 'abcDEF123_-abcdef12345');
