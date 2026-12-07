@@ -19,6 +19,8 @@
 # interfaz de Coolify. Que hace cada una, quien la necesita y que pasa si falta:
 # .env.example y docs/operacion-cuentas-y-avisos.md.
 #   SITE_ORIGIN             origen publico de los enlaces de correo y del canonical.
+#                           OBLIGATORIA en todos los despliegues (en produccion, o
+#                           ADMIN_ENVIRONMENT_LABEL=produccion): sin ella no se emite ningun enlace.
 #   CORE_API_URL, ADMIN_JWT_PRIVATE_KEY   nucleo y la llave con que se le habla.
 #   CUENTA_SESSION_SECRET   cookie de cliente (alias: SUBSCRIBER_SESSION_SECRET).
 #   RESEND_API_KEY, SERVICIOS_CORREO_REMITENTE   correo.

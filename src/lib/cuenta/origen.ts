@@ -45,7 +45,10 @@ export interface OriginEnv {
 /** Lo que decide si el origen predeterminado (producción) puede salir en un enlace. */
 export interface OriginPolicyEnv extends OriginEnv {
   NODE_ENV?: string | undefined;
-  /** `ADMIN_ENVIRONMENT_LABEL`: «test», «dev»… Vacía o «producción»: es producción. */
+  /**
+   * `ADMIN_ENVIRONMENT_LABEL`: «test», «dev», «producción»… Solo una etiqueta de
+   * producción EXPLÍCITA cuenta como producción; vacía = entorno desconocido.
+   */
   ADMIN_ENVIRONMENT_LABEL?: string | undefined;
 }
 
@@ -112,16 +115,18 @@ export function resolveSiteOrigin(
 const PRODUCTION_LABELS = new Set(['produccion', 'producción', 'production', 'prod', 'prd']);
 
 /**
- * Si este proceso es PRODUCCIÓN. Las imágenes de test y de producción se
+ * Si este proceso es PRODUCCIÓN, y solo si lo DICE: `NODE_ENV=production` y una
+ * etiqueta de entorno de producción EXPLÍCITA (`ADMIN_ENVIRONMENT_LABEL` =
+ * produccion, production, prod o prd). Las imágenes de test y de producción se
  * construyen igual y las dos corren con `NODE_ENV=production`, así que ese valor
- * solo descarta el desarrollo local; lo que separa a test de producción es la
- * etiqueta del entorno (`ADMIN_ENVIRONMENT_LABEL`, que el compose pasa a las dos
- * aplicaciones): una etiqueta que no sea «producción» marca un entorno de pruebas.
+ * solo descarta el desarrollo local. Una etiqueta vacía es un entorno
+ * DESCONOCIDO, no producción: fallar abierto aquí mandaría a un cliente de test
+ * a https://datosbolivia.com con un token que solo existe en test.
  */
 export function isProductionDeployment(env: OriginPolicyEnv): boolean {
   if (env.NODE_ENV !== 'production') return false;
   const label = env.ADMIN_ENVIRONMENT_LABEL?.trim().toLowerCase();
-  return !label || PRODUCTION_LABELS.has(label);
+  return label !== undefined && PRODUCTION_LABELS.has(label);
 }
 
 /**
@@ -130,12 +135,13 @@ export function isProductionDeployment(env: OriginPolicyEnv): boolean {
  * Con el origen predeterminado (`source === 'default'`) el enlace apunta a
  * https://datosbolivia.com. En producción eso es lo correcto; en test o en
  * desarrollo manda al cliente a donde su cuenta no existe y le entrega allí un
- * token de un solo uso. Fuera de producción falla cerrado: no se emite.
+ * token de un solo uso. Falla CERRADO: sin `SITE_ORIGIN` válida y sin etiqueta de
+ * producción explícita (ver `isProductionDeployment`) no se emite ningún enlace.
  */
 export function linkOriginProblem(resolved: ResolvedOrigin, env: OriginPolicyEnv): string | null {
   if (resolved.source !== 'default') return null;
   if (isProductionDeployment(env)) return null;
-  return `SITE_ORIGIN no está definida en este entorno (no es producción): el enlace apuntaría a ${resolved.origin}, donde la cuenta no existe. Fijar SITE_ORIGIN y reiniciar; mientras tanto no se emiten enlaces.`;
+  return `SITE_ORIGIN no está definida y este entorno no declara ser producción: el enlace apuntaría a ${resolved.origin}, donde la cuenta puede no existir. Fijar SITE_ORIGIN=https://<dirección pública de este entorno> (o, solo en producción, ADMIN_ENVIRONMENT_LABEL=produccion) en las dos aplicaciones y reiniciar; mientras tanto no se emiten enlaces.`;
 }
 
 /**
