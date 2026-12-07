@@ -31,12 +31,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  *    visitante que espera la misma promesa recibiría el `ScopeAborted`/57014 de
  *    un pedido ajeno. Pero tampoco corre sin límite cuando la arranca la API
  *    (`sharedRead`): sus claves las escoge quien llama (`views:*`, `search:*`,
- *    `pressPage:*`). Desde el sitio (sin ámbito) corre como siempre.
+ *    …). Desde el sitio (sin ámbito) corre como siempre. (`pressPage:*` NO es una
+ *    clave escogida: el límite del cliente se redondea a `PRESS_PAGE_SIZES`.)
  *
  * 3. Las construcciones compartidas que arranca la API tienen tope propio,
  *    separado del de los pedidos (`SHARED_READ_LIMITS`), y de DOS clases según
  *    quién escoge la clave:
- *      - Claves ESCOGIDAS por el cliente (`views:*`, `search:*`, `pressPage:*`;
+ *      - Claves ESCOGIDAS por el cliente (`views:*`, `search:*`;
  *        `sharedRead` sin opciones): 2 a la vez en el proceso y UNA por cuenta
  *        (`owners`): una llave no puede lanzar construcciones sin fin ni
  *        ocupar los lugares de todas.
@@ -71,7 +72,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  *      d. Quien se une a una construcción ya en curso no gasta lugar. Los
  *         visitantes del sitio no usan estos lugares.
  *    Límites conocidos (no los cierra este módulo):
- *      - Dos cuentas con `views:*`/`search:*`/`pressPage:*` distintas ocupan
+ *      - Dos cuentas con `views:*`/`search:*` distintas ocupan
  *        los dos lugares y la tercera cuenta recibe un 503 contado hasta que
  *        terminen (≤ 30 s). Las claves fijas (`codes`, las series…) tienen sus
  *        lugares aparte y no lo sufren; las claves escogidas por el cliente, sí.
@@ -92,8 +93,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  *        toma el lugar de la cuenta cuyo pedido la disparó.
  *      - El peor caso de conexiones de la API es 4 (consultas de pedidos) + 3
  *        (construcciones compartidas) = 7 de las 10 del pool; el sitio
- *        conserva tres como mínimo. (Las renovaciones en segundo plano corren
- *        con el pool del sitio, una por entrada y de una en una por el reloj.)
+ *        conserva tres como mínimo. Esta cuenta NO incluye la renovación en
+ *        segundo plano: una clave sostenida (`held`) vencida se rehace FUERA de
+ *        todo ámbito, con el pool del sitio (una consulta por entrada, y a lo
+ *        más una a la vez la renovación disparada por el reloj), y no toma
+ *        lugar de la API. Las entradas sostenidas son un conjunto finito fijado
+ *        por el código (las páginas de prensa de entrada se redondean a
+ *        `PRESS_PAGE_SIZES`: 2 páginas × 3 tamaños), de modo que ninguna llave
+ *        puede ampliar ese trabajo en segundo plano.
  *
  * Puro respecto de `pg` (recibe el pool como argumento) y sin `server-only`,
  * para probarlo con `node --test` con un pool de mentira.
@@ -327,7 +334,7 @@ export interface SharedReadOptions {
  *   recibir el `ScopeAborted` de un pedido ajeno), pero tampoco se libra de
  *   todo límite: cuenta contra `SHARED_READ_LIMITS` (ver arriba) y corre en un
  *   ámbito propio. Si no, una llave podría lanzar construcciones pesadas sin
- *   freno con claves que ella escoge (`views:*`, `search:*`, `pressPage:*`), o
+ *   freno con claves que ella escoge (`views:*`, `search:*`), o
  *   saturar los lugares y hacer fallar a las demás y al sitio. Las claves
  *   fijas (`options.fixed`) usan sus propios lugares y no cuentan por cuenta.
  */

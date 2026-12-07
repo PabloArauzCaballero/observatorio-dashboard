@@ -37,7 +37,8 @@ export const API_V1_LIMITS = {
    * Consultas con ámbito de la API que corren a la vez en todo el proceso, esto
    * es, conexiones del pool de diez que la API tiene ocupadas como máximo. Con
    * cuatro de pedidos y tres de lecturas compartidas (4 + 3 = 7), el sitio
-   * conserva al menos tres aun con la API al tope. Una consulta que no
+   * conserva al menos tres aun con la API al tope (la renovación en segundo plano de
+   * lo sostenido no entra en la cuenta: corre con el pool del sitio, ver db-scope.ts). Una consulta que no
    * encuentra lugar espera hasta `poolAcquireMs` y, si no lo consigue, el
    * pedido es un 503 (`ScopeBusy`). Cubre las lecturas que corren dentro del
    * ámbito del pedido; las lecturas compartidas (`held`, `remembered`) se

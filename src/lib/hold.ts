@@ -140,8 +140,10 @@ function renew(key: string, entry: Entry): Promise<void> {
 /**
  * La lectura sostenida de `key`. Las claves las fija el código: aunque una lleve
  * un parámetro (`pressPage:*`, `filings:N`), el conjunto de valores que alcanza
- * es finito y no lo escoge un cliente. Las claves que sí escoge quien llama
- * (`views:*`, `search:*`) no pasan por aquí: viven en `trade-records.ts`.
+ * es finito y no lo escoge un cliente: `pressPage:<entrada>:<tamaño>` redondea el
+ * límite que pide el cliente a `PRESS_PAGE_SIZES` (`series.ts`) y recorta después.
+ * Las claves que sí escoge quien llama (`views:*`, `search:*`) no pasan por aquí:
+ * viven en `trade-records.ts`.
  */
 export function held<T>(key: string, build: () => Promise<T>): Promise<T> {
   keepFresh();
@@ -160,6 +162,11 @@ export function held<T>(key: string, build: () => Promise<T>): Promise<T> {
   // respuesta todavía es la misma consulta en curso, y se la sigue esperando.
   if (now - entry.at >= HOLD_MS && entry.settled) void renew(key, entry);
   return entry.value as Promise<T>;
+}
+
+/** Las claves sostenidas ahora mismo (diagnóstico y pruebas: nada en producción lo llama). */
+export function heldKeys(): string[] {
+  return [...HELD.keys()];
 }
 
 let clock: ReturnType<typeof setInterval> | null = null;

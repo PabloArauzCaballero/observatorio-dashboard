@@ -142,7 +142,9 @@ test('el JSON-LD tiene una oferta mensual y una anual por plan de pago, en BOB, 
     }
     assert.equal(mensual.priceSpecification.unitCode, 'MON');
     assert.equal(anual.priceSpecification.unitCode, 'ANN');
-    assert.equal(anual.priceSpecification.billingDuration, 12);
+    // UN/CEFACT: ANN es un año; billingDuration 12 con ANN diria «doce años».
+    assert.equal(anual.priceSpecification.billingDuration, 1);
+    assert.equal(mensual.priceSpecification.billingDuration, 1);
   });
 });
 

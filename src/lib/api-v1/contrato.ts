@@ -191,7 +191,8 @@ export type FailureAdmission = { ok: true; ticket: FailureTicket } | { ok: false
 /**
  * La clave con que se cuenta una dirección. Una IPv6 se agrupa por su /64,
  * que es lo que recibe una sola conexión: contar cada dirección dejaría a una
- * persona inventar miles.
+ * persona inventar miles. Residual aceptado (igual que en `ip-limit.ts`): un hogar o
+ * una empresa recibe un /56 o un /48, es decir 256 o 65.536 /64 con cupo cada uno.
  */
 export function ledgerKey(address: string): string {
   if (!address.includes(':') || address.includes('.')) return address;
