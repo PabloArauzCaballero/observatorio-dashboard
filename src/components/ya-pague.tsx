@@ -36,7 +36,7 @@ interface Props {
    * Mi cuenta. Sin él no se afirma que el plan quedó habilitado (un pedido todavía no tiene cuenta
    * a la vista): una cuenta suspendida o cancelada no se reactiva al verificar el pago.
    */
-  estadoDeCuenta?: string | null;
+  estadoDeCuenta?: string | null | undefined;
 }
 
 const reducir = (estado: EstadoDelAviso, evento: EventoDelAviso): EstadoDelAviso => siguienteEstado(estado, evento);
