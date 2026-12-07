@@ -19,9 +19,12 @@ import {
   MERGE_SANTA_CRUZ_DEPARTMENT,
   boundedDistance,
   buildCatalogIndex,
+  buildPlaceCatalogs,
   cityKey,
   createCatalogs,
   exactKey,
+  makeCityKey,
+  CATALOG_WARN_EVERY_MS,
   plainKey,
   resolveFilter,
   resolveOne,
@@ -29,7 +32,9 @@ import {
   resolveValues,
   suggestValues,
 } from '../../src/lib/api-v1/catalogo.ts';
-import {
+
+import './_api-v1-harness.mjs';
+const {
   MAX_PAGE_SIZE,
   csvField,
   parseDateParam,
@@ -38,8 +43,8 @@ import {
   parsePageSize,
   parseTextParam,
   toCsv,
-} from '../../src/lib/api-v1/contrato.ts';
-import { campoCsv } from '../../src/lib/export/datos.ts';
+} = await import('../../src/lib/api-v1/contrato.ts');
+const { campoCsv } = await import('../../src/lib/export/datos.ts');
 
 /* Las cinco grafías de Santa Cruz medidas en /api/familias (audit 2026-12-06). */
 const CITIES = [
@@ -59,7 +64,11 @@ const FAMILIES = [
   { value: 'HOSPITAL', weight: 100 },
 ];
 
-const cities = buildCatalogIndex(CITIES, cityKey);
+/* El alias «Santa Cruz» = Santa Cruz de la Sierra está APAGADO (MERGE_SANTA_CRUZ_DEPARTMENT = false);
+ * su lógica sigue probada con los alias puestos a mano, para cuando se mida y se encienda. */
+const MERGE_ALIASES = { 'santa cruz': 'santa cruz de la sierra' };
+const mergedKey = makeCityKey(MERGE_ALIASES);
+const cities = buildCatalogIndex(CITIES, mergedKey);
 const families = buildCatalogIndex(FAMILIES, plainKey);
 
 /* ------------------------------------------------------------------ claves */
@@ -70,22 +79,42 @@ test('plainKey no distingue mayúsculas, tildes, signos ni espacios repetidos', 
   assert.equal(plainKey('Ñuflo de  Chávez'), 'nuflo de chavez');
 });
 
-test('cityKey une las grafías de Santa Cruz y deja las demás ciudades en paz', () => {
+test('por omisión «Santa Cruz» NO se funde con Santa Cruz de la Sierra (alias apagado hasta medir)', () => {
+  // PENDIENTE DE MEDIR contra Postgres (catalogo.ts, MERGE_SANTA_CRUZ_DEPARTMENT): ciudad=Santa Cruz
+  // pasaría de 27 a ~54.000 filas. Esta prueba fija la decisión de dejarlo apagado.
+  assert.equal(MERGE_SANTA_CRUZ_DEPARTMENT, false);
+  assert.deepEqual(CITY_ALIASES, {});
   const key = cityKey('Santa Cruz de la Sierra');
-  for (const spelling of CITIES.slice(0, 5))
-    assert.equal(cityKey(spelling.value), key, spelling.value);
+  assert.notEqual(cityKey('Santa Cruz'), key);
+  // Lo que siempre se funde: mayúsculas, tildes y el prefijo «Municipio».
+  for (const spelling of ['Municipio Santa Cruz de la Sierra', 'Santa Cruz de La Sierra', 'Santa Cruz De La Sierra'])
+    assert.equal(cityKey(spelling), key, spelling);
   assert.notEqual(cityKey('La Paz'), key);
-  assert.equal(CITY_ALIASES['santa cruz'], 'santa cruz de la sierra');
-  // PENDIENTE DE MEDIR contra Postgres (catalogo.ts, MERGE_SANTA_CRUZ_DEPARTMENT): esta prueba fija
-  // el comportamiento actual, no lo da por bueno. Si se apaga, «Santa Cruz» vuelve a ser una grafía propia.
-  assert.equal(MERGE_SANTA_CRUZ_DEPARTMENT, true);
   assert.equal(cityKey('Municipio de Cochabamba'), 'cochabamba');
+  // Y el catálogo que se arma con los alias de verdad deja «Santa Cruz» aparte (27 filas, como antes).
+  const built = buildPlaceCatalogs(
+    [
+      { city: 'Santa Cruz de la Sierra', entityGroup: 'G', entityFamily: 'FARMACIA', places: 300 },
+      { city: 'Santa Cruz', entityGroup: 'G', entityFamily: 'FARMACIA', places: 27 },
+    ],
+  );
+  assert.deepEqual(
+    built.ciudades.rows.map((row) => [row.valor, row.lugares]),
+    [['Santa Cruz de la Sierra', 300], ['Santa Cruz', 27]],
+  );
+});
+
+test('cuando se encienda el alias (makeCityKey), las grafías de Santa Cruz se unen y las demás ciudades siguen en paz', () => {
+  const key = mergedKey('Santa Cruz de la Sierra');
+  for (const spelling of CITIES.slice(0, 5)) assert.equal(mergedKey(spelling.value), key, spelling.value);
+  assert.notEqual(mergedKey('La Paz'), key);
+  assert.equal(mergedKey('Municipio de Cochabamba'), 'cochabamba');
 });
 
 /* ---------------------------------------------------------------- el índice */
 
 test('las cinco grafías son un solo grupo con la de más lugares como canónica', () => {
-  const group = cities.groups.get(cityKey('Santa Cruz'));
+  const group = cities.groups.get(mergedKey('Santa Cruz'));
   assert.equal(group?.canonical, 'Santa Cruz de la Sierra');
   assert.equal(group?.variants.length, 5);
   assert.equal(group?.weight, 53_919 + 27 + 9 + 4 + 3);
@@ -277,26 +306,21 @@ test('toCsv aplica la neutralización a filas y encabezados', () => {
   assert.equal(csv, "﻿nombre,latitud,direccion\r\n'=EVIL(),-16.5,Calle 1\r\n");
 });
 
-/* ------------------------------------------- CSV: la versión de la API vs la del tablero */
+/* ------------------------------------------- CSV: la API y el tablero comparten la regla */
 
-test('el CSV de la API neutraliza todo lo que campoCsv del tablero neutraliza, y más', () => {
+test('la API y las descargas del tablero son la misma regla de CSV (lib/csv-seguro.ts; las demás vías, en csv-seguro.test.mjs)', () => {
   const corpus = [
     '=HYPERLINK("x")', '+cmd|calc', '-2+3', '@SUM(A1)', '\t=1', '\r=1', '- viñeta', '=1+1', '-cmd',
-    '-1+cmd|calc', '+5', '-1e5', '-.5', '-16.5', 'Av. 6 de Agosto', 'a=b', 'una, coma', 'punto;coma',
+    '-1+cmd|calc', ' =1+1', '+5', '-1e5', '-.5', '-16.5', 'Av. 6 de Agosto', 'a=b', 'una, coma', 'punto;coma',
   ];
-  const quoted = (out) => out.startsWith("'") || out.startsWith(`"'`);
-  for (const text of corpus) {
-    if (quoted(campoCsv(text))) assert.ok(quoted(csvField(text)), `campoCsv neutraliza «${text}» y csvField no`);
-    assert.equal(csvField(text).includes(';') && !csvField(text).startsWith('"'), false, `«${text}» con ; sin comillas`);
-  }
-  // Donde el tablero deja pasar una fórmula tras un número inicial, la API no.
-  assert.equal(quoted(campoCsv('-1+cmd|calc')), false);
+  for (const text of corpus) assert.equal(csvField(text), campoCsv(text), JSON.stringify(text));
+  // «-1+cmd|calc» ya no pasa por empezar con «-1», y un espacio delante del «=» tampoco la esconde.
   assert.equal(csvField('-1+cmd|calc'), "'-1+cmd|calc");
-  // Y los números de verdad, escritos como texto o no, no se tocan.
-  for (const plain of ['-16.5', '-1e5', '0', '-0.001'])
-    assert.equal(csvField(plain), plain, plain);
+  assert.equal(csvField(' =1+1'), "' =1+1");
+  // Los números de verdad, escritos como texto o no, no se tocan.
+  for (const plain of ['-16.5', '-1e5', '0', '-0.001']) assert.equal(csvField(plain), plain, plain);
   assert.equal(csvField(-1e5), '-100000');
-  // Igual que el tablero: «+5» y «-.5» (y un teléfono «+591…») salen con apóstrofo.
+  // «+5» y «-.5» (y un teléfono «+591…») salen con apóstrofo.
   for (const text of ['+5', '-.5', '+591 7000000']) assert.equal(csvField(text).replace(/^"/u, '')[0], "'", text);
 });
 
@@ -470,8 +494,19 @@ test('cada grupo de catálogos se lee una vez aunque lo pidan muchos a la vez', 
   assert.equal(calls.business, 0);
 });
 
-test('el catálogo de ciudades lista la canónica con sus variantes y las más pobladas primero', async () => {
+test('el catálogo de ciudades, con el alias apagado, lista «Santa Cruz» como valor propio', async () => {
   const { catalogs } = makeCatalogs();
+  const { rows, index } = await catalogs.readCatalog('ciudades');
+  assert.deepEqual(rows, [
+    { valor: 'Santa Cruz de la Sierra', lugares: 300, variantes: '' },
+    { valor: 'La Paz', lugares: 290, variantes: '' },
+    { valor: 'Santa Cruz', lugares: 3, variantes: '' },
+  ]);
+  assert.equal(index.canonicalOf.get('Santa Cruz'), 'Santa Cruz');
+});
+
+test('el catálogo de ciudades, con el alias encendido, lista la canónica con sus variantes y las más pobladas primero', async () => {
+  const { catalogs } = makeCatalogs({ cityAliases: MERGE_ALIASES });
   const { rows, index } = await catalogs.readCatalog('ciudades');
   assert.deepEqual(rows, [
     { valor: 'Santa Cruz de la Sierra', lugares: 303, variantes: 'Santa Cruz' },
@@ -502,8 +537,32 @@ test('una lectura que falla: el filtro pasa sin validar, /catalogos da error y e
   // Repuesta la base, la siguiente petición lee de nuevo (no se sostuvo el fallo).
   broken = false;
   const healed = await catalogs.readCatalog('ciudades');
-  assert.equal(healed.index.groups.size, 2);
+  assert.equal(healed.index.groups.size, 3);
   assert.equal(calls.families, 3);
+});
+
+test('con la base caída el aviso de catálogo ilegible sale a lo más una vez por minuto y por catálogo', async () => {
+  let clock = 1_000_000;
+  const { catalogs, warnings } = makeCatalogs({
+    placeFamilies: async () => {
+      throw new Error('connect ECONNREFUSED 10.0.0.9:5432');
+    },
+    now: () => clock,
+  });
+  // Cien pedidos con filtro en el mismo minuto: una sola línea al registro, y todos pasan sin validar.
+  for (let n = 0; n < 100; n += 1) {
+    clock += 100;
+    assert.equal((await catalogs.catalogIndex('ciudades')).groups.size, 0);
+  }
+  assert.equal(warnings.length, 1);
+  // Otro catálogo tiene su propio aviso.
+  await catalogs.catalogIndex('familias');
+  assert.equal(warnings.length, 2);
+  // Pasado el minuto vuelve a avisar, una vez.
+  clock += CATALOG_WARN_EVERY_MS;
+  await catalogs.catalogIndex('ciudades');
+  await catalogs.catalogIndex('ciudades');
+  assert.equal(warnings.length, 3);
 });
 
 test('un catálogo vacío porque la lectura no encontró nada es un fallo: ni 200 vacío ni cinco minutos', async () => {
@@ -576,8 +635,61 @@ test('empresas: «Potosi» y «POTOSI» son dos valores; no se pierde ninguna gr
   const typo = asked('Potossi');
   assert.equal(typo.ok, false);
   assert.match(typo.rule, /¿quisiste decir «(Potosi|POTOSI)»/u);
-  assert.equal(exactKey('  La   Paz '), 'La Paz');
   assert.equal((await catalogs.readCatalog('municipios')).rows.length, 4);
+});
+
+test('empresas: «La Paz», «La Paz » y «La  Paz» no se funden, y cada una lee sus filas', async () => {
+  // exactKey ya no pliega espacios: fundirlos dejaba un solo valor canónico y el filtro
+  // de igualdad de la base perdía las filas de las otras dos grafías.
+  assert.equal(exactKey('  La   Paz '), '  La   Paz ');
+  assert.equal(exactKey('   '), '');
+  const { catalogs } = makeCatalogs({
+    businessCounts: async () => [
+      { department: 'La Paz', municipality: 'La Paz', companies: '50' },
+      { department: 'La Paz ', municipality: 'El Alto', companies: '7' },
+      { department: 'La  Paz', municipality: 'Achocalla', companies: '3' },
+    ],
+  });
+  const { index, rows } = await catalogs.readCatalog('departamentos');
+  assert.deepEqual(
+    rows.map((row) => [row.valor, row.empresas]),
+    [['La Paz', 50], ['La Paz ', 7], ['La  Paz', 3]],
+  );
+  const asked = (text) => resolveOne(index, text, 'un departamento conocido', '/api/v1/catalogos/departamentos');
+  // Cada grafía exacta lleva a sí misma: el filtro `department = $n` lee las filas de ESA grafía.
+  assert.deepEqual(asked('La Paz'), { ok: true, value: 'La Paz' });
+  assert.deepEqual(asked('La Paz '), { ok: true, value: 'La Paz ' });
+  assert.deepEqual(asked('La  Paz'), { ok: true, value: 'La  Paz' });
+  // Escrita de otro modo coincide con las tres: ambigua, no elige una y pierde las otras.
+  const loose = asked('la paz');
+  assert.equal(loose.ok, false);
+  assert.match(loose.rule, /varias grafías del dato/u);
+  // Tres valores, no uno: ninguna grafía se pierde.
+  assert.equal(index.groups.size, 3);
+});
+
+test('plainKey: un valor hecho solo de signos no desaparece del catálogo; A_B y A-B se funden y se leen enteros', async () => {
+  assert.equal(plainKey('-'), '-');
+  assert.equal(plainKey('???'), '???');
+  assert.equal(plainKey('  '), '');
+  assert.equal(plainKey('A_B'), plainKey('A-B'));
+  const index = buildCatalogIndex(
+    [
+      { value: '-', weight: 4 },
+      { value: 'A_B', weight: 3 },
+      { value: 'A-B', weight: 1 },
+    ],
+    plainKey,
+  );
+  // El valor de signos existe y se puede pedir (antes era un 400 «desconocido»).
+  const dash = resolveValues(index, ['-'], 'una familia', '/x');
+  assert.ok(dash.ok);
+  assert.deepEqual(dash.variants, ['-']);
+  // A_B y A-B son un grupo y el filtro lee las DOS grafías: fundirlas no pierde filas.
+  const joined = resolveValues(index, ['a b'], 'una familia', '/x');
+  assert.ok(joined.ok);
+  assert.deepEqual(joined.canonical, ['A_B']);
+  assert.deepEqual([...joined.variants].sort(), ['A-B', 'A_B']);
 });
 
 test('sin filtro no se lee ni se espera ningún catálogo', async () => {
@@ -692,8 +804,7 @@ test('cada ruta con filtros declara los errores reales, y la de catálogos tambi
   }
   assert.match(openapiPath(source, '/api/v1/catalogos/{nombre}'), /'404': \{/u);
   assert.doesNotMatch(openapiPath(source, '/api/v1/catalogos/{nombre}'), /Otro nombre es un 400/u);
-  // Dice la verdad sobre el cobro del 400 de catálogo.
-  assert.match(source, /ese 400 sí cuenta una consulta/u);
+  // Que el 400 de catálogo cuenta (y el de sintaxis y el 404, no) lo prueban las rutas EJECUTADAS, más abajo.
 });
 
 test('el índice de catálogos describe los nueve, y cada filtro lo lee la ruta que dice', () => {
@@ -712,8 +823,8 @@ test('las rutas validan en dos pasos: parseQuery (sintaxis, síncrono) y resoluc
     const file = read(`src/app/api/v1/${route}/route.ts`);
     assert.match(file, /const parseQuery = \(params: URLSearchParams\)/u, route);
     assert.doesNotMatch(file, /parseQuery = async/u, route);
-    // `serve` (#25) corre la sintaxis ANTES de `authorize`: parseQuery es su `validate`, y produce no la repite.
-    assert.match(file, /\}, parseQuery\);/u, `${route}: serve debe recibir parseQuery como validate`);
+    // Que `serve` corra la sintaxis (parseQuery como `validate`) antes de cobrar, y que produce no la repita,
+    // lo prueban las rutas EJECUTADAS, más abajo: aquí solo la forma de la validación.
     assert.doesNotMatch(file, /= parseQuery\(params\)/u, `${route}: produce no vuelve a validar la sintaxis`);
     // La resolución es asíncrona y usa el catálogo: nunca en parseQuery.
     const syntax = file.slice(file.indexOf('const parseQuery'), file.indexOf('export function GET'));
@@ -816,4 +927,162 @@ test('la página no manda a una ruta que no existe y cuenta bien el 404 de catá
   assert.match(page, /ruta="\/api\/v1\/catalogos"/u);
   assert.match(page, /un nombre que no existe es un 404/u);
   assert.doesNotMatch(page, /nombre<\/code> es uno de[^.]*Otro nombre es un 400/u);
+});
+
+/* ----------------------------------- las rutas de catálogos y de filtros, EJECUTADAS
+ *
+ * El arnés de #25 (`_api-v1-harness.mjs`) hace correr `authorize` y `serve` con su
+ * código real y un doble del núcleo. Aquí además la lectura de los catálogos y la
+ * de lugares son dobles (no hay base): el catálogo es el real (`createCatalogs`)
+ * con lecturas de mentira. Lo que se ve es el estado HTTP y cuántas veces se
+ * preguntó al núcleo, que es lo que cuenta cupo.
+ */
+
+import { registerHooks } from 'node:module';
+
+const DOUBLES = {
+  '@/lib/api-v1/catalogos':
+    'data:text/javascript,' +
+    encodeURIComponent(
+      `export const readCatalog = (n) => globalThis.__catalogs.readCatalog(n);
+       export const catalogIndex = (n) => globalThis.__catalogs.catalogIndex(n);`,
+    ),
+  '@/lib/places':
+    'data:text/javascript,' +
+    encodeURIComponent(
+      `export const EXPORT_PLACE_LIMIT = 60000;
+       export const readPlacesForExportChecked = (...a) => globalThis.__places(...a);`,
+    ),
+};
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const url = DOUBLES[specifier];
+    return url ? { url, shortCircuit: true } : nextResolve(specifier, context);
+  },
+});
+
+const { PLANS } = await import('../../src/lib/plans.ts');
+const nameRoute = await import('../../src/app/api/v1/catalogos/[nombre]/route.ts');
+const placesRoute = await import('../../src/app/api/v1/lugares/route.ts');
+
+let callers = 0;
+function who(withKey = true) {
+  callers += 1;
+  return {
+    key: withKey ? `obs_live_${String(callers).padStart(43, 'c')}` : undefined,
+    ip: `198.51.100.${callers}`,
+  };
+}
+function call(handler, path, caller, context) {
+  const request = new Request(`https://datosbolivia.test${path}`, {
+    headers: {
+      ...(caller.key ? { authorization: `Bearer ${caller.key}` } : {}),
+      'x-forwarded-for': `9.9.9.9, ${caller.ip}`,
+    },
+  });
+  return handler(request, context);
+}
+function coreDouble() {
+  const state = { calls: 0 };
+  const plan = PLANS.find((one) => one.apiPorMes > 0);
+  globalThis.__coreDouble = async () => {
+    state.calls += 1;
+    return {
+      ok: true,
+      body: {
+        data: {
+          account: {
+            subscriberAccountId: 'cuenta-1',
+            planCode: plan.code,
+            effectiveStatus: 'ACTIVE',
+            entitled: true,
+            paidUntil: null,
+          },
+          used: 1,
+        },
+      },
+    };
+  };
+  return state;
+}
+const nameContext = (nombre) => ({ params: Promise.resolve({ nombre }) });
+
+test('la ruta de catálogos: sin llave es 401 y no pregunta al núcleo ni lee catálogo', async () => {
+  const core = coreDouble();
+  const { catalogs } = makeCatalogs();
+  let reads = 0;
+  globalThis.__catalogs = { ...catalogs, readCatalog: async (n) => (reads += 1, catalogs.readCatalog(n)) };
+  const response = await call(nameRoute.GET, '/api/v1/catalogos/ciudades', who(false), nameContext('ciudades'));
+  assert.equal(response.status, 401);
+  assert.equal(core.calls, 0);
+  assert.equal(reads, 0);
+  assert.match(response.headers.get('www-authenticate') ?? '', /Bearer/u);
+});
+
+test('la ruta de catálogos: un nombre que no existe es un 404 JSON gratis (también con el nombre codificado)', async () => {
+  const core = coreDouble();
+  globalThis.__catalogs = makeCatalogs().catalogs;
+  for (const nombre of ['inventado', 'ciudades%20', '%FF']) {
+    const response = await call(nameRoute.GET, `/api/v1/catalogos/${nombre}`, who(), nameContext(nombre));
+    assert.equal(response.status, 404, nombre);
+    assert.match(response.headers.get('content-type') ?? '', /json/u);
+    assert.equal(response.headers.get('access-control-allow-origin'), '*');
+    assert.match((await response.json()).error, /No existe el catálogo/u);
+  }
+  assert.equal(core.calls, 0, 'un 404 de nombre no cuenta cupo');
+});
+
+test('la ruta de catálogos decodifica el nombre: «%63iudades» es «ciudades» y sí se cobra', async () => {
+  const core = coreDouble();
+  globalThis.__catalogs = makeCatalogs().catalogs;
+  const response = await call(nameRoute.GET, '/api/v1/catalogos/%63iudades', who(), nameContext('%63iudades'));
+  assert.equal(response.status, 200);
+  assert.equal(core.calls, 1);
+  const body = await response.json();
+  assert.equal(body.data[0].valor, 'Santa Cruz de la Sierra');
+});
+
+test('la ruta de catálogos: un catálogo que no se pudo leer es 503 (cobrado, no un 200 vacío)', async () => {
+  const core = coreDouble();
+  globalThis.__catalogs = makeCatalogs({ placeFamilies: async () => [] }).catalogs;
+  const response = await call(nameRoute.GET, '/api/v1/catalogos/ciudades', who(), nameContext('ciudades'));
+  assert.equal(response.status, 503);
+  assert.equal(core.calls, 1);
+});
+
+test('lugares: la sintaxis mala es un 400 gratis (antes de preguntar al núcleo); el valor que el catálogo no tiene es un 400 que sí cuenta', async () => {
+  const core = coreDouble();
+  globalThis.__catalogs = makeCatalogs().catalogs;
+  let reads = 0;
+  globalThis.__places = async () => {
+    reads += 1;
+    return { places: [], truncated: false };
+  };
+  // Sintaxis: falta `ciudad` (obligatoria). Gratis: ni núcleo ni catálogo ni lugares.
+  const syntax = await call(placesRoute.GET, '/api/v1/lugares', who(), undefined);
+  assert.equal(syntax.status, 400);
+  assert.equal(core.calls, 0, 'el 400 de sintaxis no cuenta cupo');
+  // Catálogo: la sintaxis es válida y la ciudad no existe. La API pidió el catálogo y contó la consulta.
+  const unknown = await call(placesRoute.GET, '/api/v1/lugares?ciudad=Atlantis', who(), undefined);
+  assert.equal(unknown.status, 400);
+  assert.match((await unknown.json()).error, /no es una ciudad conocida/u);
+  assert.equal(core.calls, 1, 'el 400 de catálogo sí cuenta una consulta');
+  assert.equal(reads, 0, 'y no lee lugares');
+});
+
+test('lugares: «Santa Cruz» es una ciudad propia (alias apagado) y se lee solo ella, no la de la Sierra', async () => {
+  coreDouble();
+  globalThis.__catalogs = makeCatalogs().catalogs;
+  let readCities;
+  globalThis.__places = async (cities) => {
+    readCities = cities;
+    return { places: [], truncated: false };
+  };
+  const response = await call(placesRoute.GET, '/api/v1/lugares?ciudad=Santa%20Cruz', who(), undefined);
+  assert.equal(response.status, 200);
+  assert.deepEqual(readCities, ['Santa Cruz']);
+  // Y la ciudad de la Sierra lee solo sus grafías (la de «Santa Cruz» a secas no entra).
+  const sierra = await call(placesRoute.GET, '/api/v1/lugares?ciudad=Santa%20Cruz%20de%20la%20Sierra', who(), undefined);
+  assert.equal(sierra.status, 200);
+  assert.deepEqual(readCities, ['Santa Cruz de la Sierra']);
 });

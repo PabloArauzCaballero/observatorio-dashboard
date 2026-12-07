@@ -114,16 +114,30 @@ test('sin SITE_ORIGIN fuera de producción, con núcleo o correo: error, y no se
   assert.equal(test_.find((f) => f.id === 'origin-default').level, 'error');
 });
 
-test('sin SITE_ORIGIN en producción: aviso (el predeterminado ES producción), no error', () => {
+test('sin SITE_ORIGIN y sin etiqueta de producción EXPLÍCITA: error, con lo que hay que fijar (vacía = desconocida)', () => {
   const { SITE_ORIGIN, ...sinOrigen } = completa;
-  for (const label of [undefined, '', '  ', 'producción', 'Production']) {
+  for (const label of [undefined, '', '  ', 'test', 'dev']) {
+    const hallazgo = checkEnvironment({
+      ...sinOrigen,
+      NODE_ENV: 'production',
+      ADMIN_ENVIRONMENT_LABEL: label,
+    }).find((f) => f.id === 'origin-default');
+    assert.equal(hallazgo.level, 'error', `etiqueta ${JSON.stringify(label)}`);
+    assert.match(hallazgo.message, /SITE_ORIGIN=https:\/\/<dirección pública de este entorno>/);
+    assert.match(hallazgo.message, /ADMIN_ENVIRONMENT_LABEL=produccion/);
+  }
+});
+
+test('sin SITE_ORIGIN pero con etiqueta de producción explícita: aviso (el predeterminado ES producción), no error', () => {
+  const { SITE_ORIGIN, ...sinOrigen } = completa;
+  for (const label of ['produccion', 'producción', 'Production', 'prd']) {
     const hallazgo = checkEnvironment({
       ...sinOrigen,
       NODE_ENV: 'production',
       ADMIN_ENVIRONMENT_LABEL: label,
     }).find((f) => f.id === 'origin-default');
     assert.equal(hallazgo.level, 'warn', `etiqueta ${JSON.stringify(label)}`);
-    assert.match(hallazgo.message, /PRODUCCIÓN/);
+    assert.match(hallazgo.message, /declara producción/);
   }
 });
 

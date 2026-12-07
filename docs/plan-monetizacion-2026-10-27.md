@@ -9,7 +9,7 @@ datos (descargas sin tope, API, reportería) y el uso intensivo del chat.
 
 | Tema | Decisión |
 |---|---|
-| Cobro | QR / transferencia en bolivianos; la cuenta se activa a mano en `/admin`. Sin pasarela (Stripe no acepta comercios bolivianos). |
+| Cobro | **Solo Yape**, en bolivianos (decisión del 6-dic-2026: no hay transferencia bancaria ni otro medio). El cliente paga con el QR de Yape, escribe el código de pedido en el mensaje del pago, y la cuenta se activa a mano en `/admin` cuando el equipo verifica el pago en su app Yape. Sin pasarela de pagos: ninguna acepta comercios bolivianos. El QR vence el 06-dic-2028 (ver `cobro-yape-qr.md`). |
 | Qué se controla | El mapa de lugares **y** el chat, más todas las descargas del tablero. |
 | Visitante sin cuenta | Descarga sin registrarse, con tope de **500 filas** por archivo y aviso «completo con un plan». |
 | Inicio de sesión del cliente | Correo + contraseña. La cuenta la crea el operador; el cliente fija su contraseña con un enlace de un solo uso. |
@@ -131,6 +131,8 @@ Verificación: en test, una cuenta creada en `/admin` recibe el correo, fija su 
 
 Verificación: un script de prueba recorre cada ruta con una llave de test, agota un cupo artificialmente bajo y comprueba el 429 y los encabezados.
 
+**Orden de despliegue y dependencia con el núcleo (límites de `/api/v1`).** `X-Cupo-Reinicio` y el `Retry-After` del 429 por cupo cuentan el mes en hora de La Paz (el reinicio es a las 04:00 UTC del día 1). Eso solo es cierto si el núcleo también cuenta el mes de la cuenta en La Paz; el núcleo publicado cuenta el mes en UTC y ese cambio vive en la parte desplegable del núcleo (la división de #153, DIN-06). Por eso se despliega primero el núcleo y después el tablero: con el tablero adelantado, una llave agotada entre las 00:00 y las 04:00 UTC del último día del mes recibe un `Retry-After` hasta 4 horas mayor que el real. El diseño de los topes de concurrencia, tiempo y lecturas compartidas está en la cabecera de `src/lib/db-scope.ts`, con sus límites conocidos.
+
 ### Fase 4: Reportería
 
 1. **Vistas guardadas** en `/cuenta`: guardar los filtros de una página del tablero (la dirección con sus parámetros) y volver a bajarla.
@@ -145,7 +147,7 @@ Verificación: un script de prueba recorre cada ruta con una llave de test, agot
 | Número de WhatsApp de ventas | 1 |
 | Correo de ventas | 1 |
 | Confirmar los precios y cupos de la sección 2 (o ajustarlos) | 1 |
-| El QR real del banco para cobrar (el de Donar sigue siendo de prueba) | 2 |
+| El QR de Yape para cobrar (el vigente vence el 06-dic-2028; el de Donar es otra cosa) | 2 |
 | Cuenta en Resend y los registros DNS de `datosbolivia.com` | 2 |
 | Revisión legal de los términos | antes de cobrar |
 | Cargar en Coolify los secretos nuevos (`CUENTA_SESSION_SECRET`, `RESEND_API_KEY`) | 2 |
