@@ -6,6 +6,7 @@ import {
   customerFor,
   foreignOrigin,
   inviteMember,
+  linkOriginProblem,
   mailAccountLink,
   mailIsConfigured,
   publicSiteOrigin,
@@ -43,6 +44,11 @@ export async function POST(request: Request): Promise<Response> {
   if (!datos.ok) return refuse(400, 'VALIDATION_ERROR', datos.message, { field: datos.field });
   if (datos.value.email === detail.account.email) {
     return refuse(400, 'VALIDATION_ERROR', 'Ese correo es el de la titular de la cuenta.', { field: 'email' });
+  }
+
+  // Sin origen seguro el enlace de la invitación apuntaría a producción: no se crea el miembro a medias.
+  if (linkOriginProblem()) {
+    return refuse(503, 'ORIGIN_NOT_CONFIGURED', 'No se puede invitar desde este entorno: falta configurar la dirección pública del sitio.');
   }
 
   const result = await inviteMember(customer.accountId, datos.value.email, datos.value.fullName, maximo);

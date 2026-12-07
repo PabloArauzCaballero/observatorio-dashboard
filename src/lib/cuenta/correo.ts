@@ -1,4 +1,5 @@
 import 'server-only';
+import { recordMailOutcome } from './latido';
 
 /**
  * El único remitente de correo del sitio: la API HTTP de Resend, con `fetch` y
@@ -9,6 +10,9 @@ import 'server-only';
  * (mostrar el enlace para copiarlo, no reclamar un aviso). Un fallo tampoco
  * lanza: el registro dice solo el código HTTP, nunca el destinatario ni el
  * cuerpo, que llevan el correo de una persona y a veces un enlace de un uso.
+ *
+ * Cada envío deja además su resultado en el latido (`./latido`): el último
+ * fallo de Resend —código y hora, nada más— aparece en `/admin/health`.
  */
 
 const RESEND_URL = 'https://api.resend.com/emails';
@@ -39,9 +43,11 @@ export async function sendMail({ to, subject, text, html }: MailMessage): Promis
       cache: 'no-store',
     });
     if (!response.ok) console.error('[correo] Resend rechazó el envío', response.status);
+    recordMailOutcome(response.ok ? { ok: true } : { ok: false, status: response.status });
     return { sent: response.ok };
   } catch {
     console.error('[correo] Resend no respondió');
+    recordMailOutcome({ ok: false, status: null });
     return { sent: false };
   }
 }

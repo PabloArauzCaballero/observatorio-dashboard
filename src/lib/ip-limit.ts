@@ -1,4 +1,5 @@
 import 'server-only';
+import { clientAddress, proxyHops } from './client-address';
 
 /**
  * Cuántas veces puede pedir algo una misma dirección en una ventana de tiempo.
@@ -13,22 +14,15 @@ import 'server-only';
 const ventanas = new Map<string, Map<string, number[]>>();
 
 /**
- * La dirección del lector detrás del proxy de Coolify.
+ * La dirección del lector detrás del proxy de Coolify. La regla —y qué hacer
+ * según cuántos proxies haya— está en `client-address.ts`.
  *
- * No la primera de `X-Forwarded-For`: esa la escribe quien pide, y bastaba
- * cambiarla en cada pedido para saltarse todos los topes. Cada proxy agrega la
- * dirección de quien le habló al final de la lista, así que la confiable es la
- * que agregó el último proxy propio. `PROXY_SALTOS` dice cuántos hay delante
- * del tablero (uno en Coolify).
+ * `PROXY_SALTOS` es cuántos proxies propios hay delante del tablero. Se declara
+ * en `docker-compose.coolify.yml` (1 por omisión: un solo proxy; 0 si el puerto
+ * se publica sin proxy: no se lee ninguna cabecera).
  */
 export function clientIp(request: Request): string {
-  const saltos = Math.max(1, Number.parseInt(process.env.PROXY_SALTOS ?? '1', 10) || 1);
-  const cadena = (request.headers.get('x-forwarded-for') ?? '')
-    .split(',')
-    .map((parte) => parte.trim())
-    .filter(Boolean);
-  const reenviada = cadena.length >= saltos ? cadena[cadena.length - saltos] : undefined;
-  return reenviada || request.headers.get('x-real-ip')?.trim() || 'sin-ip';
+  return clientAddress(request.headers, proxyHops(process.env.PROXY_SALTOS));
 }
 
 export interface Admission {

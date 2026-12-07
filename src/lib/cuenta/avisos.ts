@@ -4,6 +4,7 @@ import type { AdminSession } from '../admin/session';
 import { PLANS } from '../plans';
 import { decideNotices, noticeMail, type NoticeCandidate, type NoticeKind } from './avisos-puro';
 import { mailIsConfigured, sendMail } from './correo';
+import { linkOriginProblemFromProcess, siteOriginFromProcess } from './origen';
 
 /**
  * La corrida de avisos: lee las cuentas candidatas del núcleo, decide qué
@@ -11,9 +12,13 @@ import { mailIsConfigured, sendMail } from './correo';
  * correo. La llama una tarea programada cada hora (`POST /api/servicios/avisos`).
  *
  * Reclamar antes de mandar hace que dos corridas a la vez nunca dupliquen un
- * correo. El costo es el contrario: si Resend falla después del reclamo, ese
- * aviso no se reintenta. Un aviso perdido es preferible a uno repetido cada
- * hora, y la cuenta igual muestra su consumo y su vigencia en `/cuenta`.
+ * correo. Si Resend falla después del reclamo, el aviso se DEVUELVE al núcleo
+ * (`/notices/release`) y la corrida de la hora siguiente lo reintenta: así un
+ * fallo pasajero de Resend no pierde el aviso. El costo es que una dirección que
+ * rebota recibe un intento por hora mientras dure la causa del aviso; la cifra
+ * `mailFailed` de cada corrida y el último fallo de Resend en `/admin/health`
+ * son la señal para actuar. (Una versión anterior de este comentario decía que
+ * no se reintentaba: el código siempre lo hizo.)
  */
 
 const SITE_BASE = '/api/v1/site/subscriptions';
@@ -45,22 +50,13 @@ export function noticesSecret(): string | null {
   return secret ? secret : null;
 }
 
-/** Lo que se puede correr: núcleo y correo. Sin uno de los dos, la corrida no reclama nada. */
-export function noticesAreConfigured(): { core: boolean; mail: boolean } {
-  return { core: coreIsConfigured(), mail: mailIsConfigured() };
-}
-
 /**
- * La dirección pública del sitio para los enlaces del correo: la corrida llega
- * por `localhost` y no sirve el host de la petición.
- *
- * `AVISOS_SITIO_URL` se lee al correr. `NEXT_PUBLIC_SITE_URL` queda como
- * respaldo, pero Next la fija al construir la imagen: si no estaba entonces,
- * cambiarla en Coolify no alcanza.
+ * Lo que se puede correr: núcleo, correo y un origen público seguro para los
+ * enlaces. Sin uno de los tres, la corrida no reclama nada. `origin` es `false`
+ * fuera de producción sin `SITE_ORIGIN`: los enlaces apuntarían a producción.
  */
-function siteOrigin(): string {
-  const configured = process.env.AVISOS_SITIO_URL?.trim() || process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  return (configured || 'https://datosbolivia.com').replace(/\/+$/u, '');
+export function noticesAreConfigured(): { core: boolean; mail: boolean; origin: boolean } {
+  return { core: coreIsConfigured(), mail: mailIsConfigured(), origin: linkOriginProblemFromProcess() === null };
 }
 
 type Counts = Record<NoticeKind, number>;
@@ -73,7 +69,7 @@ export interface NoticesSummary {
   /** El núcleo ya tenía ese aviso para ese periodo. */
   alreadySent: Counts;
   sent: Counts;
-  /** Reclamados pero el correo no salió: no se reintentan. */
+  /** Reclamados pero el correo no salió: se devuelven al núcleo y se reintentan en la corrida siguiente. */
   mailFailed: Counts;
   /** El reclamo no llegó al núcleo: se reintentan en la corrida siguiente. */
   claimFailed: Counts;
@@ -98,7 +94,9 @@ export async function runNotices(now: Date = new Date()): Promise<NoticesSummary
     mailFailed: zero(),
     claimFailed: zero(),
   };
-  const origin = siteOrigin();
+  // El mismo resolvedor que el portal y la recuperación de clave: la corrida llega
+  // por `localhost` y no sirve el host de la petición.
+  const origin = siteOriginFromProcess().origin;
   let lastSend = 0;
 
   for (const candidate of candidates) {
@@ -126,7 +124,8 @@ export async function runNotices(now: Date = new Date()): Promise<NoticesSummary
       });
       lastSend = Date.now();
       summary[sent ? 'sent' : 'mailFailed'][decision.kind] += 1;
-      // Un correo que no salió devuelve su anotación: la próxima corrida lo reintenta.
+      // Un correo que no salió devuelve su anotación: la próxima corrida lo reintenta
+      // (a lo sumo una vez por hora, que es lo que dura la tarea programada).
       if (!sent) await site<unknown>('/notices/release', { method: 'POST', body: notice });
     }
   }

@@ -3,6 +3,7 @@ import localFont from 'next/font/local';
 import { RailListSearch } from '@/components/rail-list-search';
 import { RailSticky } from '@/components/rail-sticky';
 import { VisitReporter } from '@/components/visit-reporter';
+import { siteOriginFromProcess } from '@/lib/cuenta/origen';
 import './globals.css';
 import './automotive.css';
 
@@ -39,7 +40,9 @@ const libreFranklin = localFont({
   display: 'swap',
 });
 
-const SITIO = process.env.NEXT_PUBLIC_SITE_URL?.trim() || 'https://datosbolivia.com';
+// El mismo resolvedor que los enlaces de correo: `SITE_ORIGIN` primero, y
+// `NEXT_PUBLIC_SITE_URL` (fijada al construir) solo como respaldo.
+const SITIO = siteOriginFromProcess().origin;
 const DESCRIPCION =
   'Indicadores económicos, sociales y territoriales de Bolivia: tipo de cambio oficial y paralelo, macroeconomía, empresas, comercio exterior y transporte, con la fuente y la fecha de cada cifra.';
 

@@ -54,12 +54,28 @@ const api = (used) => [
 
 /* --------------------------------- Fechas --------------------------------- */
 
-test('la llave del mes y el reinicio del cupo van en UTC, también al cambiar de año', () => {
+test('la llave del mes y el reinicio del cupo van en hora de La Paz, también al cambiar de año', () => {
   assert.equal(monthKey(AHORA), '2026-10');
   assert.equal(nextMonthStart(AHORA), '2026-11-01');
   assert.equal(nextMonthStart(new Date(Date.UTC(2026, 11, 31, 23, 0))), '2027-01-01');
-  // Las 22:00 del 31 de octubre en La Paz ya son noviembre en UTC: el contador del núcleo también.
-  assert.equal(monthKey(new Date('2026-10-31T22:00:00-04:00')), '2026-11');
+  // Las 22:00 del 31 de octubre en La Paz son las 02:00 UTC del 1 de noviembre:
+  // el contador del núcleo sigue en octubre hasta las 00:00 de La Paz.
+  assert.equal(monthKey(new Date('2026-10-31T22:00:00-04:00')), '2026-10');
+  assert.equal(nextMonthStart(new Date('2026-10-31T22:00:00-04:00')), '2026-11-01');
+});
+
+test('mes de La Paz: la frontera es a las 04:00 UTC del día 1, no a las 00:00', () => {
+  // 03:59:59 UTC del 1 de noviembre = 23:59:59 del 31 de octubre en La Paz.
+  assert.equal(monthKey(new Date('2026-11-01T03:59:59Z')), '2026-10');
+  assert.equal(nextMonthStart(new Date('2026-11-01T03:59:59Z')), '2026-11-01');
+  // Con las 04:00 UTC empieza noviembre en La Paz.
+  assert.equal(monthKey(new Date('2026-11-01T04:00:00Z')), '2026-11');
+  assert.equal(nextMonthStart(new Date('2026-11-01T04:00:00Z')), '2026-12-01');
+  // Cambio de año.
+  assert.equal(monthKey(new Date('2027-01-01T03:59:59Z')), '2026-12');
+  assert.equal(nextMonthStart(new Date('2027-01-01T03:59:59Z')), '2027-01-01');
+  assert.equal(monthKey(new Date('2027-01-01T04:00:00Z')), '2027-01');
+  assert.equal(nextMonthStart(new Date('2027-01-01T04:00:00Z')), '2027-02-01');
 });
 
 test('el día de La Paz de una vigencia es el que escribió el operador, no el día UTC', () => {
