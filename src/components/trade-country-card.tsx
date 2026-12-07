@@ -4,6 +4,7 @@ import { ShareBars, WorldLines } from './charts';
 import { BarsKey } from './chart-kind';
 import { onOneAxis } from './department-lines';
 import type { NamedLine } from './department-lines';
+import { LimiteAviso } from './limite-aviso';
 import { useTradeViews } from './trade-records-fetch';
 import { SOURCE_ADUANA, say, useLabelRoom } from './trade-records-panels';
 import { Panel } from '@/components/ui/panel';
@@ -143,6 +144,8 @@ export function TradeCountryCard({
 
   const loading = sold.loading || bought.loading || exportRank.loading || importRank.loading;
   if (sold.failed && bought.failed) {
+    const limit = sold.limit ?? bought.limit;
+    if (limit) return <LimiteAviso aviso={limit} />;
     return (
       <div className="callout">
         No se pudo leer la ficha de {name}. Recargar la página o volver en unos minutos.

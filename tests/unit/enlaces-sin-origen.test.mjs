@@ -158,6 +158,23 @@ test('recuperar, CONTROL: con SITE_ORIGIN o con producción declarada SÍ pide e
   assert.equal(POSTs().length, 1, 'producción declarada explícitamente sí emite');
 });
 
+test('recuperar: dos correos largos que comparten los 64 primeros caracteres NO comparten contador (el freno es por correo entero)', async () => {
+  aplicar({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: 'test', SITE_ORIGIN: 'https://test.datosbolivia.com' });
+  // Dos correos de más de 64 caracteres que difieren SOLO después del carácter 64.
+  const prefijo = randomUUID().replaceAll('-', '').padEnd(64, 'p');
+  const uno = `${prefijo}1@ejemplo.bo`;
+  const dos = `${prefijo}2@ejemplo.bo`;
+  assert.ok(uno.length > 64 && uno.slice(0, 64) === dos.slice(0, 64));
+  // El primero agota SU cupo (3 por hora): los tres llegan al núcleo y el cuarto se calla.
+  for (let i = 0; i < 3; i += 1) assert.equal((await pedirRecuperar(uno)).status, 202);
+  assert.equal(POSTs().length, 3, 'tres enlaces pedidos al núcleo para el primer correo');
+  assert.equal((await pedirRecuperar(uno)).status, 202);
+  assert.equal(POSTs().length, 3, 'el cuarto pedido del mismo correo se calla (sin llamada al núcleo)');
+  // El segundo correo, aunque comparta los 64 primeros caracteres, conserva su cupo entero.
+  for (let i = 0; i < 3; i += 1) assert.equal((await pedirRecuperar(dos)).status, 202);
+  assert.equal(POSTs().length, 6, 'el segundo correo no hereda el contador del primero');
+});
+
 /* -------------------------------- Miembros -------------------------------- */
 
 const pedirInvitar = () => {

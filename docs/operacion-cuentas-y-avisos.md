@@ -39,6 +39,8 @@ Las dos arrancan, comprueban su propia configuración y escriben en el registro 
 
 `.env.example` repite esta tabla comentada y `docker-compose.coolify.yml` pasa todas al contenedor (esa lista es cerrada: una variable que no está en el compose no llega al contenedor aunque se cargue en la interfaz de Coolify).
 
+**Identidad de los límites por IP (`PROXY_SALTOS`).** En IPv4 el límite cuenta por dirección; en IPv6, por **/64** (todas las direcciones de un /64 comparten el cupo de una; también las escritas con cola IPv4 punteada y la IPv4 mapeada, punteada o en hexadecimal, cuenta como la IPv4). Residual aceptado: un hogar o una empresa recibe de su proveedor un /56 o un /48, es decir 256 o 65.536 /64 con cupo propio cada uno: quien rota los /64 de su /56 multiplica el cupo por 256 (límite 10 → 2.560). No es una regresión (antes contaba cada dirección) y agrupar por /56 castigaría a las LAN legítimas de un campus; **queda como decisión del usuario** si se quiere ese agrupamiento.
+
 ## 2. El origen público de los enlaces (H-07)
 
 Los enlaces que recibe un cliente (activar cuenta, recuperar clave, invitar a un miembro, avisos) y el `canonical` salen de **un solo resolvedor**: `src/lib/cuenta/origen.ts`. Antes había tres, con prioridades distintas.

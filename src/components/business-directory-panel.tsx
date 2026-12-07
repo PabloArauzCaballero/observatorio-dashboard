@@ -10,6 +10,8 @@ import {
   type BusinessDirectoryPage,
 } from '@/lib/business-directory-contract';
 import { CompanyLogo } from './company-logo';
+import { LimiteAviso } from './limite-aviso';
+import { avisoDeError, pedirJson, type AvisoDeLimite } from '@/lib/limite-mensajes';
 import styles from './business.module.css';
 import { Panel } from '@/components/ui/panel';
 
@@ -20,22 +22,23 @@ export function BusinessDirectoryPanel() {
   const [search, setSearch] = useState('');
   const [result, setResult] = useState<BusinessDirectoryPage | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  /** Si lo que falló fue el tope por dirección y no una caída: no se ofrece reintentar. */
+  const [limit, setLimit] = useState<AvisoDeLimite | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
     setStatus('loading');
-    void fetch(directoryApiUrl(filters), { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`Directorio: HTTP ${response.status}`);
-        return (await response.json()) as BusinessDirectoryPage;
-      })
+    void pedirJson<BusinessDirectoryPage>(directoryApiUrl(filters), { signal: controller.signal })
       .then((payload) => {
         setResult(payload);
+        setLimit(null);
         setStatus('ready');
       })
       .catch((error: unknown) => {
-        if ((error as { name?: string }).name !== 'AbortError') setStatus('error');
+        if ((error as { name?: string }).name === 'AbortError') return;
+        setLimit(avisoDeError(error));
+        setStatus('error');
       });
     return () => controller.abort();
   }, [attempt, filters]);
@@ -62,7 +65,9 @@ export function BusinessDirectoryPanel() {
         },
       ]}
     >
-      {status === 'error' ? (
+      {status === 'error' && limit ? (
+        <LimiteAviso aviso={limit} />
+      ) : status === 'error' ? (
         <div className="callout" role="status">
           {directoryUnavailableMessage()}{' '}
           <button type="button" className="chip" onClick={() => setAttempt((value) => value + 1)}>
