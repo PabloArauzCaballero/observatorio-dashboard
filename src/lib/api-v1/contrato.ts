@@ -537,11 +537,13 @@ export type CsvValue = string | number | boolean | null | undefined;
  * Los nombres de empresa, los titulares y los lugares son texto de terceros, y
  * una planilla ejecuta como fórmula lo que empieza con `=`, `+`, `-` o `@`
  * (también con tabulación, retorno de carro o espacios delante). Ese texto sale
- * con un apóstrofo delante. La regla es UNA sola para todo el sitio y vive en
- * `lib/csv-seguro.ts`: la usan esta función, las descargas del tablero
- * (`campoCsv` en `lib/export/datos.ts`), las del asistente, `/api/export` y los
- * CSV que arma el navegador. Un número de verdad —un `number`, o un texto que es
- * exactamente un número como «-16.5»— no se toca; «-1+cmd|calc» sí se neutraliza.
+ * con un apóstrofo delante. La regla vive en `lib/csv-seguro.ts` y la usan esta
+ * función, las descargas del tablero (`campoCsv` en `lib/export/datos.ts`), las
+ * del asistente, `/api/export`, los CSV que arma el navegador, los de transporte
+ * (`/api/transporte/precios` y `/estudio`), `factorCsv`, `abiCsv` y `streetCsv`
+ * (la lista completa está en la cabecera de ese archivo). Un número de verdad
+ * —un `number`, o un texto que es exactamente un número como «-16.5»— no se
+ * toca; «-1+cmd|calc» sí se neutraliza.
  */
 export function csvField(value: CsvValue): string {
   return celdaCsv(value);

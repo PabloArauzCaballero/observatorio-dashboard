@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { abiSelection, abiWhere, abiCsv } from '../../src/lib/abi-news-query.ts';
+// Registra la resolución de `@/…` que usan los módulos de `src/lib` (ver _api-v1-harness.mjs);
+// por eso el módulo se importa DESPUÉS, de forma dinámica.
+import './_api-v1-harness.mjs';
+
+const { abiSelection, abiWhere, abiCsv } = await import('../../src/lib/abi-news-query.ts');
 
 test('ABI rejects invalid dates, pagination, issuer and inverted ranges', () => {
   for (const query of ['desde=2026-02-30', 'pagina=-1', 'pagina=1.5', 'emisor=x%27', 'desde=2026-10-01&hasta=2026-01-01']) {
