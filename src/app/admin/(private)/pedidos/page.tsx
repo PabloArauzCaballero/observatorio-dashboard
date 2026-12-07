@@ -138,7 +138,7 @@ export default async function InquiriesPage({
                           <>
                             {instant(row.createdAt)}
                             <br />
-                            <code title="Código de pedido: la glosa con que debe llegar el pago">
+                            <code title="Código de pedido: el que cita quien avisa su pago. La referencia del pago es el número de operación de Yape">
                               {orderCode(row.serviceInquiryId)}
                             </code>
                           </>

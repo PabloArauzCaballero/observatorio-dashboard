@@ -329,7 +329,11 @@ export function linkMail(fullName: string, link: string, purpose: 'ACTIVATE' | '
           : 'Se pidió una contraseña nueva para la cuenta de DatosBolivia.com. Para fijarla, abrir este enlace:',
       ],
       [{ href: link }],
-      ['El enlace sirve una sola vez y vence en unos días. Si no se esperaba este correo, puede ignorarse.'],
+      [
+        purpose === 'RESET'
+          ? 'El enlace sirve una sola vez y vence en una hora. Si no se esperaba este correo, puede ignorarse.'
+          : 'El enlace sirve una sola vez y vence en unos días. Si no se esperaba este correo, puede ignorarse.',
+      ],
     ],
   );
 }
