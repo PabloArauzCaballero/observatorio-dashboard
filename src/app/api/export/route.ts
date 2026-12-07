@@ -3,6 +3,7 @@ import { reportExport } from '@/lib/admin/telemetry';
 import { entitledPlan } from '@/lib/cuenta/servidor';
 import { conTopeDePuerta, cortarPorPlan } from '@/lib/descargas-plan';
 import { descargaDeAbono } from '@/lib/descargas-plan-servidor';
+import { filasACsv } from '@/lib/export/filas-csv';
 import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
 import { FREE_ROW_CAP, SERVICES_PATH, miles } from '@/lib/plans';
 import { puertaDeExport } from '@/lib/rodeo';
@@ -461,23 +462,6 @@ function manyOf(raw: string | null): string[] | undefined {
   return values.length ? values.slice(0, 200) : undefined;
 }
 
-/** Quotes a field only when it needs it, so the file stays readable. */
-function csvField(value: Row[string]): string {
-  if (value === null || value === undefined) return '';
-  const text = String(value);
-  return /[",\n]/u.test(text) ? `"${text.replace(/"/gu, '""')}"` : text;
-}
-
-function toCsv(rows: Row[]): string {
-  const first = rows[0];
-  if (!first) return '';
-  const headers = Object.keys(first);
-  const lines = [headers.join(',')];
-  for (const row of rows)
-    lines.push(headers.map((header) => csvField(row[header] ?? null)).join(','));
-  return `${lines.join('\n')}\n`;
-}
-
 /**
  * The filters that travelled with the request, without the free-text search.
  *
@@ -666,7 +650,7 @@ export async function GET(request: Request): Promise<Response> {
             null,
             2,
           )}\n`
-        : toCsv(rows);
+        : filasACsv(rows);
     // El uso se anota con el archivo ya construido: un fallo al armarlo no le cuenta una descarga a la cuenta.
     descarga.anotar(dataset === 'lugares' ? 'MAP' : 'DOWNLOAD');
 

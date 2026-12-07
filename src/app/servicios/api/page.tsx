@@ -162,8 +162,8 @@ const CATALOGO_VALORES = `{
   "data": [
     {
       "valor": "Santa Cruz de la Sierra",
-      "lugares": 53962,
-      "variantes": "Santa Cruz | Municipio Santa Cruz de la Sierra | Santa Cruz de La Sierra | Santa Cruz De La Sierra"
+      "lugares": 53935,
+      "variantes": "Municipio Santa Cruz de la Sierra | Santa Cruz de La Sierra | Santa Cruz De La Sierra"
     }
   ],
   "siguiente": "eyJvIjoxfQ",
@@ -204,7 +204,7 @@ const ERRORES: ReadonlyArray<{ codigo: string; cuando: string; que: string }> = 
   },
   {
     codigo: '429',
-    cuando: `Se agotó el cupo del mes; la llave pasó de las consultas por minuto de su plan; la misma llave ya tiene una consulta de datos en curso (se atiende una a la vez); o la misma dirección presentó más de ${FAILED_KEYS_PER_WINDOW} llaves rechazadas en diez minutos. Una consulta frenada así no descuenta cupo.`,
+    cuando: `Se agotó el cupo del mes; la llave pasó de las consultas por minuto de su plan; la misma llave ya tiene una consulta de datos en curso (se atiende una a la vez) o la cuenta ya tiene dos entre todas sus llaves; o la misma dirección presentó más de ${FAILED_KEYS_PER_WINDOW} llaves rechazadas en diez minutos. Una consulta frenada así no descuenta cupo, con una excepción: el rechazo por concurrencia de una llave que el servicio de cuentas no tenía reconocida llega después de verificarla, y esa primera consulta SÍ cuenta (el mensaje lo dice).`,
     que: 'Esperar los segundos que indica Retry-After; para las consultas en serie, esperar a que termine la anterior.',
   },
   {
@@ -354,7 +354,8 @@ export default function ApiPage() {
               vuelve a cero el primer día de cada mes, a medianoche hora de La Paz (UTC-4, las 04:00
               UTC). Además, cada llave admite un número de consultas por minuto según su plan y una
               sola consulta de datos a la vez; una consulta frenada por ese ritmo o por esa
-              concurrencia no descuenta cupo. Cada consulta cuenta cuando el servicio de cuentas
+              concurrencia no descuenta cupo, salvo el rechazo por concurrencia de una llave que el
+              servicio no tenía reconocida: llega después de verificarla y sí cuenta. Cada consulta cuenta cuando el servicio de cuentas
               verifica la llave, antes de leer los datos: si la lectura después falla (503) o el
               cliente corta (499), la consulta ya quedó contada. Toda respuesta, también las de error,
               lleva los encabezados de cupo.
@@ -520,7 +521,7 @@ export default function ApiPage() {
             </div>
             <Parametros
               filas={[
-                ['ciudad', 'Obligatorio. Una o varias, separadas por coma, hasta 12; las que existen están en /api/v1/catalogos/ciudades. No importan mayúsculas ni tildes, y las grafías de una misma ciudad se unifican: «Municipio Santa Cruz de la Sierra» y «Santa Cruz de La Sierra» son Santa Cruz de la Sierra. Se leen todas las grafías, ningún lugar sale dos veces y la columna ciudad trae la canónica. «Santa Cruz» a secas (el departamento) también se lee como Santa Cruz de la Sierra: esa equivalencia está en revisión.'],
+                ['ciudad', 'Obligatorio. Una o varias, separadas por coma, hasta 12; las que existen están en /api/v1/catalogos/ciudades. No importan mayúsculas ni tildes, y las grafías de una misma ciudad se unifican: «Municipio Santa Cruz de la Sierra» y «Santa Cruz de La Sierra» son Santa Cruz de la Sierra. Se leen todas las grafías, ningún lugar sale dos veces y la columna ciudad trae la canónica. «Santa Cruz» a secas (el departamento, que el dato también usa como localidad: 27 filas) es una grafía propia y no se lee como Santa Cruz de la Sierra mientras esa equivalencia no se mida.'],
                 ['familia', 'Una o varias familias, separadas por coma, hasta 60; las que existen están en /api/v1/catalogos/familias, y son nombres de la base como FARMACIA, no el plural («Farmacias» da 400 con la sugerencia). Sin ella, todas.'],
                 ...PAGINA,
               ]}

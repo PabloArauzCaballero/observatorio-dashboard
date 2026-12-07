@@ -406,11 +406,13 @@ function offer(plan: Plan, periodo: 'mensual' | 'anual', monto: number, base: st
 
 /**
  * El documento JSON-LD de los planes de pago, con una oferta mensual y una
- * anual por plan. El plan gratis no tiene oferta: no se vende.
+ * anual por plan. El plan gratis no tiene oferta: no se vende; tampoco un plan
+ * sin precio exacto (nulo o «desde»).
  */
 export function planesJsonLd(origen: string, planes: readonly Plan[] = PLANS): Record<string, unknown> {
   const base = `${origen.replace(/\/+$/u, '')}${SERVICES_PATH}`;
-  const pagos = planes.filter((plan) => plan.code !== 'gratis' && plan.mensual !== null && plan.anual !== null);
+  // Un plan «desde» (precio piso) no tiene un precio exacto que anunciar: el JSON-LD lo dejaría como oferta de ese monto.
+  const pagos = planes.filter((plan) => plan.code !== 'gratis' && plan.desde !== true && plan.mensual !== null && plan.anual !== null);
   return {
     '@context': 'https://schema.org',
     '@type': 'ItemList',

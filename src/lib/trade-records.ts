@@ -1,6 +1,6 @@
 import 'server-only';
 import { pool } from './db';
-import { sharedRead } from './db-scope';
+import { sharedReadNow, type SharedReadOptions } from './db-scope';
 import { HS_CHAPTERS } from './trade-names';
 import { sentenced, titled } from './trade-text';
 import { aggregateSql } from './trade-records-sql';
@@ -54,13 +54,23 @@ const TTL_MS = 10 * 60 * 1000;
 const MAX_ENTRIES = 300;
 const cache = new Map<string, { at: number; value: Promise<unknown> }>();
 
-function remembered<T>(key: string, build: () => Promise<T>): Promise<T> {
+function remembered<T>(
+  key: string,
+  build: () => Promise<T>,
+  options?: SharedReadOptions,
+): Promise<T> {
   const now = Date.now();
   const hit = cache.get(key);
   if (hit && now - hit.at < TTL_MS) return hit.value as Promise<T>;
   // Sin el ámbito del pedido que la pidió (la comparten el sitio y la API), pero con el tope
   // propio de las lecturas compartidas si ese pedido era de la API: la clave la escoge quien llama.
-  const value = sharedRead(build);
+  // El lugar se pide antes de publicar: un rechazo no deja entrada que otro pueda recibir.
+  let value: Promise<T>;
+  try {
+    value = sharedReadNow(build, options);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   cache.set(key, { at: now, value });
   value.catch(() => cache.delete(key));
   while (cache.size > MAX_ENTRIES) cache.delete(cache.keys().next().value as string);
@@ -74,6 +84,7 @@ export function isUnbuilt(error: unknown): boolean {
 }
 
 export function readTradeCodes(): Promise<TradeCodes> {
+  // Clave fija: puede usar el lugar reservado de las lecturas compartidas.
   return remembered('codes', async () => {
     try {
       const [codes, coverage] = await Promise.all([
@@ -118,7 +129,7 @@ export function readTradeCodes(): Promise<TradeCodes> {
       console.warn('[observatorio] la base aduanera aún no está construida');
       return { codes: {}, coverage: [] };
     }
-  });
+  }, { reserved: true });
 }
 
 export async function searchProducts(
