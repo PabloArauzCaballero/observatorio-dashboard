@@ -6,9 +6,11 @@ import { PLANS } from '../plans';
 import { adminError, type AdminAccount, type Payment } from './admin';
 import { mailIsConfigured, sendMail } from './correo';
 import {
+  cuentaSinReactivar,
   enlaceAlSitio,
   pagoRechazadoCorreo,
   pagoRecibidoCorreo,
+  pagoRecibidoSinPlanCorreo,
   verificacionRefusal,
   type EntornoDeEnlaces,
   type ReclamoAdmin,
@@ -124,8 +126,13 @@ async function mandar(para: string | null, correo: { subject: string; text: stri
  */
 export function avisarPagoRecibido(verificado: Verificado): Promise<EnvioAlCliente> {
   const cuenta = verificado.account;
+  const para = cuenta?.email ?? verificado.claim.account?.email ?? null;
+  // Con la cuenta suspendida o cancelada el núcleo registra el pago pero no la reactiva: nada de «Ya puedes entrar».
+  if (cuentaSinReactivar(verificado.notice)) {
+    return mandar(para, pagoRecibidoSinPlanCorreo({ codigo: verificado.claim.orderCode, planNombre: nombreDelPlan(verificado.claim.planCode) }));
+  }
   return mandar(
-    cuenta?.email ?? verificado.claim.account?.email ?? null,
+    para,
     pagoRecibidoCorreo({
       codigo: verificado.claim.orderCode,
       planNombre: nombreDelPlan(verificado.claim.planCode),

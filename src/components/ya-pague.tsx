@@ -7,6 +7,7 @@ import {
   etiquetaDelAviso,
   fechaHoraLarga,
   siguienteEstado,
+  textoDePagoVerificado,
   validarFecha,
   validarOperacion,
   type EstadoDelAviso,
@@ -30,6 +31,12 @@ interface Props {
   codigo: string;
   plan: string;
   periodo: Periodo;
+  /**
+   * El estado de la cuenta (`ACTIVE`, `SUSPENDED`…), cuando quien mira es su titular en
+   * Mi cuenta. Sin él no se afirma que el plan quedó habilitado (un pedido todavía no tiene cuenta
+   * a la vista): una cuenta suspendida o cancelada no se reactiva al verificar el pago.
+   */
+  estadoDeCuenta?: string | null;
 }
 
 const reducir = (estado: EstadoDelAviso, evento: EventoDelAviso): EstadoDelAviso => siguienteEstado(estado, evento);
@@ -55,7 +62,7 @@ function instanteDe(valor: string): string {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : '';
 }
 
-export function YaPague({ codigo, plan, periodo }: Props) {
+export function YaPague({ codigo, plan, periodo, estadoDeCuenta }: Props) {
   const id = useId();
   const [estado, enviar] = useReducer(reducir, { tipo: 'cargando' } as EstadoDelAviso);
   const [operacion, setOperacion] = useState('');
@@ -145,21 +152,27 @@ export function YaPague({ codigo, plan, periodo }: Props) {
         <h4 id={`${id}-titulo`} className={styles.pagoTitulo}>
           {etiquetaDelAviso('VERIFIED')}
         </h4>
-        <p role="status">
-          El equipo verificó el pago{estado.reclamo.resolvedAt ? ` el ${fechaHoraLarga(estado.reclamo.resolvedAt)}` : ''}. El plan queda
-          habilitado en Mi cuenta.
+        <p role="status">{textoDePagoVerificado(estado.reclamo, estadoDeCuenta)}</p>
+        <p className={styles.nota}>
+          Para renovar o pagar otro periodo, se puede avisar otro pago con su propio número de operación: el equipo lo verifica igual.
         </p>
+        <div className={styles.acciones}>
+          <button type="button" className={styles.secundario} onClick={() => enviar({ tipo: 'abrir' })}>
+            Avisar otro pago
+          </button>
+        </div>
       </section>
     );
   }
 
   const rechazado = estado.tipo === 'rechazado' ? estado.reclamo : null;
   const formulario = estado.tipo === 'formulario' || estado.tipo === 'enviando' || estado.tipo === 'error';
+  const otroPago = (estado.tipo === 'formulario' || estado.tipo === 'enviando' || estado.tipo === 'error') && estado.previo !== undefined;
 
   return (
     <section className={styles.pago} aria-labelledby={`${id}-titulo`}>
       <h4 id={`${id}-titulo`} className={styles.pagoTitulo}>
-        Ya pagué
+        {otroPago ? 'Avisar otro pago' : 'Ya pagué'}
       </h4>
       {rechazado ? (
         <p className={styles.error} role="status">

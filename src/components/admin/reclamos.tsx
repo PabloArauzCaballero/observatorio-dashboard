@@ -13,6 +13,8 @@ import {
   etiquetaDelAviso,
   fechaHoraLarga,
   marcasDeReclamo,
+  mensajeDeVerificacion,
+  PALABRAS_DEL_CORREO,
   precargaDePago,
   type ReclamoAdmin,
 } from '@/lib/cuenta/reclamo-puro';
@@ -45,12 +47,7 @@ export interface ReclamoDeLaCola {
 
 const planName = (code: string): string => PLANS.find((plan) => plan.code === code)?.nombre ?? code;
 
-const MAIL_WORDS: Record<string, string> = {
-  enviado: 'Se mandó el correo de aviso al cliente.',
-  'no-salio': 'El correo al cliente NO salió: avisarle a mano.',
-  'sin-correo-configurado': 'Este despliegue no manda correos: avisar al cliente a mano.',
-  'sin-destinatario': 'No hay un correo del cliente a quien avisar: avisarle a mano.',
-};
+const MAIL_WORDS = PALABRAS_DEL_CORREO;
 
 const dateOnly = (value: string | null | undefined): string =>
   value ? day(/^\d{4}-\d{2}-\d{2}$/u.test(value) ? `${value}T12:00:00Z` : value) : '—';
@@ -149,10 +146,16 @@ function ClaimItem({
       return result;
     }
     reset();
-    const answer = result.data as { account?: { paidUntil?: string | null }; correo?: string } | null;
+    const answer = result.data as { account?: { paidUntil?: string | null }; correo?: string; notice?: { code?: string; status?: string } | null } | null;
     const until = answer?.account?.paidUntil;
     onDone(
-      `Pago verificado y plan activado (${reclamo.orderCode}). ${until ? `La cuenta queda vigente hasta el ${day(until)}. ` : ''}${MAIL_WORDS[answer?.correo ?? ''] ?? ''}`.trim(),
+      mensajeDeVerificacion({
+        codigo: reclamo.orderCode,
+        vigenteHasta: until ?? null,
+        vigenteHastaTexto: until ? day(until) : null,
+        aviso: answer?.notice,
+        correo: answer?.correo,
+      }),
     );
     router.refresh();
     return result;

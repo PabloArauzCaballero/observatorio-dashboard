@@ -17,6 +17,7 @@ await import('./_resolver-ts.mjs');
 const puro = await import('../../src/lib/cuenta/reclamo-puro.ts');
 const servicio = await import('../../src/lib/cuenta/reclamo-servicio.ts');
 const aviso = await import('../../src/lib/cuenta/reclamo-aviso.ts');
+const indice = await import('../../src/lib/cuenta/reclamo-indice.ts');
 const cobro = await import('../../src/lib/cobro-puro.ts');
 const adminPuro = await import('../../src/lib/cuenta/admin-puro.ts');
 const cuentaPuro = await import('../../src/lib/cuenta/puro.ts');
@@ -43,6 +44,12 @@ const {
   resumenReclamosOperador,
   pagoRecibidoCorreo,
   pagoRechazadoCorreo,
+  pagoRecibidoSinPlanCorreo,
+  textoDePagoVerificado,
+  campoDelRechazo400,
+  cuentaSinReactivar,
+  mensajeDeVerificacion,
+  planAdmiteAviso,
   decidirAviso,
   enlaceDeReclamo,
   enlaceAlSitio,
@@ -551,7 +558,7 @@ test('un aviso que ya estaba abierto (409) lleva a «Pago en verificación»', (
   assert.match(sinDatos.mensaje, /ya tiene un aviso de pago en verificación/u);
 });
 
-test('un error permite corregir y reenviar; un rechazo permite avisar de nuevo; un verificado no', () => {
+test('un error permite corregir y reenviar; un rechazo y un pago verificado permiten avisar de nuevo', () => {
   const error = siguienteEstado({ tipo: 'enviando' }, { tipo: 'fallo', mensaje: 'x', campo: 'operationNumber', codigo: null });
   assert.equal(error.tipo, 'error');
   assert.equal(error.campo, 'operationNumber');
@@ -562,10 +569,69 @@ test('un error permite corregir y reenviar; un rechazo permite avisar de nuevo; 
   assert.equal(rechazado.tipo, 'rechazado');
   assert.equal(siguienteEstado(rechazado, { tipo: 'abrir' }).tipo, 'formulario');
 
-  const verificado = estadoDelReclamo({ ...reclamoBase, status: 'VERIFIED', resolvedAt: '2026-12-06T16:00:00Z' });
-  assert.equal(verificado.tipo, 'verificado');
-  assert.equal(siguienteEstado(verificado, { tipo: 'abrir' }).tipo, 'verificado');
   assert.equal(etiquetaDelAviso('REJECTED'), 'Aviso de pago rechazado');
+});
+
+test('RENOVACIÓN: «Pago verificado» no es terminal; «Avisar otro pago» abre un formulario nuevo y cancelar vuelve a él', () => {
+  const reclamo = { ...reclamoBase, status: 'VERIFIED', resolvedAt: '2026-12-06T16:00:00Z' };
+  const verificado = estadoDelReclamo(reclamo);
+  assert.equal(verificado.tipo, 'verificado');
+  assert.equal(etiquetaDelAviso('VERIFIED'), 'Pago verificado');
+
+  const formulario = siguienteEstado(verificado, { tipo: 'abrir' });
+  assert.equal(formulario.tipo, 'formulario');
+  assert.deepEqual(formulario.previo, reclamo, 'recuerda de cuál pago verificado partió');
+  // Cancelar devuelve a «Pago verificado», no a un «Ya pagué» en blanco.
+  assert.deepEqual(siguienteEstado(formulario, { tipo: 'cancelar' }), verificado);
+
+  // Enviar, fallar, corregir y cancelar sigue llevando el mismo origen.
+  const enviando = siguienteEstado(formulario, { tipo: 'enviar' });
+  assert.equal(enviando.tipo, 'enviando');
+  assert.deepEqual(enviando.previo, reclamo);
+  const error = siguienteEstado(enviando, { tipo: 'fallo', mensaje: 'x', campo: 'operationNumber', codigo: null });
+  assert.equal(error.tipo, 'error');
+  assert.deepEqual(error.previo, reclamo);
+  assert.deepEqual(siguienteEstado(error, { tipo: 'cancelar' }), verificado);
+  const otraVez = siguienteEstado(error, { tipo: 'abrir' });
+  assert.equal(otraVez.tipo, 'formulario');
+  assert.deepEqual(otraVez.previo, reclamo);
+
+  // El aviso nuevo, una vez creado, es el que cuenta: «en verificación» (solo un ABIERTO bloquea).
+  const nuevo = { ...reclamoBase, claimId: 'c0ffee00-1111-4222-8333-444455556667', status: 'OPEN' };
+  const creado = siguienteEstado(enviando, { tipo: 'creado', reclamo: nuevo });
+  assert.equal(creado.tipo, 'verificacion');
+  assert.equal('previo' in creado, false);
+  assert.equal(siguienteEstado(creado, { tipo: 'abrir' }).tipo, 'verificacion', 'con uno ABIERTO no se abre otro formulario');
+
+  // Un 409 (otro aviso ya abierto) lleva al abierto; sin él, un error que sigue permitiendo cancelar.
+  assert.equal(siguienteEstado(enviando, { tipo: 'ya-abierto', reclamo: nuevo }).tipo, 'verificacion');
+  const sinDatos = siguienteEstado(enviando, { tipo: 'ya-abierto', reclamo: null });
+  assert.equal(sinDatos.codigo, 'CLAIM_ALREADY_OPEN');
+  assert.deepEqual(sinDatos.previo, reclamo);
+
+  // Sin pago verificado de origen no cambia nada de lo de antes.
+  const libreAbierto = siguienteEstado(libre, { tipo: 'abrir' });
+  assert.deepEqual(libreAbierto, { tipo: 'formulario' });
+  assert.deepEqual(siguienteEstado(libreAbierto, { tipo: 'cancelar' }), libre);
+});
+
+test('el texto de «Pago verificado» no afirma que el plan quedó habilitado si la cuenta está suspendida o cancelada', () => {
+  const reclamo = { resolvedAt: '2026-12-06T16:00:00Z' };
+  assert.match(textoDePagoVerificado(reclamo, 'ACTIVE'), /El plan queda habilitado en Mi cuenta/u);
+  assert.match(textoDePagoVerificado(reclamo, 'GRACE'), /El plan queda habilitado/u);
+  for (const [estado, palabra] of [['SUSPENDED', 'suspendida'], ['CANCELLED', 'cancelada']]) {
+    const texto = textoDePagoVerificado(reclamo, estado);
+    assert.ok(texto.includes(palabra), texto);
+    assert.match(texto, /NO está habilitado/u);
+    assert.ok(!/queda habilitado/u.test(texto), texto);
+  }
+  // Sin conocer la cuenta (un pedido sin sesión, una cuenta vencida) tampoco se promete.
+  for (const estado of [undefined, null, 'EXPIRED', 'PENDING']) {
+    const texto = textoDePagoVerificado(reclamo, estado);
+    assert.ok(!/queda habilitado/u.test(texto), texto);
+    assert.match(texto, /El estado del plan se ve en Mi cuenta/u);
+  }
+  assert.match(textoDePagoVerificado({ resolvedAt: null }, 'ACTIVE'), /^El equipo verificó el pago\./u);
 });
 
 test('eventos fuera de lugar no mueven la pantalla; sin consulta se deja avisar', () => {
@@ -904,10 +970,8 @@ test('pasado el tope por origen salen UN resumen y no un correo por reclamo', as
   assert.equal(programados.length, 2);
 });
 
-test('el avisador no usa ninguna identidad de operador ni pide conteos al núcleo', () => {
-  const red = readFileSync(new URL('../../src/lib/cuenta/reclamo-red.ts', import.meta.url), 'utf8');
-  assert.ok(!/SUBSCRIPTION_ADMIN/u.test(red));
-  assert.ok(!/\/admin\/subscriptions/u.test(red));
+test('el avisador no ofrece un conteo del núcleo (el total de la cola se ve en el portal)', () => {
+  // La identidad con que viaja el aviso (rol de sitio, ninguna ruta de operador) se prueba EJECUTANDO la ruta: reclamo-rutas.test.mjs.
   assert.ok(!('conteo' in aviso));
 });
 
@@ -929,19 +993,156 @@ test('un fallo de Resend se informa y no rompe; el tope diario vuelve a cero al 
   assert.equal(await dos.instancia.avisar(nuevo()), 'individual');
 });
 
-/* ----------------------------------------------------- rutas y su cableado */
+/* ------------------------------------------- el índice código → pedido */
 
-test('las rutas no leen el origen del cuerpo ni dejan al navegador elegir la cuenta', () => {
-  const servicioFuente = readFileSync(new URL('../../src/lib/cuenta/reclamo-servicio.ts', import.meta.url), 'utf8');
-  assert.ok(!/cuerpo\['origin'\]|cuerpo\.origin|\['origen'\]/u.test(servicioFuente));
-  assert.ok(!/cuerpo\['subscriberAccountId'\]|cuerpo\['serviceInquiryId'\]|cuerpo\['planCode'\]/u.test(servicioFuente));
-  const ruta = readFileSync(new URL('../../src/app/api/servicios/reclamo/route.ts', import.meta.url), 'utf8');
-  assert.match(ruta, /ip: clientIp\(request\)/u);
-  assert.match(ruta, /requestIsSameOrigin\(request\)/u);
-  assert.match(ruta, /after\(/u);
-  const verificar = readFileSync(new URL('../../src/app/api/admin/reclamos/[id]/verificar/route.ts', import.meta.url), 'utf8');
-  assert.match(verificar, /forgetWholeAccount\(/u, 'tras verificar, el plan se ve al instante en /cuenta');
-  assert.match(verificar, /operatorFor\(request\)/u);
-  const rechazar = readFileSync(new URL('../../src/app/api/admin/reclamos/[id]/rechazar/route.ts', import.meta.url), 'utf8');
-  assert.match(rechazar, /operatorFor\(request\)/u);
+const filaIdx = (id, minuto) => ({ id, planCode: 'analista', creadoEn: new Date(Date.UTC(2026, 11, 6, 12, minuto)) });
+
+/** Un índice con reloj y base falsos; cuenta las lecturas y guarda sus argumentos. */
+function indiceDePrueba(filas, extra = {}) {
+  const estado = { ahora: AHORA, filas: [...filas], lecturas: [], falla: false };
+  const instancia = indice.crearIndiceDePedidos({
+    ahora: () => estado.ahora,
+    leer: async ({ desde, limite }) => {
+      estado.lecturas.push({ desde, limite });
+      if (estado.falla) throw new Error('base caída');
+      if (desde === null) return [...estado.filas].sort((a, b) => b.creadoEn - a.creadoEn).slice(0, limite);
+      return estado.filas.filter((fila) => fila.creadoEn >= desde).sort((a, b) => a.creadoEn - b.creadoEn).slice(0, limite);
+    },
+    ...extra,
+  });
+  return { estado, instancia };
+}
+
+test('ÍNDICE: mil códigos distintos cuestan UNA lectura de la tabla, no mil', async () => {
+  const filas = Array.from({ length: 2_000 }, (_, i) => filaIdx(`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, i % 59));
+  const { estado, instancia } = indiceDePrueba(filas);
+  for (let i = 0; i < 1_000; i += 1) {
+    const buscado = await instancia.buscar(cobro.orderCode(`ffffffff-0000-4000-8000-${String(i).padStart(12, '0')}`));
+    assert.deepEqual(buscado, { ok: true, valor: null });
+  }
+  assert.equal(estado.lecturas.length, 1);
+  assert.equal(estado.lecturas[0].desde, null);
+  assert.deepEqual(instancia.estado(), { pedidos: 2_000, lecturasCompletas: 1, lecturasIncrementales: 0 });
+  // Los conocidos salen del índice, también con otra capitalización, sin leer más.
+  const conocido = await instancia.buscar(cobro.orderCode(filas[1_234].id).toLowerCase());
+  assert.deepEqual(conocido, { ok: true, valor: { serviceInquiryId: filas[1_234].id, planCode: 'analista' } });
+  assert.equal(estado.lecturas.length, 1);
+});
+
+test('ÍNDICE: un pedido nuevo aparece en segundos y solo se leen los pedidos nuevos (con solape), no la tabla', async () => {
+  const viejo = filaIdx('00000000-0000-4000-8000-000000000001', 1);
+  const { estado, instancia } = indiceDePrueba([viejo]);
+  const nuevoId = '00000000-0000-4000-8000-0000000000aa';
+  assert.equal((await instancia.buscar(cobro.orderCode(viejo.id))).ok, true);
+  estado.filas.push(filaIdx(nuevoId, 30));
+  // Antes del refresco mínimo el desconocido NO va a la base (podría ser un barrido de códigos).
+  estado.ahora += 4_000;
+  assert.deepEqual(await instancia.buscar(cobro.orderCode(nuevoId)), { ok: true, valor: null });
+  assert.equal(estado.lecturas.length, 1);
+  // Pasado el refresco mínimo, UNA lectura incremental lo encuentra.
+  estado.ahora += 2_000;
+  assert.deepEqual(await instancia.buscar(cobro.orderCode(nuevoId)), { ok: true, valor: { serviceInquiryId: nuevoId, planCode: 'analista' } });
+  assert.equal(estado.lecturas.length, 2);
+  assert.ok(estado.lecturas[1].desde instanceof Date, 'solo lo posterior a lo último leído');
+  assert.equal(estado.lecturas[1].desde.getTime(), viejo.creadoEn.getTime() - 5_000, 'con un solape de 5 s por transacciones que confirman fuera de orden');
+  assert.deepEqual(instancia.estado(), { pedidos: 2, lecturasCompletas: 1, lecturasIncrementales: 1 });
+  // Un barrido de códigos inventados después: como mucho una lectura incremental cada 5 s.
+  for (let i = 0; i < 200; i += 1) await instancia.buscar(cobro.orderCode(`eeeeeeee-0000-4000-8000-${String(i).padStart(12, '0')}`));
+  assert.equal(estado.lecturas.length, 2);
+  estado.ahora += 6_000;
+  for (let i = 0; i < 200; i += 1) await instancia.buscar(cobro.orderCode(`eeeeeeee-0000-4000-8000-${String(i).padStart(12, '0')}`));
+  assert.equal(estado.lecturas.length, 3, 'una por ventana de refresco, no una por código');
+  assert.equal(estado.lecturas[2].limite < 50_000, true, 'la incremental tiene su propio tope, más chico que la carga completa');
+});
+
+test('ÍNDICE: lecturas simultáneas comparten UNA, y se vuelve a cargar todo pasado el tiempo de reconstrucción', async () => {
+  const { estado, instancia } = indiceDePrueba([filaIdx('00000000-0000-4000-8000-000000000001', 1)]);
+  const todas = await Promise.all(Array.from({ length: 25 }, (_, i) => instancia.buscar(cobro.orderCode(`dddddddd-0000-4000-8000-${String(i).padStart(12, '0')}`))));
+  assert.ok(todas.every((r) => r.ok && r.valor === null));
+  assert.equal(estado.lecturas.length, 1);
+  estado.ahora += indice.RECONSTRUIR_MS + 1;
+  await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-000000000001'));
+  assert.equal(instancia.estado().lecturasCompletas, 2);
+  assert.equal(estado.lecturas[1].desde, null);
+});
+
+test('ÍNDICE: el tope de tamaño suelta lo más viejo y un código repetido deja el más reciente', async () => {
+  const filas = Array.from({ length: 10 }, (_, i) => filaIdx(`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, i));
+  const { instancia } = indiceDePrueba(filas, { tope: 4 });
+  assert.equal((await instancia.buscar(cobro.orderCode(filas[9].id))).valor?.serviceInquiryId, filas[9].id);
+  assert.equal(instancia.estado().pedidos, 4);
+  // La carga completa trae los 4 más nuevos: el más viejo ya no está (y se lo trata como desconocido).
+  assert.equal((await instancia.buscar(cobro.orderCode(filas[0].id))).valor, null);
+});
+
+test('ÍNDICE: falla cerrado: sin poder leer no se dice «no existe», y se reintenta después', async () => {
+  const { estado, instancia } = indiceDePrueba([filaIdx('00000000-0000-4000-8000-000000000001', 1)]);
+  estado.falla = true;
+  assert.deepEqual(await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-000000000001')), { ok: false });
+  assert.deepEqual(await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-000000000001')), { ok: false });
+  assert.equal(estado.lecturas.length, 2, 'no se queda con el fallo: cada consulta vuelve a intentar');
+  estado.falla = false;
+  assert.equal((await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-000000000001'))).valor?.planCode, 'analista');
+  // Ya cargado, una caída de la base no tumba lo que el índice conoce, pero un desconocido tampoco se declara inexistente.
+  estado.falla = true;
+  estado.ahora += 6_000;
+  assert.equal((await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-000000000001'))).ok, true);
+  assert.deepEqual(await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-0000000000ff')), { ok: false });
+});
+
+test('ÍNDICE: un código mal formado no cuesta ninguna lectura', async () => {
+  const { estado, instancia } = indiceDePrueba([]);
+  assert.deepEqual(await instancia.buscar('esto no es un código'), { ok: true, valor: null });
+  assert.equal(estado.lecturas.length, 0);
+});
+
+/* ---------------------------------------- verificar: cuenta sin reactivar */
+
+test('el aviso del núcleo ACCOUNT_NOT_REACTIVATED cambia lo que lee el operador y el correo del cliente', () => {
+  assert.equal(cuentaSinReactivar({ code: 'ACCOUNT_NOT_REACTIVATED', status: 'SUSPENDED' }), true);
+  for (const nada of [null, undefined, {}, { code: 'OTRA' }]) assert.equal(cuentaSinReactivar(nada), false);
+
+  const activa = mensajeDeVerificacion({ codigo: CODIGO_PEDIDO, vigenteHastaTexto: '20 dic 2026', aviso: null, correo: 'enviado' });
+  assert.match(activa, /^Pago verificado y plan activado/u);
+  assert.ok(activa.includes('vigente hasta el 20 dic 2026'));
+
+  const suspendida = mensajeDeVerificacion({ codigo: CODIGO_PEDIDO, vigenteHastaTexto: '20 dic 2026', aviso: { code: 'ACCOUNT_NOT_REACTIVATED', status: 'SUSPENDED' }, correo: 'no-salio' });
+  assert.match(suspendida, /Pago verificado/u);
+  assert.match(suspendida, /el plan NO se reactivó/u);
+  assert.match(suspendida, /SUSPENDED/u);
+  assert.ok(!/plan activado/u.test(suspendida), suspendida);
+  assert.match(suspendida, /NO salió/u, 'sigue diciendo si el correo salió');
+
+  const neutro = pagoRecibidoSinPlanCorreo({ codigo: CODIGO_PEDIDO, planNombre: 'Profesional' });
+  assert.match(neutro.subject, /pago recibido/u);
+  assert.ok(neutro.text.includes(CODIGO_PEDIDO) && neutro.text.includes('Profesional'));
+  assert.ok(!/Ya puedes entrar|vigente/u.test(neutro.text), neutro.text);
+  assert.match(neutro.text, /todavía no está activa/u);
+});
+
+/* ------------------------------------------- 400 del núcleo y planes sin precio */
+
+test('campoDelRechazo400 traduce el campo del núcleo al del formulario y no inventa uno', () => {
+  const con = (path) => ({ status: 400, code: 'VALIDATION_ERROR', details: { issues: [{ code: 'custom', path, message: 'x' }] } });
+  assert.equal(campoDelRechazo400(con(['operationNumber'])), 'operationNumber');
+  assert.equal(campoDelRechazo400(con(['paidAt'])), 'paidAt');
+  assert.equal(campoDelRechazo400(con(['orderCode'])), 'codigo');
+  assert.equal(campoDelRechazo400(con(['billingPeriod'])), 'billingPeriod');
+  for (const raro of [con(['origin']), con(['planCode']), con(['constructor']), con([]), con([3]), { status: 400, code: 'X' }, { status: 400, code: 'X', details: { issues: 'no' } }, { status: 400, code: 'X', details: { issues: [null] } }]) {
+    assert.equal(campoDelRechazo400(raro), null);
+  }
+});
+
+test('planAdmiteAviso coincide con los planes que tienen precio de lista: a medida no lleva «Ya pagué»', async () => {
+  for (const plan of ['analista', 'profesional', 'institucional']) assert.equal(planAdmiteAviso(plan), true);
+  for (const plan of ['a-medida', 'gratis', '', 'otro']) assert.equal(planAdmiteAviso(plan), false);
+  // Todo plan con monto exacto en la pantalla de pago admite aviso, y ninguno sin él: no se desfasan.
+  const { PLANS } = await import('../../src/lib/plans.ts');
+  const conLista = PLANS.filter((plan) => plan.code !== 'gratis');
+  for (const codigo of [...PLANS.map((plan) => plan.code), 'a-medida']) {
+    for (const periodo of ['MONTHLY', 'ANNUAL']) {
+      const exacto = cobro.montoExacto(cobro.precioDeLista(conLista, codigo, periodo)) !== null;
+      assert.equal(planAdmiteAviso(codigo), exacto, `${codigo} ${periodo}`);
+    }
+  }
 });
