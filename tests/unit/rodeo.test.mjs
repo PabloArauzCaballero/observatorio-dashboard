@@ -62,6 +62,7 @@ const {
   CUBOS_DE_DESBORDE,
   ESCALA_DESBORDE,
   ESCALA_DESBORDE_FILAS,
+  CONTADORES_CON_DESBORDE_AMPLIADO,
   ESCALA_PREFIJO,
   claveCompuesta,
   prefijoDe,
@@ -507,7 +508,9 @@ test('contadores de filas: con el mapa lleno de direcciones agotadas, las nuevas
     assert.equal(remaining('t-filas-lleno', '172.20.0.0', 10, HORA_MS), 0, 'la agotada sigue agotada');
     // Una dirección nueva tiene el presupuesto de su cubo (mayor que el individual, finito).
     const nuevo = remaining('t-filas-lleno', '203.0.113.231', 10, HORA_MS);
-    assert.equal(nuevo, 10 * ESCALA_DESBORDE_FILAS);
+    // 't-filas-lleno' NO está en la lista de desborde ampliado: escala 1 por cubo.
+    assert.equal(CONTADORES_CON_DESBORDE_AMPLIADO.has('t-filas-lleno'), false);
+    assert.equal(nuevo, 10 * ESCALA_DESBORDE);
     assert.ok(CUBOS_DE_DESBORDE * ESCALA_DESBORDE_FILAS <= 32, 'el total del desborde de lecturas está documentado: 32');
     // Gastado el cubo, quien cae en él se queda sin nada: falla cerrado.
     reserve('t-filas-lleno', '203.0.113.231', nuevo, HORA_MS).saldar(nuevo);
@@ -1022,6 +1025,29 @@ test('ruta /api/lugares: el 429 por filas lleva la espera real, es de la puerta 
     let quedan = 0;
     while (admit('lugares', ip, 120, HORA_MS).ok) quedan += 1;
     assert.equal(quedan, 120 - 1, 'solo el primer pedido (el 200) cuenta');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores de filas: solo los nombrados reciben el desborde ampliado; los demás, la escala individual (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_801_500_000_000 });
+  try {
+    for (const nombre of ['lugares-filas', 't-filas-sensible']) {
+      for (let i = 0; i < MAX_CLAVES_POR_CONTADOR; i += 1) {
+        reserve(nombre, dirDe(i), 10, HORA_MS).saldar(10);
+      }
+    }
+    const nuevo = dirDe(60_000);
+    assert.equal(remaining('lugares-filas', nuevo, 10, HORA_MS), 10 * ESCALA_DESBORDE_FILAS);
+    assert.equal(remaining('t-filas-sensible', nuevo, 10, HORA_MS), 10 * ESCALA_DESBORDE);
+    assert.ok(ESCALA_DESBORDE_FILAS > ESCALA_DESBORDE);
+    for (const nombre of ['lugares-filas', 'export:filas-h', 'export:filas-d', 'aduana:filas-h', 'aduana:filas-d']) {
+      assert.ok(CONTADORES_CON_DESBORDE_AMPLIADO.has(nombre), nombre);
+    }
+    for (const nombre of ['prensa:filas-h', 'bcb-serie:filas-h', 'directorio:filas-d', 'cuenta-ingresar-correo']) {
+      assert.equal(CONTADORES_CON_DESBORDE_AMPLIADO.has(nombre), false, nombre);
+    }
   } finally {
     mock.timers.reset();
   }

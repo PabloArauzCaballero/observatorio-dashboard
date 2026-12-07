@@ -76,8 +76,9 @@
  * desaloja la más antigua que NO esté en su límite. Las direcciones que ya
  * agotaron su cupo NUNCA se desalojan —rotar direcciones no libera a quien está
  * bloqueado—; los clientes nuevos, si no queda a quién desalojar, caen en un
- * puñado de cubos de desborde compartidos (8 por contador; en los contadores de
- * filas, de lectura sin dato sensible, cada cubo vale 4 presupuestos: 32 en total).
+ * puñado de cubos de desborde compartidos (8 por contador; solo en los de filas
+ * nombrados en `CONTADORES_CON_DESBORDE_AMPLIADO` —mapa y descarga de lugares,
+ * `export` y aduana— cada cubo vale 4 presupuestos: 32 en total).
  * Un script que cambie de dirección en cada pedido no agranda la memoria del
  * servidor sin límite ni se lleva un cupo nuevo por dirección. El diseño y sus
  * límites conocidos están en el comentario de `ip-limit.ts`.
