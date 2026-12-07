@@ -285,3 +285,8 @@ test('logConfigFindings manda cada nivel a su canal con el prefijo [config]', ()
   assert.deepEqual(salida.warn, ['[config] b: ojo']);
   assert.deepEqual(salida.info, ['[config] c: nota']);
 });
+
+test('el QR por omisión de la revisión es el mismo que el del cobro (cobro-puro.ts): un solo archivo en public/', async () => {
+  const { PAGO_DEFAULTS } = await import('../../src/lib/cobro-puro.ts');
+  assert.equal(DEFAULT_QR_URL, PAGO_DEFAULTS.qrUrl);
+});

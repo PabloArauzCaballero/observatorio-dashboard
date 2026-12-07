@@ -1,5 +1,6 @@
 import { after } from 'next/server';
 import { HOUR_MS, admit, claveCompuesta, clientIp } from '@/lib/ip-limit';
+import { linkWithPurpose } from '@/lib/cuenta/admin-puro';
 import { activationLink, isActivationToken, normalizeEmail } from '@/lib/cuenta/puro';
 import {
   accountsAreConfigured,
@@ -79,7 +80,8 @@ export async function POST(request: Request): Promise<Response> {
       to: guardado,
       purpose: 'RESET' as const,
       fullName: typeof datos?.fullName === 'string' && datos.fullName.trim() ? datos.fullName : guardado,
-      link: activationLink(publicSiteOrigin(), token),
+      // `uso=reset`: la página manda el propósito y el núcleo rechaza un token de otro tipo.
+      link: linkWithPurpose(activationLink(publicSiteOrigin(), token), 'RESET'),
       expiresAt: datos?.expiresAt ?? null,
     };
     after(() => mailAccountLink(mensaje));

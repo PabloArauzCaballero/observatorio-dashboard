@@ -28,6 +28,12 @@ export type CoreResult<T> =
       readonly status: number;
       readonly code: string;
       readonly message: string;
+      /**
+       * El `details` del núcleo (`error.details`), tal cual: ahí viaja el motivo
+       * de un rechazo (`reason`) y los datos para explicarlo. Quien lo use debe
+       * traducirlo; ninguna pantalla muestra el texto del núcleo.
+       */
+      readonly details?: Readonly<Record<string, unknown>> | undefined;
     };
 
 function baseUrl(): string {
@@ -37,8 +43,16 @@ function baseUrl(): string {
 }
 
 interface CoreErrorBody {
-  error?: { code?: string; message?: string };
+  error?: { code?: string; message?: string; details?: unknown };
   message?: string;
+}
+
+/** El `details` de un error del núcleo si es un objeto; cualquier otra cosa se descarta. */
+export function errorDetails(body: CoreErrorBody): Readonly<Record<string, unknown>> | undefined {
+  const details = body.error?.details;
+  return details && typeof details === 'object' && !Array.isArray(details)
+    ? (details as Readonly<Record<string, unknown>>)
+    : undefined;
 }
 
 /**
@@ -91,6 +105,7 @@ export async function callCore<T>(
         status: response.status,
         code: body.error?.code ?? `HTTP_${response.status}`,
         message: body.error?.message ?? body.message ?? 'El núcleo rechazó la petición',
+        details: errorDetails(body),
       };
     }
     // Un 204 no trae cuerpo, y leerlo como JSON lo convertía en «el núcleo no respondió».

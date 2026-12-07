@@ -10,6 +10,8 @@ import {
   FREE_ROW_CAP,
   INQUIRY_PLANS,
   PLANS,
+  PRECIO_MENSUAL_BOB,
+  precioAnualBob,
   bolivianos,
   cutOrder,
   freeCut,
@@ -29,6 +31,12 @@ test('los precios se escriben de tres en tres, también con cuatro cifras', () =
 test('el anual vale diez meses en los planes con precio fijo', () => {
   for (const plan of PLANS) {
     if (plan.mensual && plan.anual) assert.equal(plan.anual, plan.mensual * 10, plan.code);
+  }
+  // Y los precios de PLANS son los de la constante única, no copias escritas aparte.
+  for (const [code, mensual] of Object.entries(PRECIO_MENSUAL_BOB)) {
+    const plan = PLANS.find((p) => p.code === code);
+    assert.equal(plan.mensual, mensual, code);
+    assert.equal(plan.anual, precioAnualBob(mensual), code);
   }
 });
 

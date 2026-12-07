@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { Masthead } from '@/components/masthead';
 import { ActivarForm } from '@/components/cuenta/cuenta-forms';
 import { SiteFooter } from '@/components/site-footer';
+import { purposeFromParam } from '@/lib/cuenta/admin-puro';
 import { TERMS_VERSION, isActivationToken } from '@/lib/cuenta/puro';
 import { THEME_BOOT } from '@/lib/theme';
 import styles from '../cuenta.module.css';
@@ -30,6 +31,8 @@ export default async function ActivarPage({
   const parametros = await searchParams;
   const token = typeof parametros['token'] === 'string' ? parametros['token'] : '';
   const valido = isActivationToken(token);
+  // `uso` lo pone el enlace (activar o reset); un enlace anterior no lo trae y el núcleo acepta cualquiera.
+  const proposito = purposeFromParam(parametros['uso']);
 
   return (
     <main>
@@ -50,7 +53,7 @@ export default async function ActivarPage({
 
         <section className={`${styles.bloque} ${styles.bloquePrincipal}`} aria-label="Contraseña">
           {valido ? (
-            <ActivarForm token={token} version={TERMS_VERSION} />
+            <ActivarForm token={token} version={TERMS_VERSION} {...(proposito ? { proposito } : {})} />
           ) : (
             <p className={styles.error} role="alert">
               El enlace no es válido o está incompleto.{' '}
