@@ -5,6 +5,7 @@ import { FREE_MAP_PLACES_PER_HOUR, FREE_ROW_CAP, SERVICES_PATH } from '@/lib/pla
 import {
   REINTENTO_FILAS_DIA_S,
   REINTENTO_FILAS_HORA_S,
+  RODEO,
   SIN_IP,
   SIN_IP_FACTOR,
   type PoliticaRodeo,
@@ -34,6 +35,8 @@ export type Suscriptor = Awaited<ReturnType<typeof entitledPlan>>;
 export interface OpcionesPuerta {
   profunda?: boolean;
   filasEsperadas?: number;
+  /** Con el presupuesto corto reservar lo que queda en vez de rechazar (ver `entrar`). */
+  reservaParcial?: boolean;
   /** Si la ruta ya consultó el plan, se pasa aquí para no repetirlo. */
   suscriptor?: Suscriptor;
 }
@@ -42,6 +45,8 @@ export type Puerta =
   | {
       ok: true;
       suscriptor: Suscriptor;
+      /** Filas reservadas antes de leer (cota de lo que se puede servir); 0 con un plan vigente. */
+      reservadas: number;
       saldar: (filasServidas: number) => void;
       /** Deshace lo anotado, para el pedido que la ruta rechaza después de la puerta. */
       anular: () => void;
@@ -95,7 +100,7 @@ export async function puerta(
   const suscriptor =
     opciones.suscriptor !== undefined ? opciones.suscriptor : await entitledPlan(request);
   if (suscriptor) {
-    return { ok: true, suscriptor, saldar: () => undefined, anular: () => undefined };
+    return { ok: true, suscriptor, reservadas: 0, saldar: () => undefined, anular: () => undefined };
   }
 
   const ip = clientIp(request);
@@ -106,6 +111,7 @@ export async function puerta(
     {
       profunda: opciones.profunda ?? false,
       filasEsperadas: opciones.filasEsperadas ?? 0,
+      reservaParcial: opciones.reservaParcial ?? false,
       factor: ip === SIN_IP ? SIN_IP_FACTOR : 1,
       reintentoFilasHoraS: REINTENTO_FILAS_HORA_S,
       reintentoFilasDiaS: REINTENTO_FILAS_DIA_S,
@@ -117,7 +123,13 @@ export async function puerta(
       response: respuestaRodeo(entrada.motivo, entrada.retryAfter, entrada.limite, request),
     };
   }
-  return { ok: true, suscriptor: null, saldar: entrada.saldar, anular: entrada.anular };
+  return {
+    ok: true,
+    suscriptor: null,
+    reservadas: entrada.reservadas,
+    saldar: entrada.saldar,
+    anular: entrada.anular,
+  };
 }
 
 /**
@@ -131,11 +143,13 @@ export async function puerta(
 export function reservarPresupuestoDelMapa(
   request: Request,
   gate: { anular: () => void },
+  maximo: number = FREE_ROW_CAP,
 ):
-  | { ok: true; saldar: (filasServidas: number) => void }
+  | { ok: true; reservadas: number; saldar: (filasServidas: number) => void }
   | { ok: false; response: Response } {
   const ip = clientIp(request);
-  if (remaining('lugares-filas', ip, FREE_MAP_PLACES_PER_HOUR, HOUR_MS) < FREE_ROW_CAP) {
+  const queda = remaining('lugares-filas', ip, FREE_MAP_PLACES_PER_HOUR, HOUR_MS);
+  if (queda <= 0) {
     gate.anular();
     return {
       ok: false,
@@ -147,5 +161,69 @@ export function reservarPresupuestoDelMapa(
       ),
     };
   }
-  return { ok: true, saldar: reserve('lugares-filas', ip, FREE_ROW_CAP, HOUR_MS).saldar };
+  // Con menos presupuesto que el máximo no se rechaza: se reserva lo que queda.
+  const reservadas = Math.min(maximo, Math.floor(queda));
+  return {
+    ok: true,
+    reservadas,
+    saldar: reserve('lugares-filas', ip, reservadas, HOUR_MS).saldar,
+  };
+}
+
+export type PuertaExport =
+  | {
+      ok: true;
+      /** Filas que puede llevar el archivo de quien no tiene plan; `null` con un plan vigente. */
+      tope: number | null;
+      /** El tope quedó por debajo de `FREE_ROW_CAP` porque al presupuesto de la hora le queda poco. */
+      reducido: boolean;
+      /** Anota lo servido, recortado a lo reservado. */
+      saldar: (filasServidas: number) => void;
+    }
+  | { ok: false; response: Response };
+
+/**
+ * La puerta de `/api/export`: la de la ruta y, para los lugares, la del mapa.
+ *
+ * Quien no tiene plan reserva ANTES de leer una cota superior de filas para
+ * cualquier conjunto —`FREE_ROW_CAP`, o lo que le quede del presupuesto si es
+ * menos—, y el archivo no puede llevar más que esa cota; al terminar se anota lo
+ * servido, nunca más que lo reservado. Ningún conjunto reserva cero: una
+ * descarga repetida de uno chico también gasta presupuesto. Con el presupuesto
+ * corto no hay 429 mientras quede algo: el archivo sale más chico y lo dice
+ * (`reducido`); solo cuando no queda nada se responde 429 con la espera real.
+ */
+export async function puertaDeExport(
+  request: Request,
+  suscriptor: Suscriptor,
+  dataset: string,
+): Promise<PuertaExport> {
+  const gate = await puerta(request, RODEO.export, {
+    suscriptor,
+    filasEsperadas: FREE_ROW_CAP,
+    reservaParcial: true,
+  });
+  if (!gate.ok) return gate;
+  if (gate.suscriptor) {
+    return { ok: true, tope: null, reducido: false, saldar: gate.saldar };
+  }
+  let tope = Math.min(FREE_ROW_CAP, gate.reservadas);
+  let mapa: { saldar: (filasServidas: number) => void } | null = null;
+  if (dataset === 'lugares') {
+    const reservaMapa = reservarPresupuestoDelMapa(request, gate, tope);
+    if (!reservaMapa.ok) return reservaMapa;
+    mapa = reservaMapa;
+    tope = Math.min(tope, reservaMapa.reservadas);
+  }
+  const cota = tope;
+  return {
+    ok: true,
+    tope: cota,
+    reducido: cota < FREE_ROW_CAP,
+    saldar: (filasServidas) => {
+      const anotadas = Math.min(Math.max(0, filasServidas), cota);
+      gate.saldar(anotadas);
+      mapa?.saldar(anotadas);
+    },
+  };
 }
