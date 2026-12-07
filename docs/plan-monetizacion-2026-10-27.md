@@ -93,7 +93,7 @@ Navegador ──► Tablero (Next.js) ──► Núcleo (NestJS) ──► Postg
 1. **Botón «Servicios»** al lado de «Donar», con la misma presencia en la cabecera.
 2. **Página `/servicios`** (indexable): los cuatro planes, la comparación, preguntas frecuentes y cómo se paga (QR de Yape, verificación del pago y activación en el día hábil).
 3. **Formulario de contacto** → `POST /api/servicios/contacto` → núcleo `service_inquiry`. Lleva protección contra bots: campo trampa, tiempo mínimo de llenado y 5 envíos por IP por hora.
-4. **WhatsApp y correo** desde variables (`SERVICIOS_WHATSAPP`, `SERVICIOS_CORREO`). Sin variable, el botón no aparece; nada queda en el código.
+4. **WhatsApp y correo** desde variables (`SERVICIOS_WHATSAPP`, `SERVICIOS_CORREO`), **opcionales**: si existen se muestran; si no, no aparecen ni bloquean el cobro, que es solo por Yape (QR, beneficiario y medio tienen valor por omisión en el código; ver `docs/operacion-cuentas-y-avisos.md`, sección 7). Nada del contacto queda escrito en el código.
 5. **Topes sin cuenta**:
    - `/api/export`: 500 filas por archivo, con la marca de «incompleto» que ya existe (`truncated`) y el aviso «completo con un plan».
    - Excel del directorio empresarial y demás descargas de servidor: el mismo tope.
@@ -153,7 +153,7 @@ Verificación: un script de prueba recorre cada ruta con una llave de test, agot
 | El QR de Yape para cobrar (el vigente vence el 06-dic-2028; el de Donar es otra cosa) | 2 |
 | Cuenta en Resend y los registros DNS de `datosbolivia.com` | 2 |
 | Revisión legal de los términos | antes de cobrar |
-| Cargar en Coolify los secretos nuevos (`SUBSCRIBER_SESSION_SECRET`, `RESEND_API_KEY`) | 2 |
+| Cargar en Coolify los secretos nuevos (`CUENTA_SESSION_SECRET`, `RESEND_API_KEY`) | 2 |
 
 ## 6. Riesgos y límites conocidos
 
@@ -169,8 +169,10 @@ Tres avisos salen solos, cada uno una vez por periodo: **consumo al 80 %** del c
 **Coolify → aplicación del sitio público → Scheduled Tasks**, cada hora (`0 * * * *`):
 
 ```sh
-curl -fsS -X POST -H "Authorization: Bearer $AVISOS_SECRET" http://localhost:3000/api/servicios/avisos
+node -e "fetch('http://localhost:3000/api/servicios/avisos',{method:'POST',headers:{authorization:'Bearer '+process.env.AVISOS_SECRET},signal:AbortSignal.timeout(280000)}).then(async r=>{console.log(r.status,await r.text());process.exit(r.ok?0:1)}).catch(e=>{console.error('avisos: fallo la llamada',e&&e.name);process.exit(1)})"
 ```
+
+La imagen del tablero no trae `curl`; por eso la orden usa `node -e fetch(...)`, igual que su `HEALTHCHECK`. El comando, el latido y la alerta de «sin corrida en 3 h» están en `docs/operacion-cuentas-y-avisos.md`.
 
 La tarea va en la aplicación del sitio, no en la del portal `/admin`. Responde con cifras por tipo de aviso (`due`, `sent`, `alreadySent`, `mailFailed`, `claimFailed`), sin correos ni identificadores.
 
@@ -179,8 +181,8 @@ La tarea va en la aplicación del sitio, no en la del portal `/admin`. Responde 
 | `AVISOS_SECRET` | El portador de la tarea; se compara en tiempo constante. Sin ella la ruta responde 503. Generar con `openssl rand -base64 32`. |
 | `RESEND_API_KEY` | La llave de Resend. Sin ella (o sin remitente) la ruta responde 503 y no reclama ningún aviso, para que no se pierdan. |
 | `SERVICIOS_CORREO_REMITENTE` | El remitente verificado en Resend, p. ej. `DatosBolivia.com <avisos@datosbolivia.com>`. |
-| `AVISOS_SITIO_URL` | La dirección pública para los enlaces del correo (`/cuenta`, `/servicios`), p. ej. `https://test.datosbolivia.com`; la tarea llega por `localhost`. Se lee al correr. Sin ella se usa `NEXT_PUBLIC_SITE_URL` (fijada al construir la imagen) y, si tampoco está, `https://datosbolivia.com`: en test hay que fijarla. |
+| `SITE_ORIGIN` | La dirección pública para todos los enlaces de correo (`/cuenta`, `/servicios`) y el `canonical`, p. ej. `https://test.datosbolivia.com`; la tarea llega por `localhost`. Se lee al arrancar. `AVISOS_SITIO_URL` y `NEXT_PUBLIC_SITE_URL` (esta fijada al construir la imagen) son nombres anteriores que caen a ella; si ninguna está, `https://datosbolivia.com`: en test hay que fijarla. Ver `docs/operacion-cuentas-y-avisos.md`. |
 
 Las mismas `RESEND_API_KEY` y `SERVICIOS_CORREO_REMITENTE` mandan el enlace de activación al crear una cuenta en `/admin/clientes`; sin ellas, el enlace se muestra para copiarlo.
 
-El aviso se reclama antes de mandarlo: dos corridas a la vez nunca duplican un correo, pero si Resend falla después del reclamo ese aviso no se reintenta (cuenta en `mailFailed`).
+El aviso se reclama antes de mandarlo: dos corridas a la vez nunca duplican un correo. Si Resend falla después del reclamo, el aviso se devuelve al núcleo y **se reintenta en la corrida de la hora siguiente** (cuenta en `mailFailed`); una dirección que rebota recibe un intento por hora mientras dure la causa del aviso.

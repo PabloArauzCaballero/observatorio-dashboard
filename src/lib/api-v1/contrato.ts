@@ -133,6 +133,11 @@ export class PlanMemory {
     return { planCode: entry.planCode, used: entry.used };
   }
 
+  /** Olvida una llave: la que el núcleo ya no acepta no se recuerda ni un minuto más. */
+  forget(keyHash: string): void {
+    this.entries.delete(keyHash);
+  }
+
   get size(): number {
     return this.entries.size;
   }
@@ -144,6 +149,14 @@ export class PlanMemory {
 export const FAILED_KEYS_PER_WINDOW = 20;
 /** …en esta ventana. */
 export const FAILED_KEYS_WINDOW_MS = 10 * 60_000;
+/**
+ * Cada cuántos rechazos repetidos de una MISMA llave se suma una llave más a
+ * la cuenta de su dirección (M1). La llave repetida cuenta a ritmo menor que
+ * una llave nueva —un programa mal configurado insiste con la misma—, pero no
+ * gratis: un solo valor inválido repetido sin fin llega al tope igual, en
+ * `FAILED_KEYS_PER_WINDOW × FAILED_KEY_REPEATS` intentos.
+ */
+export const FAILED_KEY_REPEATS = 5;
 
 /** Un lugar reservado en la cuenta de fallos: se confirma si la llave falló, se libera si no. */
 export interface FailureTicket {
@@ -185,8 +198,17 @@ export function ledgerKey(address: string): string {
 /** Donde cuentan juntas las direcciones nuevas cuando el registro está lleno. */
 export const LEDGER_OVERFLOW = '*desborde*';
 
+interface FailureEntry {
+  at: number;
+  pending: boolean;
+  /** La huella de la llave que falló, si se conoce: la misma llave cuenta una vez y sus repeticiones, a ritmo menor. */
+  key?: string;
+  /** Rechazos confirmados de esta misma llave después del primero. */
+  repeats: number;
+}
+
 export class FailureLedger {
-  private readonly entries = new Map<string, Array<{ at: number; pending: boolean }>>();
+  private readonly entries = new Map<string, FailureEntry[]>();
   private readonly limit: number;
   private readonly windowMs: number;
   private readonly maxAddresses: number;
@@ -198,14 +220,33 @@ export class FailureLedger {
     this.maxAddresses = maxAddresses;
   }
 
-  private live(address: string, now: number): Array<{ at: number; pending: boolean }> {
+  /** Lo que pesa una dirección en la cuenta: una unidad por llave y una más cada `FAILED_KEY_REPEATS` repeticiones. */
+  private weight(list: FailureEntry[]): number {
+    return list.reduce((sum, entry) => sum + 1 + Math.floor(entry.repeats / FAILED_KEY_REPEATS), 0);
+  }
+
+  private live(address: string, now: number): FailureEntry[] {
     const kept = (this.entries.get(address) ?? []).filter((entry) => now - entry.at < this.windowMs);
     if (kept.length) this.entries.set(address, kept);
     else this.entries.delete(address);
     return kept;
   }
 
-  admit(direccion: string, now: number): FailureAdmission {
+  /**
+   * Reserva un lugar en la cuenta de `direccion`.
+   *
+   * Con `keyId` (la huella de la llave) la cuenta es por llaves distintas: la
+   * misma llave que sigue fallando cuenta una vez y, por cada
+   * `FAILED_KEY_REPEATS` rechazos repetidos, una más. Lo que se frena es probar
+   * llaves al azar, no insistir con una, pero insistir sin fin también llega al
+   * tope (antes la repetida no sumaba nunca). Ya en el tope no hay excepción.
+   *
+   * La cuenta vive en la memoria del proceso: un reinicio la borra, y con ella
+   * la memoria de las llaves aceptadas (`trusted`), así que tras reiniciar una
+   * llave buena cuya dirección ya llegó al tope vuelve a pasar por esta
+   * cuenta hasta que el núcleo la acepte otra vez.
+   */
+  admit(direccion: string, now: number, keyId?: string): FailureAdmission {
     let address = ledgerKey(direccion);
     /*
      * Con el registro lleno, a lo sumo una vez por segundo se barre lo vencido
@@ -222,22 +263,46 @@ export class FailureLedger {
         const piso = Math.floor(this.maxAddresses * 0.9);
         for (const key of [...this.entries.keys()]) {
           if (this.entries.size <= piso) break;
-          if (key !== LEDGER_OVERFLOW && this.live(key, now).length < this.limit) this.entries.delete(key);
+          if (key !== LEDGER_OVERFLOW && this.weight(this.live(key, now)) < this.limit) this.entries.delete(key);
         }
       }
       if (this.entries.size >= this.maxAddresses) address = LEDGER_OVERFLOW;
     }
     const kept = this.live(address, now);
-    if (kept.length >= this.limit) {
+    if (this.weight(kept) >= this.limit) {
       const confirmed = kept.filter((entry) => !entry.pending);
       const oldest = confirmed[0];
       const retryAfter =
-        confirmed.length >= this.limit && oldest
+        this.weight(confirmed) >= this.limit && oldest
           ? Math.max(1, Math.ceil((this.windowMs - (now - oldest.at)) / 1000))
           : 1;
       return { ok: false, retryAfter };
     }
-    const entry = { at: now, pending: true };
+    const again = keyId === undefined ? undefined : kept.find((one) => one.key === keyId);
+    if (again) {
+      // La misma llave ya cuenta en esta dirección: no ocupa otro lugar, y su
+      // repetición suma solo al confirmarse (a ritmo menor).
+      let settled = false;
+      return {
+        ok: true,
+        ticket: {
+          confirm: () => {
+            if (settled) return;
+            settled = true;
+            again.repeats += 1;
+          },
+          release: () => {
+            settled = true;
+          },
+        },
+      };
+    }
+    const entry: FailureEntry = {
+      at: now,
+      pending: true,
+      repeats: 0,
+      ...(keyId !== undefined ? { key: keyId } : {}),
+    };
     kept.push(entry);
     this.entries.set(address, kept);
     let settled = false;
@@ -261,9 +326,14 @@ export class FailureLedger {
     };
   }
 
-  /** Fallos confirmados y reservas vigentes de una dirección. */
+  /** Llaves distintas, confirmadas o reservadas, que lleva una dirección. */
   count(address: string, now: number): number {
     return this.live(ledgerKey(address), now).length;
+  }
+
+  /** Lo que pesa una dirección contra el tope: llaves distintas más repeticiones a ritmo menor. */
+  load(address: string, now: number): number {
+    return this.weight(this.live(ledgerKey(address), now));
   }
 
   get addresses(): number {
@@ -273,9 +343,23 @@ export class FailureLedger {
 
 /* --------------------------------------------------------------------- cupo */
 
-/** El primer día del mes siguiente, a medianoche UTC: cuando el cupo vuelve a cero. */
+/** Horas de La Paz detrás de UTC (UTC-4, sin horario de verano). */
+const LA_PAZ_BEHIND_UTC_H = 4;
+
+/**
+ * El primer día del mes siguiente, a medianoche en La Paz: cuando el cupo
+ * vuelve a cero.
+ *
+ * El núcleo cuenta el mes de la cuenta con la hora de La Paz (UTC-4), no con
+ * la de UTC. Medianoche de La Paz del día 1 son las 04:00 UTC: entre las 00:00
+ * y las 04:00 UTC del día 1 el núcleo todavía está en el mes anterior, y un
+ * reinicio a medianoche UTC le diría a una llave agotada que espere ~30 días
+ * (`Retry-After`) cuando faltan horas. Bolivia no tiene horario de verano.
+ */
 export function nextQuotaReset(now: Date): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  // El mes vigente se lee con el reloj de La Paz: un instante restado cuatro horas.
+  const local = new Date(now.getTime() - LA_PAZ_BEHIND_UTC_H * 3_600_000);
+  return new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 1, LA_PAZ_BEHIND_UTC_H));
 }
 
 /** Segundos enteros hasta el reinicio del cupo, nunca menos de uno. */
@@ -433,10 +517,36 @@ export function breakTies<T>(
 
 export type CsvValue = string | number | boolean | null | undefined;
 
-function csvField(value: CsvValue): string {
+/**
+ * Un número escrito como texto («-16.5», «-1e5»): no es una fórmula y no se toca.
+ * Sin «+» ni punto inicial («+5», «-.5»): `campoCsv` del tablero tampoco los
+ * deja pasar, y un teléfono «+591…» no debe salir como fórmula.
+ */
+const PLAIN_NUMBER = /^-?\d+\.?\d*(?:[eE][+-]?\d+)?$/u;
+
+/**
+ * Una celda de CSV, entre comillas solo cuando lo pide y sin fórmulas inyectadas.
+ *
+ * Los nombres de empresa, los titulares y los lugares son texto de terceros, y
+ * una planilla ejecuta como fórmula lo que empieza con `=`, `+`, `-` o `@`
+ * (también tabulación o retorno de carro). Ese texto sale con un apóstrofo
+ * delante, como en las descargas del tablero (`campoCsv` en
+ * `lib/export/datos.ts`, del que esta función es la versión de la API: mismo
+ * apóstrofo, mismas comillas —también con `;`—, y la prueba
+ * `api-v1-catalogos.test.mjs` fija que neutraliza todo lo que `campoCsv`
+ * neutraliza). Difiere en dos cosas, a propósito: un número solo se deja pasar
+ * si TODA la celda es un número (`campoCsv` deja pasar «-1+cmd|calc» por
+ * empezar con «-1»), y también se cubren tabulación y retorno de carro. Un
+ * número de verdad —un `number`, o un texto que es exactamente un número como
+ * «-16.5»— no se toca.
+ */
+export function csvField(value: CsvValue): string {
   if (value === null || value === undefined) return '';
   const text = String(value);
-  return /[",\r\n]/u.test(text) ? `"${text.replace(/"/gu, '""')}"` : text;
+  const formula =
+    typeof value === 'string' && /^[=+\-@\t\r]/u.test(text) && !PLAIN_NUMBER.test(text);
+  const safe = formula ? `'${text}` : text;
+  return /[",;\r\n]/u.test(safe) ? `"${safe.replace(/"/gu, '""')}"` : safe;
 }
 
 /**

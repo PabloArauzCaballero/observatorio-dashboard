@@ -5,6 +5,7 @@ import { currentSession, mutationIsAuthentic, type AdminSession } from '../admin
 import { adminRefusal, linkWithPurpose, type EventItem, type LedgerItem, type TokenPurpose } from './admin-puro';
 import { linkMail } from './avisos-puro';
 import { mailIsConfigured, sendMail } from './correo';
+import { linkOriginProblemFromProcess, siteOriginFromProcess } from './origen';
 import {
   activationLink,
   type AccountSummary,
@@ -172,20 +173,32 @@ export const issueToken = (session: AdminSession, id: string, purpose: 'ACTIVATE
   });
 
 /**
- * La dirección pública del sitio, para armar el enlace de activación.
+ * La dirección pública del sitio, para armar el enlace que recibe el CLIENTE.
  *
- * `NEXT_PUBLIC_SITE_URL` si está; si no, el host por el que llegó el operador.
- * El portal puede vivir en otro dominio, y un enlace al dominio del portal
- * llevaría al cliente al formulario de los operadores.
+ * Es el mismo resolvedor que usan la recuperación de clave, las invitaciones y
+ * los avisos (`./origen`): `SITE_ORIGIN` y, en su defecto, los nombres
+ * anteriores. El host del operador solo se usa si no hay NINGUNA variable y
+ * siempre que no sea el del portal (`ADMIN_HOST`): un enlace al dominio del
+ * portal llevaría al cliente al formulario de los operadores.
  */
+const requestAddress = (request: Request) => ({
+  host: request.headers.get('x-forwarded-host') ?? request.headers.get('host'),
+  proto: request.headers.get('x-forwarded-proto'),
+});
+
 export function publicOrigin(request: Request): string {
-  const configurada = process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  if (configurada) return configurada.replace(/\/+$/u, '');
-  const host = (request.headers.get('x-forwarded-host') ?? request.headers.get('host') ?? 'datosbolivia.com')
-    .split(',')[0]
-    ?.trim();
-  const proto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() ?? 'https';
-  return `${proto}://${host}`;
+  return siteOriginFromProcess(requestAddress(request)).origin;
+}
+
+/**
+ * La respuesta que rechaza emitir un enlace si este entorno no puede dar un
+ * origen seguro (fuera de producción y sin `SITE_ORIGIN`), o `null` si puede.
+ * Se consulta ANTES de crear la cuenta o emitir el token: ambos se harían en el
+ * núcleo y un enlace a producción no sirve para una cuenta de este entorno.
+ */
+export function linkOriginRefusal(request: Request): Response | null {
+  const problem = linkOriginProblemFromProcess(requestAddress(request));
+  return problem ? adminError(503, 'ORIGIN_NOT_CONFIGURED', problem) : null;
 }
 
 /** El enlace para el cliente; con `purpose` lleva el propósito del token, que la página manda al activarlo. */
