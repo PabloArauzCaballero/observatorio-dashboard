@@ -211,6 +211,8 @@ test('invitar: la respuesta es neutra y la misma para un correo nuevo y para uno
   assert.deepEqual(Object.keys(invitationAnswer()).sort(), ['aceptado', 'mensaje']);
   assert.match(INVITATION_NEUTRAL, /^Si ese correo puede invitarse, le llegará la invitación/u);
   assert.doesNotMatch(INVITATION_NEUTRAL, /ya está en uso|ya es cliente|ya existe/u);
+  // No promete lo que la lista del equipo desmiente (la fila «Sin activar» solo existe si el núcleo creó al miembro).
+  assert.doesNotMatch(INVITATION_NEUTRAL, /por seguridad|no dice|no revela|ya ten[ií]a una cuenta/iu);
   assert.doesNotMatch(JSON.stringify(invitationAnswer()), /token|https?:|@/u);
 });
 
