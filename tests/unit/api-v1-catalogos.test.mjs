@@ -23,6 +23,7 @@ import {
   cityKey,
   createCatalogs,
   exactKey,
+  largerSpellingNotice,
   makeCityKey,
   CATALOG_WARN_EVERY_MS,
   plainKey,
@@ -109,6 +110,62 @@ test('cuando se encienda el alias (makeCityKey), las grafías de Santa Cruz se u
   for (const spelling of CITIES.slice(0, 5)) assert.equal(mergedKey(spelling.value), key, spelling.value);
   assert.notEqual(mergedKey('La Paz'), key);
   assert.equal(mergedKey('Municipio de Cochabamba'), 'cochabamba');
+});
+
+/* ------------------------------------------- aviso de la grafía mayor (X-Aviso-Ciudad) */
+
+test('largerSpellingNotice: avisa cuando la ciudad pedida es el comienzo de otra grafía mucho mayor', () => {
+  const unmerged = buildCatalogIndex(CITIES, cityKey);
+  const notice = largerSpellingNotice(unmerged, ['Santa Cruz']);
+  assert.ok(notice, 'con el alias apagado, «Santa Cruz» debe avisar');
+  assert.match(notice, /"Santa Cruz" trae 27 lugares/u);
+  // El grupo de la Sierra suma sus cuatro grafías (53.919 + 9 + 4 + 3) y se nombra con la canónica.
+  assert.match(notice, /"Santa Cruz de la Sierra" \(53935 lugares\)/u);
+  assert.match(notice, /ciudad=Santa Cruz de la Sierra$/u);
+  // Es un valor de encabezado: ASCII imprimible, una sola línea.
+  assert.match(notice, /^[ -~]+$/u);
+  // Mayúsculas y tildes no cambian el aviso.
+  assert.equal(largerSpellingNotice(unmerged, ['santa cruz']), notice);
+  // Pedida junto a otras, el aviso es solo el suyo; pedida dos veces, sale una sola.
+  assert.equal(largerSpellingNotice(unmerged, ['La Paz', 'Santa Cruz', 'santa  cruz']), notice);
+});
+
+test('largerSpellingNotice: no avisa cuando no hay una grafía mayor que contenga a la pedida', () => {
+  const unmerged = buildCatalogIndex(CITIES, cityKey);
+  for (const asked of [
+    ['Santa Cruz de la Sierra'],
+    ['Municipio Santa Cruz de la Sierra'],
+    ['La Paz'],
+    ['La Paz', 'Cochabamba', 'El Alto'],
+    ['Atlantis'],
+    [],
+  ]) {
+    assert.equal(largerSpellingNotice(unmerged, asked), null, JSON.stringify(asked));
+  }
+  // Con el alias encendido «Santa Cruz» ES la ciudad: nada que avisar.
+  assert.equal(largerSpellingNotice(cities, ['Santa Cruz']), null);
+  // Sin catálogo (lectura fallida) no hay nada que comparar.
+  assert.equal(largerSpellingNotice(buildCatalogIndex([], cityKey), ['Santa Cruz']), null);
+  // Una grafía MENOR que la pedida no se avisa: «Sucre Norte» pesa menos que «Sucre».
+  const sucre = buildCatalogIndex([{ value: 'Sucre', weight: 5_000 }, { value: 'Sucre Norte', weight: 10 }], cityKey);
+  assert.equal(largerSpellingNotice(sucre, ['Sucre']), null);
+  assert.ok(largerSpellingNotice(sucre, ['Sucre Norte']) === null, 'no empieza con otra grafía');
+});
+
+test('largerSpellingNotice: nombres con tildes salen en ASCII y el texto tiene tope', () => {
+  const index = buildCatalogIndex(
+    [{ value: 'Potosí', weight: 5 }, { value: 'Potosí ÑĀ', weight: 900 }],
+    cityKey,
+  );
+  const notice = largerSpellingNotice(index, ['Potosí']);
+  assert.ok(notice);
+  assert.match(notice, /^[ -~]+$/u);
+  assert.match(notice, /"Potosi" trae 5 lugares/u);
+  const largo = buildCatalogIndex(
+    [{ value: 'A', weight: 1 }, { value: `A ${'x'.repeat(600)}`, weight: 50 }],
+    cityKey,
+  );
+  assert.ok(largerSpellingNotice(largo, ['A']).length <= 400);
 });
 
 /* ---------------------------------------------------------------- el índice */
@@ -1081,8 +1138,17 @@ test('lugares: «Santa Cruz» es una ciudad propia (alias apagado) y se lee solo
   const response = await call(placesRoute.GET, '/api/v1/lugares?ciudad=Santa%20Cruz', who(), undefined);
   assert.equal(response.status, 200);
   assert.deepEqual(readCities, ['Santa Cruz']);
-  // Y la ciudad de la Sierra lee solo sus grafías (la de «Santa Cruz» a secas no entra).
+  // La API no deja pasar ese 200 de pocas filas por la ciudad entera: lo dice en un encabezado
+  // que el navegador también puede leer.
+  const aviso = response.headers.get('X-Aviso-Ciudad');
+  assert.match(aviso, /"Santa Cruz" trae 3 lugares y NO incluye "Santa Cruz de la Sierra"/u);
+  assert.match(response.headers.get('Access-Control-Expose-Headers'), /X-Aviso-Ciudad/u);
+  // Y la ciudad de la Sierra lee solo sus grafías (la de «Santa Cruz» a secas no entra), sin aviso.
   const sierra = await call(placesRoute.GET, '/api/v1/lugares?ciudad=Santa%20Cruz%20de%20la%20Sierra', who(), undefined);
   assert.equal(sierra.status, 200);
   assert.deepEqual(readCities, ['Santa Cruz de la Sierra']);
+  assert.equal(sierra.headers.get('X-Aviso-Ciudad'), null);
+  const laPaz = await call(placesRoute.GET, '/api/v1/lugares?ciudad=La%20Paz', who(), undefined);
+  assert.equal(laPaz.status, 200);
+  assert.equal(laPaz.headers.get('X-Aviso-Ciudad'), null);
 });

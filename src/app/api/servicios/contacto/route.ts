@@ -3,7 +3,7 @@ import { acusesPorDia, operatorMailbox, pagoConfigurado } from '@/lib/cobro';
 import { acuseCorreo, avisoOperadorCorreo, claveCorreo, lineaDePrecio, orderCode, resumenOperadorCorreo } from '@/lib/cobro-puro';
 import { mailIsConfigured, sendMail } from '@/lib/cuenta/correo';
 import { checkInquiry, type InquiryInput } from '@/lib/inquiry';
-import { DAY_MS, HOUR_MS, admit, clientIp } from '@/lib/ip-limit';
+import { DAY_MS, HOUR_MS, admit, claveCompuesta, clientIp } from '@/lib/ip-limit';
 import { INQUIRY_PLANS, PLANS } from '@/lib/plans';
 import { inquiriesAreConfigured, recordInquiry } from '@/lib/servicios';
 
@@ -68,7 +68,7 @@ async function notifyInquiry(input: InquiryInput, codigo: string): Promise<void>
     if (mailIsConfigured()) {
       const cupoDia = admit('servicios-acuse-global', 'todos', acusesPorDia(), DAY_MS);
       if (cupoDia.ok) {
-        if (!admit('servicios-acuse', claveCorreo(input.email), 2, DAY_MS).ok) {
+        if (!admit('servicios-acuse', claveCompuesta(claveCorreo(input.email)), 2, DAY_MS).ok) {
           cupoDia.deshacer?.();
         } else {
           await sendMail({
