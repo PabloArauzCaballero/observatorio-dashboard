@@ -34,6 +34,10 @@ export async function resolve(specifier, context, next) {
   if (specifier.startsWith('@/')) {
     return next(pathToFileURL(SRC + specifier.slice(2) + '.ts').href, context);
   }
+  // Los relativos sin extensión (ip-limit.ts importa './client-address', de #25), como lo hace Next.
+  if (/^\\.\\.?\\//u.test(specifier) && !/\\.[a-z]+$/u.test(specifier) && context.parentURL) {
+    return next(new URL(specifier + '.ts', context.parentURL).href, context);
+  }
   return next(specifier, context);
 }`),
 );
