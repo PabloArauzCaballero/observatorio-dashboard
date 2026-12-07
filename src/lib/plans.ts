@@ -380,7 +380,11 @@ export interface OfferLd {
     '@type': 'UnitPriceSpecification';
     price: number;
     priceCurrency: typeof PLAN_CURRENCY;
-    /** Meses que cubre el pago: 1 al mes, 12 al año (diez pagados, dos de regalo). */
+    /**
+     * Cuántas unidades de `unitCode` cubre el pago: 1 mes (MON) o 1 AÑO (ANN). Con
+     * `unitCode: 'ANN'` el 12 se leería como doce años (UN/CEFACT: ANN es el año);
+     * el plan anual paga diez meses de doce, y eso va en el precio, no aquí.
+     */
     billingDuration: number;
     unitCode: 'MON' | 'ANN';
   };
@@ -398,7 +402,7 @@ function offer(plan: Plan, periodo: 'mensual' | 'anual', monto: number, base: st
       '@type': 'UnitPriceSpecification',
       price: monto,
       priceCurrency: PLAN_CURRENCY,
-      billingDuration: periodo === 'mensual' ? 1 : 12,
+      billingDuration: 1,
       unitCode: periodo === 'mensual' ? 'MON' : 'ANN',
     },
   };
