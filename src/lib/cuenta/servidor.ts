@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import { callCore, type CoreResult } from '../admin/core-client';
 import type { AdminSession } from '../admin/session';
 import { PLANS, type Plan } from '../plans';
-import type { TokenPurpose } from './admin-puro';
+import { refusesUnknownField, type TokenPurpose } from './admin-puro';
 import { mailIsConfigured, sendMail } from './correo';
 import { createFreshMemory } from './memoria-puro';
 import { linkOriginProblemFromProcess, siteOriginFromProcess } from './origen';
@@ -355,11 +355,24 @@ export const changePassword = (accountId: string, currentPassword: string, newPa
  * (los emitidos antes de que existiera) no manda propósito y el núcleo acepta
  * cualquiera, como antes.
  */
-export const activateAccount = (token: string, password: string, termsVersion: string, purpose?: TokenPurpose) =>
-  site<{ account: AccountSummary; member?: SignedInMember | null }>('/activations', {
-    method: 'POST',
-    body: { token, password, termsVersion, ...(purpose ? { purpose } : {}) },
-  });
+export async function activateAccount(token: string, password: string, termsVersion: string, purpose?: TokenPurpose) {
+  const send = (withPurpose: TokenPurpose | undefined) =>
+    site<{ account: AccountSummary; member?: SignedInMember | null }>('/activations', {
+      method: 'POST',
+      body: { token, password, termsVersion, ...(withPurpose ? { purpose: withPurpose } : {}) },
+    });
+  const result = await send(purpose);
+  // Núcleo anterior: su esquema es `.strict()` y no conoce `purpose` (400 `unrecognized_keys`). El campo solo
+  // endurece (rechaza un enlace de otro tipo), así que se reintenta UNA vez sin él: el enlace sigue sirviendo.
+  // Un 400 ocurre en la validación, antes de gastar el token, de modo que el reintento no lo encuentra usado.
+  // El orden de despliegue correcto es núcleo primero; esto solo evita que el ciclo de despliegue deje a los
+  // clientes con «El enlace no es válido».
+  if (purpose && !result.ok && refusesUnknownField(result, 'purpose')) {
+    console.warn('[cuenta] el núcleo no conoce `purpose` al activar: se reintenta sin él (desplegar el núcleo nuevo).');
+    return send(undefined);
+  }
+  return result;
+}
 
 /** Datos de facturación: `null` borra un campo. */
 export const updateBilling = (accountId: string, changes: BillingChanges) =>

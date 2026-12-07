@@ -161,4 +161,29 @@ El único medio de pago es el QR de Yape. No hay variable de banco: la que exist
 
 El compose pasa las tres primeras **con su valor por omisión**, para que una variable vacía en Coolify no tape al valor del código. Los valores por omisión viven en el código de cobro (`cobro-puro.ts`, rama `fix/cobro-ui`); `DEFAULT_QR_URL` en `src/lib/admin/config-check.ts` debe coincidir con él.
 
-**Renovación del QR.** El QR vigente vence el **06-dic-2028**: reemplazar `public/cobro/yape-qr-tarjeta.png` antes de esa fecha. El archivo lo agrega la rama de cobro, no este PR; mientras no esté, el bloque de pago dice «Pago en configuración» y `/admin/health` lo informa como nota.
+**Renovación del QR.** El QR vigente vence el **06-dic-2028**: reemplazar `public/cobro/yape-qr-tarjeta.png` antes de esa fecha. El archivo ya viene en esta rama (`public/cobro/yape-qr-tarjeta.png`); si faltara, el bloque de pago diría «Pago en configuración» y `/admin/health` lo informaría como nota.
+
+**Avisos del pedido.** El aviso al operador por pedido nuevo tiene un tope de 30 por hora en total; pasado el tope sale UN resumen por hora («se pasó el tope de avisos») y los pedidos se siguen guardando en el núcleo y en `/admin/pedidos`. El acuse al cliente se limita por buzón (2 por día; `ana@gmail.com.`, los puntos de Gmail y `+etiqueta` cuentan como el mismo buzón) y por el tope global `SERVICIOS_ACUSES_POR_DIA`, que se mira antes de gastar el cupo del buzón.
+
+## 8. Orden de despliegue con el núcleo
+
+El tablero de esta cadena habla el contrato NUEVO del núcleo (los PR de pagos y de cuentas del núcleo, #153, #155 y #157). **Se despliega el núcleo primero y el tablero después.** Un tablero nuevo contra un núcleo anterior degrada así (núcleo anterior: esquemas `.strict()`, el pago con `coversUntil` obligatorio):
+
+| Acción | Contra un núcleo anterior | Qué hace el tablero |
+|---|---|---|
+| Activar la cuenta o recuperar la contraseña (`/api/cuenta/activar`) | 400 por el campo desconocido `purpose` | Reintenta UNA vez sin `purpose` (un 400 ocurre al validar, antes de gastar el token). El enlace sirve; solo se pierde la comprobación de que el enlace sea del tipo correcto, que el núcleo viejo no hace. Deja `[cuenta] el núcleo no conoce purpose…` en el registro |
+| Registrar un pago en el portal | 400 por `method` o `reason` desconocidos, o por no mandar `coversUntil` | El operador lee «El núcleo aún no soporta …: desplegar el núcleo primero (el orden es núcleo y después tablero)». No se reintenta: sin `method`/`coversUntil` el pago seguiría rechazado y con otra semántica |
+| Emitir un enlace, anular un pago, listar | Sin cambios de contrato en esta cadena | Normal |
+
+Si por un error de orden hubo clientes que vieron «El enlace no es válido», sus enlaces no se gastaron: se abren de nuevo cuando el núcleo esté al día. Lo que ESTE PR no cubre y es parte del despliegue del núcleo: `INVITE_RATE_LIMIT`, el 202 con `inviteToken` de las invitaciones, `ACCOUNT_NOT_ENTITLED` y el mes de La Paz de los precios de lista.
+
+## 9. Freno del ingreso del operador y `PROXY_SALTOS`
+
+`POST /api/admin/session` admite 5 intentos cada 15 minutos por dirección (cada intento cuenta, acierte o falle) y el sexto responde `429 TOO_MANY_ATTEMPTS` con `Retry-After`, **antes** de gastar el `scrypt` y aunque la clave sea la buena. Lo comprueba `tests/unit/admin-login-freno.test.mjs` con la ruta real.
+
+La dirección sale de `PROXY_SALTOS` (cuántos proxies propios hay delante; ver `src/lib/client-address.ts`):
+
+- **1 (por omisión)**: un solo proxy (Traefik de Coolify). Cuenta la última entrada de `X-Forwarded-For`, la que agregó el proxy; cambiar la primera no regala intentos.
+- **0**: ninguna cabecera se lee y TODOS cuentan como `sin-ip`: el contador del portal pasa a ser uno solo. Cinco intentos fallidos de cualquiera, desde cualquier lugar, **bloquean el ingreso del operador legítimo durante 15 minutos**. Es seguro frente a falsificación, pero fácil de usar como negación de servicio. En el portal, que tiene dominio propio detrás del proxy de Coolify, debe quedar en 1.
+- **Más saltos de los que hay**: se toma una entrada que escribió quien pide y el freno se puede saltar cambiando la cabecera. Con menos entradas que saltos declarados no se confía en nada (`sin-ip`).
+- Los contadores viven en la memoria del proceso: un despliegue los pone a cero, y con varias instancias cada una cuenta aparte.
