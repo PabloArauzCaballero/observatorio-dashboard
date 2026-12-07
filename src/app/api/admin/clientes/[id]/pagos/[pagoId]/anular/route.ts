@@ -1,6 +1,7 @@
 import { REASON_MAX, REASON_MIN } from '@/lib/cuenta/admin-puro';
 import { adminError, adminOk, coreRefusal, operatorFor, voidPayment } from '@/lib/cuenta/admin';
 import { isUuid } from '@/lib/cuenta/puro';
+import { forgetWholeAccount } from '@/lib/cuenta/servidor';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -32,5 +33,6 @@ export async function POST(
 
   const result = await voidPayment(session, id, pagoId, reason.slice(0, REASON_MAX));
   if (!result.ok) return coreRefusal('anular pago', result);
+  forgetWholeAccount(id);
   return adminOk(result.body.data ?? null, 201);
 }
