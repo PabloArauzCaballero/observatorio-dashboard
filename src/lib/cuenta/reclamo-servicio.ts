@@ -53,7 +53,13 @@ export interface ReclamoDeps {
   /** La cuenta que nació de ese pedido, o `null`. Mejor esfuerzo: si no se puede mirar, `ok: false`. */
   cuentaDelPedido(serviceInquiryId: string): Promise<Busqueda<string | null>>;
   radicar(cuerpo: Record<string, unknown>): Promise<CoreResult<{ claim: ReclamoPublico }>>;
-  consultar(codigo: string, accountId: string | null): Promise<CoreResult<{ claim: ReclamoPublico | null }>>;
+  /**
+   * El último aviso de un código. Con cuenta se pregunta por la cuenta; sin ella, por el pedido
+   * (`serviceInquiryId` que el tablero ya comprobó con `orderCode(id) === código`, nunca un campo
+   * del cuerpo). DEPENDENCIA del núcleo: la 0111 publicada todavía no filtra por `serviceInquiryId`;
+   * el cambio de contrato está en curso (ver el PR del núcleo).
+   */
+  consultar(codigo: string, ancla: { accountId: string | null; serviceInquiryId: string | null }): Promise<CoreResult<{ claim: ReclamoPublico | null }>>;
 }
 
 /** Quien está conectado y puede reclamar: la titular de la cuenta, con lo que el núcleo dice de ella. */
@@ -187,8 +193,8 @@ export async function radicarReclamo(entrada: EntradaDeReclamo, deps: ReclamoDep
   if (!resultado.ok) {
     const rechazo = reclamoRefusal(resultado);
     if (rechazo.code === 'CLAIM_ALREADY_OPEN') {
-      // Se devuelve el aviso abierto para que la pantalla muestre «Pago en verificación».
-      const actual = await deps.consultar(codigo, accountId);
+      // Mensaje fijo: no se usa el cuerpo del 409 (el núcleo lo manda pelado salvo a su dueño). El estado se consulta por GET con la misma compuerta.
+      const actual = await deps.consultar(codigo, { accountId, serviceInquiryId: accountId ? null : serviceInquiryId });
       const claim = actual.ok ? (actual.body.data?.claim ?? null) : null;
       return error(409, rechazo.code, rechazo.message, { body: { claim } });
     }
@@ -241,7 +247,10 @@ export async function estadoDelReclamo(
   const sinAviso: Salida = { status: 200, body: { claim: null } };
   const acceso = await decidirAcceso(codigo, entrada.cliente, deps);
   if (!acceso.permitido) return sinAviso;
-  const resultado = await deps.consultar(codigo, acceso.accountId);
+  const resultado = await deps.consultar(codigo, {
+    accountId: acceso.accountId,
+    serviceInquiryId: acceso.accountId ? null : (acceso.pedido?.serviceInquiryId ?? null),
+  });
   if (!resultado.ok) return sinAviso;
   const claim = resultado.body.data?.claim ?? null;
   if (!claim) return sinAviso;
