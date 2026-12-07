@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import {
+// Registra la resolución de `@/…` que usan los módulos de `src/lib` (ver _api-v1-harness.mjs);
+// por eso los módulos se importan DESPUÉS, de forma dinámica.
+import './_api-v1-harness.mjs';
+
+const {
   catalogueQuery,
   filterFamilies,
   historyQuery,
@@ -10,8 +14,8 @@ import {
   supportsSnapshotFallback,
   factorPageMetadata,
   FactorHistoryCompatibilityError,
-} from '../../src/lib/exogenous-factor-query.ts';
-import { isKnownLegacyPeriod, legacyFactor } from '../../src/lib/exogenous-factor-legacy.ts';
+} = await import('../../src/lib/exogenous-factor-query.ts');
+const { isKnownLegacyPeriod, legacyFactor } = await import('../../src/lib/exogenous-factor-legacy.ts');
 
 const catalogue = JSON.parse(
   readFileSync(new URL('../../src/data/exogenous-catalogue.json', import.meta.url), 'utf8'),

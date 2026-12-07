@@ -84,7 +84,7 @@ export function isUnbuilt(error: unknown): boolean {
 }
 
 export function readTradeCodes(): Promise<TradeCodes> {
-  // Clave fija: puede usar el lugar reservado de las lecturas compartidas.
+  // Clave fija: usa los lugares de claves fijas de las lecturas compartidas, sin tope por cuenta.
   return remembered('codes', async () => {
     try {
       const [codes, coverage] = await Promise.all([
@@ -129,7 +129,7 @@ export function readTradeCodes(): Promise<TradeCodes> {
       console.warn('[observatorio] la base aduanera aún no está construida');
       return { codes: {}, coverage: [] };
     }
-  }, { reserved: true });
+  }, { fixed: true });
 }
 
 export async function searchProducts(

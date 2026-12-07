@@ -1,3 +1,4 @@
+import { celdaCsv } from '@/lib/csv-seguro';
 import type { LonLatBox } from './street-types';
 
 /** Una fila analítica del callejero, urbana o de la red vial nacional. */
@@ -272,9 +273,8 @@ export function streetCsv(rows: ReadonlyArray<Record<string, string | number>>):
   const headers = first ? Object.keys(first) : [];
   const field = (value: string | number | undefined): string => {
     if (value === undefined) return '';
-    let text = String(value);
-    if (typeof value === 'string' && /^[\t\r ]*[=+\-@]/u.test(text)) text = `'${text}`;
-    return /[",\n\r]/u.test(text) ? `"${text.replace(/"/gu, '""')}"` : text;
+    // La regla de fórmulas es la del sitio (`lib/csv-seguro.ts`); se entrecomilla solo lo que lo pide.
+    return celdaCsv(value, /[",\n\r]/u);
   };
   const lines = [headers.map(field).join(',')];
   for (const row of rows) lines.push(headers.map((header) => field(row[header])).join(','));

@@ -79,6 +79,9 @@
  * puñado de cubos de desborde compartidos (8 por contador; solo en los de filas
  * nombrados en `CONTADORES_CON_DESBORDE_AMPLIADO` —mapa y descarga de lugares,
  * `export` y aduana— cada cubo vale 4 presupuestos: 32 en total).
+ * En IPv6 la identidad del cupo es el /64 (una entrada por /64: quien rota
+ * direcciones dentro del suyo no obtiene cupo nuevo; una LAN legítima detrás de
+ * un /64 comparte el cupo). IPv4 cuenta por dirección.
  * Un script que cambie de dirección en cada pedido no agranda la memoria del
  * servidor sin límite ni se lleva un cupo nuevo por dirección. El diseño y sus
  * límites conocidos están en el comentario de `ip-limit.ts`.

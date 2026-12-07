@@ -89,7 +89,7 @@ const errors = {
   },
   '503': {
     description:
-      'No es un error de la llave. Causas: el servicio de cuentas no respondió (Retry-After: 30; no cuenta cupo); el servicio atiende ya el máximo de consultas pesadas (no descuenta cupo si la llave ya estaba reconocida); no hubo conexión libre a la base (Retry-After: 5), la lectura falló (Retry-After: 60) o la consulta pasó de 25 segundos (Retry-After: 30). Estos tres últimos SÍ cuentan cupo si el servicio de cuentas ya había verificado la llave: la consulta se suma al verificar, antes de leer.',
+      'No es un error de la llave. Causas: el servicio de cuentas no respondió (Retry-After: 30; no cuenta cupo); el servicio atiende ya el máximo de consultas pesadas (no descuenta cupo si la llave ya estaba reconocida); no hubo conexión libre a la base (Retry-After: 5; también cuando las lecturas compartidas que arranca la API —las consultas de aduana, prensa y búsquedas, que escoge quien llama— ya están ocupadas por otros clientes, o cuando una misma cuenta, con una o con varias llaves, pide a la vez dos consultas frías DISTINTAS de esas: se atiende una por cuenta y la segunda recibe este 503; reintentar tras Retry-After funciona), la lectura falló (Retry-After: 60) o la consulta pasó de 25 segundos (Retry-After: 30). Estos tres últimos SÍ cuentan cupo si el servicio de cuentas ya había verificado la llave: la consulta se suma al verificar, antes de leer.',
     headers: { ...quotaHeaders, ...retryAfter },
     content: errorContent,
   },
@@ -335,7 +335,7 @@ const DOCUMENT = {
           {
             ...list(
               'ciudad',
-              'Obligatorio. La ciudad. Las grafías que el dato trae para una misma ciudad se unifican en la canónica: `Municipio Santa Cruz de la Sierra`, `Santa Cruz de La Sierra` y `Santa Cruz de la Sierra` son la misma; se leen todas las grafías, ningún lugar sale dos veces y la columna `ciudad` trae la canónica. `Santa Cruz` a secas (el departamento, que el dato también usa como localidad: 27 filas) es una grafía propia y NO se funde con la ciudad, hasta medir el alias.',
+              'Obligatorio. La ciudad. Las grafías que el dato trae para una misma ciudad se unifican en la canónica: `Municipio Santa Cruz de la Sierra`, `Santa Cruz de La Sierra` y `Santa Cruz de la Sierra` son la misma; se leen todas las grafías, ningún lugar sale dos veces y la columna `ciudad` trae la canónica. `Santa Cruz` a secas (el departamento, que el dato también usa como localidad: 27 filas) es una grafía propia y NO se funde con la ciudad, hasta medir el alias: devuelve esas 27 filas con 200 y el encabezado `X-Aviso-Ciudad`, que dice que la ciudad es `Santa Cruz de la Sierra`.',
               12,
               undefined,
               'ciudades',
@@ -361,6 +361,11 @@ const DOCUMENT = {
             'X-Lectura-Truncada': {
               description: `Solo cuando la consulta pasó de los ${miles(EXPORT_PLACE_LIMIT)} lugares que lee como máximo y el plan no la recortó antes: ese techo. Faltan lugares; pedir menos ciudades o familias por consulta.`,
               schema: { type: 'integer' },
+            },
+            'X-Aviso-Ciudad': {
+              description:
+                'Solo cuando una ciudad pedida es el comienzo del nombre de otra grafía mucho mayor del dato (hoy `Santa Cruz`, 27 filas, frente a `Santa Cruz de la Sierra`, la ciudad): dice cuántos lugares trae lo pedido y cuál es la grafía que contiene la ciudad entera.',
+              schema: { type: 'string' },
             },
           }),
           ...badRequest,
