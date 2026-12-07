@@ -109,6 +109,20 @@ La API vecina **no** se publica por ahí: hoy corre con la autenticación desact
 
 `render.yaml` queda en el repositorio para el despliegue anterior en Render, que lee la base de Neon.
 
+## CSV del sitio
+
+Todo CSV que sale del sitio pasa por una sola regla de fórmulas, `src/lib/csv-seguro.ts`: una
+celda de texto que empieza con `=`, `+`, `-` o `@` (también tras espacios, tabulación, retorno de
+carro, caracteres invisibles como U+200B o U+FEFF, o con los signos de ancho completo `＝ ＋ － ＠`)
+sale con un apóstrofo delante; los números no se tocan. La lista de vías que la usan está en la
+cabecera de ese archivo.
+
+**Marca de orden de bytes (BOM).** `/api/export?format=csv` antepone el BOM UTF-8 (`EF BB BF`, tres
+bytes) a todo CSV no vacío, igual que la API `/api/v1` (`formato=csv`) y las demás descargas: así
+Excel lee las tildes sin preguntar. Un script externo que lea ese CSV como `utf-8` simple verá el BOM
+pegado al nombre de la primera columna; debe leerlo como `utf-8-sig` (Python), `skip_bom`/`Encoding.UTF8`
+(otros lenguajes) o quitar el primer `U+FEFF`. Antes de este cambio `/api/export` no lo llevaba.
+
 ## Ramas
 
 - `dev` — la rama que Coolify despliega. Un push aquí actualiza el tablero en producción.

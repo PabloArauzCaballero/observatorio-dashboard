@@ -158,6 +158,23 @@ test('recuperar, CONTROL: con SITE_ORIGIN o con producción declarada SÍ pide e
   assert.equal(POSTs().length, 1, 'producción declarada explícitamente sí emite');
 });
 
+test('recuperar: dos correos largos que comparten los 64 primeros caracteres NO comparten contador (el freno es por correo entero)', async () => {
+  aplicar({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: 'test', SITE_ORIGIN: 'https://test.datosbolivia.com' });
+  // Dos correos de más de 64 caracteres que difieren SOLO después del carácter 64.
+  const prefijo = randomUUID().replaceAll('-', '').padEnd(64, 'p');
+  const uno = `${prefijo}1@ejemplo.bo`;
+  const dos = `${prefijo}2@ejemplo.bo`;
+  assert.ok(uno.length > 64 && uno.slice(0, 64) === dos.slice(0, 64));
+  // El primero agota SU cupo (3 por hora): los tres llegan al núcleo y el cuarto se calla.
+  for (let i = 0; i < 3; i += 1) assert.equal((await pedirRecuperar(uno)).status, 202);
+  assert.equal(POSTs().length, 3, 'tres enlaces pedidos al núcleo para el primer correo');
+  assert.equal((await pedirRecuperar(uno)).status, 202);
+  assert.equal(POSTs().length, 3, 'el cuarto pedido del mismo correo se calla (sin llamada al núcleo)');
+  // El segundo correo, aunque comparta los 64 primeros caracteres, conserva su cupo entero.
+  for (let i = 0; i < 3; i += 1) assert.equal((await pedirRecuperar(dos)).status, 202);
+  assert.equal(POSTs().length, 6, 'el segundo correo no hereda el contador del primero');
+});
+
 /* -------------------------------- Miembros -------------------------------- */
 
 const pedirInvitar = () => {
@@ -241,4 +258,65 @@ test('portal, CONTROL: con SITE_ORIGIN, crear cuenta y emitir enlace SÍ llegan 
     POSTs().map((l) => l.url.replace(NUCLEO, '')),
     ['/api/v1/admin/subscriptions/accounts', `/api/v1/admin/subscriptions/accounts/${CUENTA}/tokens`],
   );
+});
+
+/* ------------------- Excepción deliberada: el origen «request» ------------------- */
+
+/*
+ * Un operador AUTENTICADO que llega por un host que no es el del portal (p. ej.
+ * la IP cruda por el 3050) y sin ninguna variable de origen SÍ obtiene un enlace
+ * con ese host (`source: 'request'`): es la excepción documentada en
+ * docs/operacion-cuentas-y-avisos.md (secciones 1 y 2). Lo que nunca puede
+ * ocurrir es que ese host sea el del portal (rebotaría al login de operadores).
+ */
+const emitirDesdeHost = async (cabeceras) => {
+  globalThis.fetch = async (url, init = {}) => {
+    llamadas.push({ url: String(url), metodo: init.method ?? 'GET' });
+    return {
+      ok: true,
+      status: 201,
+      json: async () => ({ data: { token: 'tok_de_prueba', expiresAt: '2026-12-31T00:00:00Z' } }),
+    };
+  };
+  delete process.env.RESEND_API_KEY; // sin correo: solo interesa el enlace de la respuesta
+  const csrf = entrarComoOperador();
+  const peticion = new Request('http://localhost:3000/api/admin/clientes/x/enlace', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-obs-csrf': csrf, ...cabeceras },
+    body: JSON.stringify({ purpose: 'RESET' }),
+  });
+  return enlace.POST(peticion, { params: Promise.resolve({ id: CUENTA }) });
+};
+
+test('portal, origen «request»: un operador autenticado por un host que NO es el del portal obtiene el enlace con ese host', async () => {
+  aplicar({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: 'test', ADMIN_HOST: 'portal.ejemplo.com' });
+  const res = await emitirDesdeHost({ host: '203.0.113.9:3050', 'x-forwarded-proto': 'http' });
+  assert.equal(res.status, 201);
+  const cuerpo = await res.json();
+  assert.equal(cuerpo.link, 'http://203.0.113.9:3050/cuenta/activar?token=tok_de_prueba&uso=reset');
+  assert.equal(POSTs().length, 1, 'el token SÍ se pidió al núcleo');
+});
+
+test('portal, origen «request», CONTROL: por el host del portal (o sin host) NO se emite, aunque el operador esté autenticado', async () => {
+  aplicar({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: 'test', ADMIN_HOST: 'portal.ejemplo.com' });
+  const res = await emitirDesdeHost({ host: 'portal.ejemplo.com' });
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).error.code, 'ORIGIN_NOT_CONFIGURED');
+  assert.deepEqual(llamadas, []);
+
+  const sinHost = await emitirDesdeHost({ host: '' });
+  assert.equal(sinHost.status, 503, 'sin host tampoco');
+  assert.deepEqual(llamadas, []);
+});
+
+test('portal, origen «request», CONTROL: con SITE_ORIGIN el host de la petición NO manda', async () => {
+  aplicar({
+    NODE_ENV: 'production',
+    ADMIN_ENVIRONMENT_LABEL: 'test',
+    ADMIN_HOST: 'portal.ejemplo.com',
+    SITE_ORIGIN: 'https://test.datosbolivia.com',
+  });
+  const res = await emitirDesdeHost({ host: '203.0.113.9:3050', 'x-forwarded-proto': 'http' });
+  assert.equal(res.status, 201);
+  assert.equal((await res.json()).link, 'https://test.datosbolivia.com/cuenta/activar?token=tok_de_prueba&uso=reset');
 });
