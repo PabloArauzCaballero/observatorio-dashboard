@@ -9,8 +9,9 @@ export const num = (value: number, decimals = 0) => value.toLocaleString('es-BO'
 export const price = (offer: AutomotiveOffer) => `${offer.currency} ${num(offer.price)}`;
 /*
  * Las descargas del menú. `/api/transporte/estudio` sin `formato` (el JSON del estudio y
- * sus fuentes) es la fuente interna de la página (`StudyLoader`), no una descarga: la
- * ruta lo sirve entero y sin puerta, así que no se ofrece aquí. Solo el CSV pasa por la
+ * sus fuentes) es la fuente interna de la página (`StudyLoader`) y una VISTA PÚBLICA, no
+ * una descarga: la ruta lo sirve entero y sin puerta mientras no pase de 500 filas
+ * (`FILAS_JSON_SIN_PUERTA`; hoy ~260) y por eso no se ofrece aquí. Solo el CSV pasa por la
  * puerta y el corte del plan (`descargas-plan.ts`).
  */
 export const studyDownloads = [
@@ -37,5 +38,5 @@ export function Evidence({ study, ids }: { study: AutomotiveStudy; ids: string[]
 }
 
 export function StudyCaveat({ study }: { study: AutomotiveStudy }) {
-  return <div className="callout"><strong>Corte del {study.observedAt}.</strong> Las ofertas observadas y los registros oficiales cubren períodos distintos. Los anuncios no acreditan existencias, precio final ni ventas. <a href="/api/transporte/estudio">Descargar evidencia y condiciones</a>.</div>;
+  return <div className="callout"><strong>Corte del {study.observedAt}.</strong> Las ofertas observadas y los registros oficiales cubren períodos distintos. Los anuncios no acreditan existencias, precio final ni ventas. <a href="/api/transporte/estudio">Ver los datos del estudio (JSON, fuente de esta página)</a>.</div>;
 }
