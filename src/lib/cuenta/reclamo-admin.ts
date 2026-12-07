@@ -139,6 +139,7 @@ export function avisarPagoRecibido(verificado: Verificado): Promise<EnvioAlClien
       periodo: verificado.claim.billingPeriod,
       vigenteHasta: cuenta?.paidUntil ?? null,
       enlaceCuenta: enlaceAlSitio(entornoDeEnlaces(), '/cuenta'),
+      enlaceRecuperar: enlaceAlSitio(entornoDeEnlaces(), '/cuenta/recuperar'),
     }),
   );
 }

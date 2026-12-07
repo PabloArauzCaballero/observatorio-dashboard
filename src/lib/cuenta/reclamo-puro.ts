@@ -20,11 +20,14 @@ import { armar, bs, claveReferencia, diaDeLaPaz, orderCode, unaLinea, type Corre
 import {
   REASON_MAX,
   REASON_MIN,
+  REFERENCE_CAUSE_MESSAGES,
   adminRefusal,
   buildPaymentBody,
   coverageOverrideProblem,
   operationProblem,
   reasonOf,
+  referenceCause,
+  referenceCauseOfCore,
   type CoreFailure,
   type Refusal,
 } from './admin-puro';
@@ -178,7 +181,6 @@ export function esCodigoDeCuenta(codigo: string, accountId: string): boolean {
 export const OPERACION_TEXTO_MAX = 64;
 export const OPERACION_CLAVE_MIN = 6;
 export const OPERACION_CLAVE_MAX = 32;
-const OPERACION_DISTINTOS_MIN = 3;
 /** Letras, cifras y los separadores con que se copia un número: sin marcas ni texto libre. */
 const OPERACION_CARACTERES = /^[\p{L}\p{N}][\p{L}\p{N} ._/#-]*$/u;
 
@@ -188,10 +190,12 @@ export type OperacionLeida =
 
 /**
  * El número de operación que escribió el cliente: el mismo contrato que valida
- * el núcleo. Con la clave del libro (`claveReferencia`: NFKC, minúsculas, solo
- * `[a-z0-9]`) debe tener de 6 a 32 caracteres y al menos 3 distintos (`000000`
- * no es un número de operación). Se manda tal como lo escribió, con los espacios
- * colapsados; la clave solo sirve para validar.
+ * el núcleo, y con la misma regla que el operador (`referenceCause`, una sola
+ * función): tras NFKC y minúsculas solo a-z, 0-9 y los separadores permitidos;
+ * con la clave del libro (`claveReferencia`) de 6 a 32 caracteres, al menos 3
+ * distintos (`000000` no es un número de operación) y al menos una cifra. Se
+ * manda tal como lo escribió, con los espacios colapsados; la clave solo sirve
+ * para validar.
  */
 export function validarOperacion(crudo: unknown): OperacionLeida {
   if (typeof crudo !== 'string') return { ok: false, razon: 'Falta el número de operación de Yape.' };
@@ -204,14 +208,13 @@ export function validarOperacion(crudo: unknown): OperacionLeida {
     return { ok: false, razon: 'El número de operación lleva solo letras, cifras, espacios y . _ / # -' };
   }
   const clave = claveReferencia(valor);
-  if (clave.length < OPERACION_CLAVE_MIN) {
+  const causa = referenceCause(valor);
+  if (causa === 'PAYMENT_REFERENCE_TOO_SHORT') {
     return { ok: false, razon: `El número de operación tiene al menos ${OPERACION_CLAVE_MIN} letras o cifras: revisar el comprobante.` };
   }
+  if (causa !== null) return { ok: false, razon: REFERENCE_CAUSE_MESSAGES[causa] };
   if (clave.length > OPERACION_CLAVE_MAX) {
     return { ok: false, razon: `El número de operación tiene como máximo ${OPERACION_CLAVE_MAX} letras o cifras: revisar el comprobante.` };
-  }
-  if (new Set(clave).size < OPERACION_DISTINTOS_MIN) {
-    return { ok: false, razon: 'Ese no parece un número de operación de Yape (repite casi las mismas cifras): revisar el comprobante.' };
   }
   return { ok: true, valor, clave };
 }
@@ -370,6 +373,9 @@ export function reclamoRefusal(fallo: CoreFailure): Refusal {
     return { status: 404, code: 'NOT_FOUND', message: 'No se encontró el pedido o la cuenta de ese código. Revisar el código de pedido.' };
   }
   if (fallo.status === 400) {
+    // Si el núcleo rechazó el número de operación se dice por qué (qué cambiar), no el genérico.
+    const causa = referenceCauseOfCore(fallo);
+    if (causa) return { status: 400, code: causa, message: REFERENCE_CAUSE_MESSAGES[causa] };
     return { status: 400, code: 'VALIDATION_ERROR', message: 'No se aceptaron los datos del aviso. Revisar el código y el número de operación.' };
   }
   if (fallo.status === 401 || fallo.status === 403) {
@@ -448,6 +454,10 @@ export function verificacionRefusal(
   }
   if (fallo.status === 404) {
     return { status: 404, code: 'NOT_FOUND', message: 'El reclamo o su cuenta ya no existe. Recargar la cola.' };
+  }
+  const causaDeReferencia = referenceCauseOfCore(fallo);
+  if (causaDeReferencia) {
+    return { status: 400, code: causaDeReferencia, message: REFERENCE_CAUSE_MESSAGES[causaDeReferencia] };
   }
   if (fallo.status === 400 && motivo === null && fallo.details && 'issues' in fallo.details) {
     return { status: 400, code: 'VALIDATION_ERROR', message: 'El núcleo no aceptó los datos. Revisarlos y volver a intentar.' };
@@ -689,6 +699,21 @@ export interface PrecargaDePago {
 }
 
 /**
+ * El enlace de «Abrir la cuenta de este pedido»: lleva el periodo (MONTHLY o ANNUAL) del reclamo
+ * para que el formulario de cuenta nueva lo traiga elegido. Con el periodo fijo en MENSUAL, un
+ * reclamo anual daba 409 CLAIM_PLAN_MISMATCH al verificar. Sin periodo válido no lo lleva.
+ */
+export function enlaceAbrirCuenta(serviceInquiryId: string, periodo: unknown): string {
+  const sufijo = periodo === 'ANNUAL' || periodo === 'MONTHLY' ? `&periodo=${periodo}` : '';
+  return `/admin/clientes?pedido=${encodeURIComponent(serviceInquiryId)}${sufijo}#nueva-cuenta`;
+}
+
+/** El periodo que trae el enlace de `enlaceAbrirCuenta`: solo MONTHLY o ANNUAL; lo demás, MONTHLY (el de siempre). */
+export function periodoDelEnlace(valor: unknown): 'MONTHLY' | 'ANNUAL' {
+  return valor === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
+}
+
+/**
  * El formulario de pago de un reclamo, precargado: el monto de lista que guardó
  * el núcleo (el operador lo confirma contra su app de Yape) y el número de
  * operación como referencia. El plan, el periodo y la cuenta ya son los del
@@ -819,6 +844,8 @@ export interface PagoRecibidoEntrada {
   vigenteHasta: string | null;
   /** `https://…/cuenta`, o `null` si este entorno no puede dar un origen seguro. */
   enlaceCuenta: string | null;
+  /** `https://…/cuenta/recuperar`, o `null` si no hay origen seguro: para quien aún no fijó su contraseña. */
+  enlaceRecuperar?: string | null;
 }
 
 /** El `notice` con que el núcleo avisa que el pago se registró pero la cuenta SUSPENDED/CANCELLED no se reactivó. */
@@ -888,6 +915,10 @@ export function pagoRecibidoCorreo(entrada: PagoRecibidoEntrada): Correo {
     entrada.enlaceCuenta
       ? `Ya puedes entrar a Mi cuenta (${entrada.enlaceCuenta}) para ver el plan, las llaves y el consumo.`
       : 'Ya puedes entrar a Mi cuenta en DatosBolivia.com para ver el plan, las llaves y el consumo.',
+    // Una cuenta abierta por el equipo nace sin contraseña: quien aún no la fijó no puede «entrar» sin esto.
+    entrada.enlaceRecuperar
+      ? `Si todavía no fijaste tu contraseña, usa el enlace de activación que recibiste al abrirse tu cuenta (vence a los 7 días). Si ya venció o lo perdiste, pide uno nuevo en ${entrada.enlaceRecuperar}.`
+      : 'Si todavía no fijaste tu contraseña, usa el enlace de activación que recibiste al abrirse tu cuenta (vence a los 7 días). Si ya venció o lo perdiste, pide uno nuevo en «Recuperar contraseña» de Mi cuenta (/cuenta/recuperar).',
     'DatosBolivia.com',
   ]);
 }

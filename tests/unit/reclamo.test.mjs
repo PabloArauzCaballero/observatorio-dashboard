@@ -124,7 +124,7 @@ test('el número de operación usa la misma normalización que el libro (claveRe
   assert.equal(validarOperacion('AB12CD34').ok, true);
   assert.equal(validarOperacion('A'.repeat(32)).ok, false, 'un solo carácter repetido no es un número de operación');
   assert.equal(validarOperacion('ab'.repeat(16)).ok, false, 'solo dos caracteres distintos');
-  assert.equal(validarOperacion('abc'.repeat(10) + 'ab').ok, true, '32 caracteres con tres distintos pasa');
+  assert.equal(validarOperacion('ab1'.repeat(10) + 'ab').ok, true, '32 caracteres con tres distintos y una cifra pasa');
 });
 
 test('el número de operación rechaza lo vacío, corto, largo, repetido y con marcas', () => {
@@ -1148,14 +1148,43 @@ test('ÍNDICE: falla cerrado: sin poder leer no se dice «no existe», y se rein
   estado.falla = true;
   assert.deepEqual(await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-000000000001')), { ok: false });
   assert.deepEqual(await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-000000000001')), { ok: false });
-  assert.equal(estado.lecturas.length, 2, 'no se queda con el fallo: cada consulta vuelve a intentar');
+  assert.equal(estado.lecturas.length, 1, 'con la base caída no se lee otra vez antes de la espera mínima');
+  estado.ahora += 6_000;
+  assert.deepEqual(await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-000000000001')), { ok: false });
+  assert.equal(estado.lecturas.length, 2, 'pasada la espera, vuelve a intentar: no se queda con el fallo');
   estado.falla = false;
+  estado.ahora += 6_000;
   assert.equal((await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-000000000001'))).valor?.planCode, 'analista');
   // Ya cargado, una caída de la base no tumba lo que el índice conoce, pero un desconocido tampoco se declara inexistente.
   estado.falla = true;
   estado.ahora += 6_000;
   assert.equal((await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-000000000001'))).ok, true);
   assert.deepEqual(await instancia.buscar(cobro.orderCode('00000000-0000-4000-8000-0000000000ff')), { ok: false });
+});
+
+test('ÍNDICE: con la base caída, mil códigos desconocidos cuestan UNA lectura por ventana y nunca dicen «no existe»', async () => {
+  const conocido = '00000000-0000-4000-8000-000000000001';
+  const { estado, instancia } = indiceDePrueba([filaIdx(conocido, 1)]);
+  assert.equal((await instancia.buscar(cobro.orderCode(conocido))).ok, true);
+  assert.equal(estado.lecturas.length, 1);
+  estado.falla = true;
+  estado.ahora += 6_000;
+  for (let i = 0; i < 1_000; i += 1) {
+    const r = await instancia.buscar(cobro.orderCode(`cccccccc-0000-4000-8000-${String(i).padStart(12, '0')}`));
+    assert.deepEqual(r, { ok: false }, 'sin poder leer, no se dice «no existe» (falla cerrado)');
+  }
+  assert.equal(estado.lecturas.length, 2, 'una sola lectura fallida; antes eran mil, una por código');
+  // Lo que el índice ya conoce sigue saliendo sin leer.
+  assert.equal((await instancia.buscar(cobro.orderCode(conocido))).ok, true);
+  assert.equal(estado.lecturas.length, 2);
+  // Pasada la espera, un nuevo intento; y con la base de vuelta, el desconocido sí se declara inexistente.
+  estado.ahora += 6_000;
+  await instancia.buscar(cobro.orderCode('cccccccc-0000-4000-8000-0000000000aa'));
+  assert.equal(estado.lecturas.length, 3);
+  estado.falla = false;
+  estado.ahora += 6_000;
+  assert.deepEqual(await instancia.buscar(cobro.orderCode('cccccccc-0000-4000-8000-0000000000bb')), { ok: true, valor: null });
+  assert.equal(estado.lecturas.length, 4);
 });
 
 test('ÍNDICE: un código mal formado no cuesta ninguna lectura', async () => {
@@ -1213,4 +1242,128 @@ test('planAdmiteAviso coincide con los planes que tienen precio de lista: a medi
       assert.equal(planAdmiteAviso(codigo), exacto, `${codigo} ${periodo}`);
     }
   }
+});
+
+/* ------------------------------------------- FX4: la regla del núcleo, también aquí */
+
+// Casos de `payment-claim-rules.spec.ts` / `subscription-reference` del núcleo (feat/nucleo-contrato-cuentas 82cab59): lo que
+// el núcleo acepta y rechaza. El cliente y el operador usan UNA función (`referenceCause`), así que las dos puertas coinciden.
+const REFERENCIAS_RECHAZADAS = [
+  ['ABCDEF', 'PAYMENT_REFERENCE_NO_DIGIT'],
+  ['efectivo', 'PAYMENT_REFERENCE_NO_DIGIT'],
+  ['000000', 'PAYMENT_REFERENCE_LOW_ENTROPY'],
+  ['ababab', 'PAYMENT_REFERENCE_LOW_ENTROPY'],
+  ['12345', 'PAYMENT_REFERENCE_TOO_SHORT'],
+  ['1-2 3 4 5', 'PAYMENT_REFERENCE_TOO_SHORT'],
+  ['AB12É456', 'REFERENCE_INVALID'],
+  ['ab1234', 'ok'],
+  ['а12345b', 'REFERENCE_INVALID'], // «а» cirílica
+  ['123456\u0301', 'REFERENCE_INVALID'], // marca combinante
+  ['12*3456', 'REFERENCE_INVALID'],
+  ['12\t3456', 'REFERENCE_INVALID'],
+];
+
+test('FX4: «ABCDEF» (sin cifra) ya no pasa el cliente: dice por qué, no el genérico', () => {
+  const leido = validarOperacion('ABCDEF');
+  assert.equal(leido.ok, false);
+  assert.match(leido.razon, /al menos una cifra/u);
+  assert.doesNotMatch(leido.razon, /No se aceptaron/u);
+});
+
+test('FX4: el cliente y el operador aplican la MISMA regla estricta del núcleo, con un mensaje por causa', () => {
+  for (const [texto, causa] of REFERENCIAS_RECHAZADAS) {
+    assert.equal(adminPuro.referenceCause(texto), causa === 'ok' ? null : causa, `referenceCause(${JSON.stringify(texto)})`);
+    // El operador y el cliente colapsan los espacios en blanco antes de mirar: un tabulador llega como espacio.
+    if (texto.includes('\t')) continue;
+    const operador = adminPuro.operationProblem(texto);
+    assert.equal(operador === null, causa === 'ok', `operationProblem(${JSON.stringify(texto)})`);
+    if (causa !== 'ok') assert.equal(operador, adminPuro.REFERENCE_CAUSE_MESSAGES[causa]);
+  }
+  // En el cliente, además de la regla del núcleo rige el texto propio del reclamo (empezar por letra o cifra, 64 caracteres).
+  // El tabulador se excluye: el formulario colapsa los espacios en blanco y manda un espacio, que sí es un separador.
+  for (const [texto, causa] of REFERENCIAS_RECHAZADAS.filter(([texto]) => !texto.includes('\t'))) {
+    assert.equal(validarOperacion(texto).ok, causa === 'ok', `validarOperacion(${JSON.stringify(texto)})`);
+  }
+  // Una letra de otro alfabeto o con tilde pasa el texto del formulario (es una letra) pero el núcleo la rechaza: ahora también aquí.
+  for (const texto of ['AB12É456', 'а12345b', 'Ñ1234567']) {
+    const leido = validarOperacion(texto);
+    assert.equal(leido.ok, false, texto);
+    assert.match(leido.razon, /letras de la a a la z/u);
+  }
+  // Ancho completo (NFKC) y los separadores permitidos siguen pasando, como en el núcleo.
+  assert.equal(validarOperacion('１２３４５６').ok, true);
+  assert.equal(validarOperacion('A1-B2_C3 D4#E5/F6.G7').ok, true);
+  assert.equal(adminPuro.operationProblem('ABC-123 456'), null);
+  assert.equal(adminPuro.operationProblem('12\u200b34\u200c56'), null, 'los caracteres de ancho cero se ignoran como en el núcleo');
+  // Los mensajes por causa son distintos entre sí y hablan en español.
+  const mensajes = Object.values(adminPuro.REFERENCE_CAUSE_MESSAGES);
+  assert.equal(new Set(mensajes).size, 4);
+  for (const mensaje of mensajes) assert.match(mensaje, /operación/u);
+});
+
+test('FX4: un 400 del núcleo por el número de operación se traduce por causa (details.reason o texto de la incidencia), no al genérico', () => {
+  const causas = ['REFERENCE_INVALID', 'PAYMENT_REFERENCE_TOO_SHORT', 'PAYMENT_REFERENCE_LOW_ENTROPY', 'PAYMENT_REFERENCE_NO_DIGIT'];
+  for (const causa of causas) {
+    const esperado = adminPuro.REFERENCE_CAUSE_MESSAGES[causa];
+    // Registrar un pago: `RequestValidationError({ reference, reason: code })`.
+    const pago = adminPuro.adminRefusal(fallo(400, 'VALIDATION_ERROR', { reason: causa, reference: 'The reference needs ...' }));
+    assert.deepEqual([pago.status, pago.code, pago.message], [400, causa, esperado]);
+    // Verificar un reclamo: la incidencia de `reference` lleva «CODIGO: frase».
+    const verificar = verificacionRefusal(fallo(400, 'VALIDATION_ERROR', { issues: [{ code: 'custom', path: ['reference'], message: `${causa}: The reference ...` }] }));
+    assert.deepEqual([verificar.status, verificar.code, verificar.message], [400, causa, esperado]);
+  }
+  // Avisar un pago (cliente): la incidencia de `operationNumber` trae solo la frase en inglés del núcleo.
+  const frases = {
+    REFERENCE_INVALID: 'The operation number may only hold the letters a-z, the digits 0-9 and the separators space - . / _ #: no accented, Cyrillic, symbol or control characters',
+    PAYMENT_REFERENCE_TOO_SHORT: 'The operation number needs at least 6 letters or digits',
+    PAYMENT_REFERENCE_LOW_ENTROPY: 'The operation number uses too few different characters: it is not a Yape operation number',
+    PAYMENT_REFERENCE_NO_DIGIT: 'The operation number needs at least one digit: a Yape operation number is numeric',
+  };
+  for (const causa of causas) {
+    const rechazo = reclamoRefusal(fallo(400, 'VALIDATION_ERROR', { issues: [{ code: 'custom', path: ['operationNumber'], message: frases[causa] }] }));
+    assert.deepEqual([rechazo.status, rechazo.code, rechazo.message], [400, causa, adminPuro.REFERENCE_CAUSE_MESSAGES[causa]]);
+    assert.doesNotMatch(rechazo.message, /No se aceptaron|El núcleo no aceptó/u);
+  }
+  // Un 400 que no es por la referencia sigue siendo el genérico.
+  assert.equal(reclamoRefusal(fallo(400, 'VALIDATION_ERROR', { issues: [{ code: 'custom', path: ['paidAt'], message: 'The payment time is in the future' }] })).code, 'VALIDATION_ERROR');
+  assert.equal(verificacionRefusal(fallo(400, 'VALIDATION_ERROR', { issues: [{ code: 'custom', path: ['amountBob'], message: 'x' }] })).code, 'VALIDATION_ERROR');
+});
+
+test('FX4: «Abrir la cuenta de este pedido» lleva el periodo del reclamo y el formulario lo toma por defecto', () => {
+  const id = '11111111-2222-4333-8444-555555555555';
+  assert.equal(puro.enlaceAbrirCuenta(id, 'ANNUAL'), `/admin/clientes?pedido=${id}&periodo=ANNUAL#nueva-cuenta`);
+  assert.equal(puro.enlaceAbrirCuenta(id, 'MONTHLY'), `/admin/clientes?pedido=${id}&periodo=MONTHLY#nueva-cuenta`);
+  assert.equal(puro.enlaceAbrirCuenta(id, 'raro'), `/admin/clientes?pedido=${id}#nueva-cuenta`, 'un periodo inválido no viaja');
+  assert.equal(puro.periodoDelEnlace('ANNUAL'), 'ANNUAL');
+  assert.equal(puro.periodoDelEnlace('MONTHLY'), 'MONTHLY');
+  for (const raro of ['', undefined, 'annual', 'ANNUAL; DROP', 7]) assert.equal(puro.periodoDelEnlace(raro), 'MONTHLY');
+  const base = '../../src/components/admin';
+  const reclamos = readFileSync(new URL(`${base}/reclamos.tsx`, import.meta.url), 'utf8');
+  const clientes = readFileSync(new URL(`${base}/clientes.tsx`, import.meta.url), 'utf8');
+  const pagina = readFileSync(new URL('../../src/app/admin/(private)/clientes/page.tsx', import.meta.url), 'utf8');
+  assert.match(reclamos, /enlaceAbrirCuenta\(reclamo\.serviceInquiryId, reclamo\.billingPeriod\)/u, 'el enlace del reclamo usa el periodo del reclamo');
+  assert.match(clientes, /name="billingPeriod" defaultValue=\{prefill\?\.billingPeriod \?\? 'MONTHLY'\}/u, 'el formulario toma el periodo del enlace');
+  assert.match(pagina, /billingPeriod: periodoDelEnlace\(pick\('periodo'\)\)/u, 'la página lee el periodo del enlace');
+});
+
+test('FX4: el correo «pago recibido» dice qué hacer si aún no se fijó la contraseña', () => {
+  const con = pagoRecibidoCorreo({ codigo: CODIGO_PEDIDO, planNombre: 'Profesional', periodo: 'ANNUAL', vigenteHasta: null, enlaceCuenta: 'https://datosbolivia.com/cuenta', enlaceRecuperar: 'https://datosbolivia.com/cuenta/recuperar' });
+  for (const texto of [con.text, con.html]) {
+    assert.match(texto, /todavía no fijaste tu contraseña/u);
+    assert.match(texto, /enlace de activación/u);
+    assert.match(texto, /7 días/u);
+    assert.ok(texto.includes('https://datosbolivia.com/cuenta/recuperar'));
+  }
+  const sin = pagoRecibidoCorreo({ codigo: CODIGO_PEDIDO, planNombre: 'Analista', periodo: 'MONTHLY', vigenteHasta: null, enlaceCuenta: null });
+  assert.match(sin.text, /todavía no fijaste tu contraseña/u);
+  assert.match(sin.text, /\/cuenta\/recuperar/u);
+  // El correo neutro (cuenta sin reactivar) no promete entrar: no lleva esa indicación.
+  assert.doesNotMatch(pagoRecibidoSinPlanCorreo({ codigo: CODIGO_PEDIDO, planNombre: 'Analista' }).text, /contraseña/u);
+});
+
+test('FX4: el POST del reclamo manda serviceInquiryId (lo único que permite al núcleo dar el detalle del 409 a un anónimo)', () => {
+  const sinCuenta = cuerpoDelReclamo({ codigo: CODIGO_PEDIDO, planCode: 'profesional', billingPeriod: 'ANNUAL', operationNumber: 'AB12CD34', paidAt: null, serviceInquiryId: PEDIDO_ID, subscriberAccountId: null, origen: '203.0.113.0/24' });
+  assert.equal(sinCuenta.serviceInquiryId, PEDIDO_ID);
+  assert.equal(sinCuenta.origin, '203.0.113.0/24');
+  assert.ok(!('subscriberAccountId' in sinCuenta));
 });
