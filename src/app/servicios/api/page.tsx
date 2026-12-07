@@ -157,7 +157,7 @@ const LUGARES = `{
 const ERRORES: ReadonlyArray<{ codigo: string; cuando: string; que: string }> = [
   {
     codigo: '400',
-    cuando: 'Un parámetro no es válido o falta uno obligatorio: un pageSize fuera de 1 a 5.000, una fecha mal escrita, un cursor ajeno, una ciudad de más o un código de serie que no existe.',
+    cuando: 'Un parámetro no es válido o falta uno obligatorio: un pageSize fuera de 1 a 5.000, una fecha mal escrita, un cursor ajeno o una ciudad de más. No cuenta cupo, salvo un 400 que solo la base puede decidir (en aduana, una combinación de filtros que el INE no publica): ese se descubre al leer y sí cuenta.',
     que: 'Corregir el pedido. El campo «error» dice qué se espera y «parametro» nombra el parámetro.',
   },
   {
@@ -171,14 +171,24 @@ const ERRORES: ReadonlyArray<{ codigo: string; cuando: string; que: string }> = 
     que: 'Renovar o cambiar de plan en Servicios.',
   },
   {
+    codigo: '404',
+    cuando: 'La ruta no existe en la API, o el código de serie no tiene la forma «fuente.clave» (fuentes: diario, macro, panel, bcb). Esos dos no cuentan cupo. Un código con forma válida que no está en el catálogo también es un 404, pero solo se descubre leyendo y sí cuenta.',
+    que: 'Revisar la ruta en /api/v1/openapi.json y el código en /api/v1/series.',
+  },
+  {
+    codigo: '405',
+    cuando: 'Se usó un método distinto de GET, HEAD u OPTIONS: la API es de solo lectura. El encabezado Allow dice cuáles hay.',
+    que: 'Pedir con GET.',
+  },
+  {
     codigo: '429',
-    cuando: `Se agotó el cupo del mes, la llave pasó de las consultas por minuto de su plan, o la misma dirección presentó más de ${FAILED_KEYS_PER_WINDOW} llaves rechazadas en diez minutos. Una consulta frenada así no descuenta cupo.`,
-    que: 'Esperar los segundos que indica Retry-After.',
+    cuando: `Se agotó el cupo del mes; la llave pasó de las consultas por minuto de su plan; la misma llave ya tiene una consulta de datos en curso (se atiende una a la vez) o la cuenta ya tiene dos entre todas sus llaves; o la misma dirección presentó más de ${FAILED_KEYS_PER_WINDOW} llaves rechazadas en diez minutos. Una consulta frenada así no descuenta cupo, con una excepción: el rechazo por concurrencia de una llave que el servicio de cuentas no tenía reconocida llega después de verificarla, y esa primera consulta SÍ cuenta (el mensaje lo dice).`,
+    que: 'Esperar los segundos que indica Retry-After; para las consultas en serie, esperar a que termine la anterior.',
   },
   {
     codigo: '503',
-    cuando: 'El servicio de cuentas o la base de datos no respondieron a tiempo.',
-    que: 'Reintentar en unos segundos; no cuenta como un error de la llave.',
+    cuando: 'El servicio de cuentas no respondió; el servicio atiende ya el máximo de consultas pesadas o no hay conexión libre a la base; o la consulta pasó de 25 segundos. También sale cuando una misma cuenta, con una o con varias llaves, pide a la vez dos consultas frías distintas de aduana o de búsqueda (se atiende una por cuenta y la segunda recibe este 503; reintentar tras Retry-After funciona porque la primera ya dejó su lectura guardada). Con la llave ya reconocida, el rechazo por «servicio ocupado» no cuenta cupo. Si el servicio de cuentas ya había verificado la llave, el 503 de base ocupada o de plazo agotado SÍ cuenta: la consulta se suma al verificar la llave, antes de leer.',
+    que: 'Reintentar tras Retry-After. Una consulta que pasa del plazo conviene acotarla con filtros o pedirla en páginas más chicas.',
   },
 ];
 
@@ -230,7 +240,7 @@ function Parametros({ filas }: { filas: ReadonlyArray<[string, string]> }) {
 const ENCABEZADOS: ReadonlyArray<[string, string]> = [
   ['X-Cupo-Limite', 'Consultas por mes del plan.'],
   ['X-Cupo-Restante', 'Consultas que quedan este mes, ya descontada la actual.'],
-  ['X-Cupo-Reinicio', 'Día en que el cupo vuelve a cero (AAAA-MM-DD).'],
+  ['X-Cupo-Reinicio', 'Día en que el cupo vuelve a cero, a medianoche hora de La Paz (AAAA-MM-DD).'],
   ['Retry-After', 'En 429 y 503: segundos de espera antes de reintentar.'],
   ['X-Siguiente', 'Solo en CSV: el cursor de la página siguiente; falta en la última.'],
   ['X-Tope-Lugares', 'Solo en /api/v1/lugares, cuando el plan recortó la consulta: cuántos lugares da como máximo.'],
@@ -311,9 +321,14 @@ export default function ApiPage() {
           <div className={api.prosa}>
             <p>
               Cada consulta respondida cuenta una vez, sea cual sea el tamaño de la página. El cupo
-              vuelve a cero el primer día de cada mes, a medianoche UTC. Además, cada llave admite un
-              número de consultas por minuto según su plan; una consulta frenada por ese ritmo no
-              descuenta cupo. Toda respuesta, también las de error, lleva los encabezados de cupo.
+              vuelve a cero el primer día de cada mes, a medianoche hora de La Paz (UTC-4, las 04:00
+              UTC). Además, cada llave admite un número de consultas por minuto según su plan y una
+              sola consulta de datos a la vez; una consulta frenada por ese ritmo o por esa
+              concurrencia no descuenta cupo, salvo el rechazo por concurrencia de una llave que el
+              servicio no tenía reconocida: llega después de verificarla y sí cuenta. Cada consulta cuenta cuando el servicio de cuentas
+              verifica la llave, antes de leer los datos: si la lectura después falla (503) o el
+              cliente corta (499), la consulta ya quedó contada. Toda respuesta, también las de error,
+              lleva los encabezados de cupo.
             </p>
           </div>
           <div className={api.tablaScroll}>
