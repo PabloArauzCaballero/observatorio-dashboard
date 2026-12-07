@@ -23,7 +23,14 @@
  * humano intenso (no promedio), contadas desde los componentes:
  *
  * - Prensa: un clic en un filtro es un pedido (con 180 ms de retraso); cada
- *   página de 60 notas, otro. Un clic cada 6 segundos, una hora seguida, son 600.
+ *   página de 60 notas, otro. Un clic cada 6 segundos, una hora seguida, son 600
+ *   pedidos, y con páginas llenas serían 36.000 notas: el tope de FILAS de prensa
+ *   (15.000 = 250 páginas llenas) es a propósito más estricto que el de pedidos
+ *   (900), porque es el que frena el volcado del archivo; quien lo agote con un
+ *   uso muy intenso recibe un 429 con la espera real. La calibración de uso
+ *   intenso de la prueba son 150 clics por hora (9.000 notas), no 600. Si se
+ *   prefiere que 600 clics seguidos no se topen, `filasPorHora` debe subir a
+ *   ~40.000 (decisión pendiente del usuario, ver el PR).
  * - BCB: cada pulsación del buscador (con 350 ms de retraso) es un pedido; las
  *   series de un gráfico se piden una sola vez por visita (el navegador las
  *   guarda), hasta 8 por pedido.
@@ -64,10 +71,17 @@
  *
  * ## Qué pasa con la memoria
  *
- * Los contadores viven en `ip-limit.ts` y están acotados (10.000 direcciones por
- * contador, las más antiguas se descartan; un barrido periódico quita las
- * vencidas), así que un script que cambie de dirección en cada pedido no agranda
- * la memoria del servidor sin límite.
+ * Los contadores viven en `ip-limit.ts` y están acotados: 10.000 direcciones por
+ * contador, un barrido periódico quita las vencidas y, con el mapa lleno, se
+ * desaloja la más antigua que NO esté en su límite. Las direcciones que ya
+ * agotaron su cupo NUNCA se desalojan —rotar direcciones no libera a quien está
+ * bloqueado—; los clientes nuevos, si no queda a quién desalojar, caen en un
+ * puñado de cubos de desborde compartidos (8 por contador; solo en los de filas
+ * nombrados en `CONTADORES_CON_DESBORDE_AMPLIADO` —mapa y descarga de lugares,
+ * `export` y aduana— cada cubo vale 4 presupuestos: 32 en total).
+ * Un script que cambie de dirección en cada pedido no agranda la memoria del
+ * servidor sin límite ni se lleva un cupo nuevo por dirección. El diseño y sus
+ * límites conocidos están en el comentario de `ip-limit.ts`.
  */
 
 export interface PoliticaRodeo {
