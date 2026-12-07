@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { reportExport } from '@/lib/admin/telemetry';
-import { entitledPlan, recordUsage } from '@/lib/cuenta/servidor';
+import { cortarPorPlan } from '@/lib/descargas-plan';
+import { descargaDelPedido } from '@/lib/descargas-plan-servidor';
 import { readPlacesForExport } from '@/lib/places';
-import { FREE_ROW_CAP, cutOrder, freeCut, freeCutNote } from '@/lib/plans';
 import {
   readBoliviaPanel,
   readCompanyFilings,
@@ -552,25 +552,20 @@ export async function GET(request: Request): Promise<Response> {
       search: url.searchParams.get('buscar') ?? undefined,
     });
     /*
-     * Sin un plan, el archivo lleva quinientas filas. Lo dice el archivo mismo
-     * —una columna `aviso` en el CSV, `plan_gratuito` en el JSON— y no solo el
-     * encabezado de la respuesta, porque quien lo abre después no lo ve: un
-     * archivo recortado que no avisa se lee como la base entera.
+     * El tope lo pone la política de descargas (`descargas-plan.ts`), la misma
+     * de todas las rutas de archivo: sin plan, quinientas filas; con uno, lo que
+     * ese plan declare (el mapa de lugares de Analista tiene su propio tope por
+     * descarga; Profesional e Institucional se lo llevan completo). El recorte
+     * lo dice el archivo mismo —una columna `aviso` en el CSV, `plan_gratuito`
+     * en el JSON—, no solo el encabezado: quien lo abre después no lo ve.
      */
-    /*
-     * Con un plan vigente no hay recorte de quinientas filas. La única
-     * excepción es el mapa de lugares de Analista, que tiene su propio tope por
-     * descarga; Profesional e Institucional se lo llevan completo.
-     */
-    const subscriber = await entitledPlan(request);
-    const tope = !subscriber
-      ? FREE_ROW_CAP
-      : dataset === 'lugares'
-        ? (subscriber.plan.lugaresPorDescarga ?? Number.POSITIVE_INFINITY)
-        : Number.POSITIVE_INFINITY;
-    const cut = freeCut(everything, cutOrder(everything.map((row) => Object.values(row))), tope);
-    const note = cut.recortado ? freeCutNote(cut.total, tope) : null;
-    if (subscriber) recordUsage(subscriber.customer.accountId, dataset === 'lugares' ? 'MAP' : 'DOWNLOAD');
+    const descarga = await descargaDelPedido(request);
+    const cut = cortarPorPlan(everything, descarga.politica, {
+      tipo: dataset === 'lugares' ? 'lugares' : 'filas',
+    });
+    const tope = cut.tope;
+    const note = cut.nota;
+    descarga.anotar(dataset === 'lugares' ? 'MAP' : 'DOWNLOAD');
     const rows = note ? cut.filas.map((row) => ({ ...row, aviso: note })) : cut.filas;
     const ceiling = ROW_CEILING[dataset];
     const atCeiling = ceiling !== undefined && everything.length >= ceiling;
@@ -590,6 +585,7 @@ export async function GET(request: Request): Promise<Response> {
                 ? {
                     plan_gratuito: {
                       tope,
+                      plan: descarga.politica.plan,
                       filas_en_la_seleccion: cut.total,
                       aviso: note,
                     },
