@@ -3,6 +3,10 @@ import { cookies } from 'next/headers';
 import { callCore, type CoreResult } from '../admin/core-client';
 import type { AdminSession } from '../admin/session';
 import { PLANS, type Plan } from '../plans';
+import type { TokenPurpose } from './admin-puro';
+import { mailIsConfigured, sendMail } from './correo';
+import { createFreshMemory } from './memoria-puro';
+import { linkOriginProblemFromProcess, siteOriginFromProcess } from './origen';
 import {
   CUENTA_COOKIE,
   CUENTA_TTL_SECONDS,
@@ -15,7 +19,6 @@ import {
   readCookieHeader,
   sessionFromAccount,
   sessionIsCurrent,
-  siteOrigin,
   verifyCustomerCookie,
   type AccountDetail,
   type AccountSummary,
@@ -60,6 +63,7 @@ export function accountsAreConfigured(): boolean {
 function customerSecret(): string | null {
   return deriveCustomerSecret({
     CUENTA_SESSION_SECRET: process.env.CUENTA_SESSION_SECRET,
+    SUBSCRIBER_SESSION_SECRET: process.env.SUBSCRIBER_SESSION_SECRET,
     ADMIN_SESSION_SECRET: process.env.ADMIN_SESSION_SECRET,
   });
 }
@@ -133,46 +137,16 @@ export async function currentCustomer(request?: Request): Promise<CustomerSessio
 
 /* ------------------------- La cuenta según el núcleo ------------------------ */
 
-const FRESH_MS = 60_000;
-const CACHE_MAX = 5_000;
-
-interface Kept<T> {
-  at: number;
-  value: T;
-}
-
-type Read<T> = { ok: true; value: T; cached: boolean } | { ok: false; status: number };
-
-const accountCache = new Map<string, Kept<AccountDetail>>();
-const memberCache = new Map<string, Kept<MemberRecord>>();
-const memberKey = (accountId: string, memberId: string): string => `${accountId}/${memberId}`;
-
 /**
- * Lee algo del núcleo pasando por una memoria de sesenta segundos. Solo se
- * guardan las respuestas buenas y con la forma esperada: un núcleo caído se
- * vuelve a preguntar en el pedido siguiente. `cached` dice si la respuesta
- * salió de la memoria.
+ * Lo que el sitio sabe de la cuenta se guarda `ACCOUNT_FRESH_MS` (pocos
+ * segundos). Esa memoria es por proceso: cerrar las sesiones o cambiar el plan
+ * desde el portal solo la olvida si el portal corre en este mismo proceso, así
+ * que el tiempo de vida corto es lo que acota, en cualquier despliegue, cuánto
+ * puede seguir aceptándose una sesión cerrada o un plan viejo.
  */
-async function throughCache<T>(
-  cache: Map<string, Kept<T>>,
-  key: string,
-  read: () => Promise<{ ok: true; value: T | null } | { ok: false; status: number }>,
-): Promise<Read<T>> {
-  const now = Date.now();
-  const kept = cache.get(key);
-  if (kept && now - kept.at < FRESH_MS) return { ok: true, value: kept.value, cached: true };
-  const result = await read();
-  if (!result.ok || result.value === null) {
-    cache.delete(key);
-    // Un 200 sin la forma pactada es un núcleo que no se puede leer, no una sesión cerrada.
-    return { ok: false, status: result.ok ? 503 : result.status };
-  }
-  cache.set(key, { at: now, value: result.value });
-  if (cache.size > CACHE_MAX) {
-    for (const [clave, entry] of cache) if (now - entry.at >= FRESH_MS) cache.delete(clave);
-  }
-  return { ok: true, value: result.value, cached: false };
-}
+const accountCache = createFreshMemory<AccountDetail>();
+const memberCache = createFreshMemory<MemberRecord>();
+const memberKey = (accountId: string, memberId: string): string => `${accountId}/${memberId}`;
 
 const accountRead = (accountId: string) => async () => {
   const result = await readAccount(accountId);
@@ -189,12 +163,22 @@ const memberRead = (accountId: string, memberId: string) => async () => {
 
 /** Olvida la cuenta guardada: después de un cambio, la lectura siguiente va al núcleo. */
 export function forgetAccount(accountId: string): void {
-  accountCache.delete(accountId);
+  accountCache.forget(accountId);
 }
 
 /** Olvida un miembro guardado, por la misma razón. */
 export function forgetMember(accountId: string, memberId: string): void {
-  memberCache.delete(memberKey(accountId, memberId));
+  memberCache.forget(memberKey(accountId, memberId));
+}
+
+/**
+ * Olvida la cuenta y todos sus miembros: tras cerrar sesiones, cambiar plan o
+ * estado, registrar o anular un pago desde el portal, la comprobación siguiente
+ * de cualquier persona de la cuenta va al núcleo.
+ */
+export function forgetWholeAccount(accountId: string): void {
+  accountCache.forget(accountId);
+  memberCache.forgetPrefix(`${accountId}/`);
 }
 
 export type FreshAccount =
@@ -208,9 +192,9 @@ export type FreshAccount =
 
 async function checkSession(session: CustomerSession): Promise<FreshAccount & { cached: boolean }> {
   const [cuenta, miembro] = await Promise.all([
-    throughCache(accountCache, session.accountId, accountRead(session.accountId)),
+    accountCache.through(session.accountId, accountRead(session.accountId)),
     session.mid
-      ? throughCache(memberCache, memberKey(session.accountId, session.mid), memberRead(session.accountId, session.mid))
+      ? memberCache.through(memberKey(session.accountId, session.mid), memberRead(session.accountId, session.mid))
       : Promise.resolve(null),
   ]);
   if (!cuenta.ok) return { ok: false, revoked: cuenta.status === 404, status: cuenta.status, cached: false };
@@ -222,7 +206,7 @@ async function checkSession(session: CustomerSession): Promise<FreshAccount & { 
 }
 
 /**
- * La cuenta tal como la ve el núcleo ahora, guardada sesenta segundos, y si la
+ * La cuenta tal como la ve el núcleo ahora, guardada pocos segundos, y si la
  * sesión de la cookie sigue en pie.
  *
  * La cookie dice quién es; si tiene plan, si está vigente y si su sesión no se
@@ -364,11 +348,17 @@ export const changePassword = (accountId: string, currentPassword: string, newPa
 /**
  * Fija la contraseña con un enlace. El núcleo sabe si el enlace era de la
  * titular o de un miembro; `member` lo dice cuando la respuesta lo trae.
+ *
+ * `purpose` es el que dice el enlace (`uso=reset` o `uso=activar`): con él el
+ * núcleo rechaza un token emitido para otra cosa, de modo que un enlace de
+ * activación no sirve para recuperar la clave ni al revés. Un enlace sin `uso`
+ * (los emitidos antes de que existiera) no manda propósito y el núcleo acepta
+ * cualquiera, como antes.
  */
-export const activateAccount = (token: string, password: string, termsVersion: string) =>
+export const activateAccount = (token: string, password: string, termsVersion: string, purpose?: TokenPurpose) =>
   site<{ account: AccountSummary; member?: SignedInMember | null }>('/activations', {
     method: 'POST',
-    body: { token, password, termsVersion },
+    body: { token, password, termsVersion, ...(purpose ? { purpose } : {}) },
   });
 
 /** Datos de facturación: `null` borra un campo. */
@@ -395,11 +385,23 @@ export const listMembers = (accountId: string) => site<{ items: MemberSummary[] 
 export const readMember = (accountId: string, memberId: string) =>
   site<{ member: MemberRecord }>(miembroPath(accountId, memberId));
 
+/**
+ * Invita a una persona. El núcleo contesta 202 con el mismo cuerpo exista o no
+ * el correo —`inviteToken` es real si se creó el miembro y un señuelo si no—;
+ * un núcleo anterior contestaba 201 con `member` y `activationToken`. Se
+ * aceptan los dos para no atar el despliegue a un orden.
+ */
 export const inviteMember = (accountId: string, email: string, fullName: string, maxMembers: number) =>
-  site<{ member: MemberSummary; activationToken: string; activationExpiresAt: string }>(
-    `${cuentaPath(accountId)}/members`,
-    { method: 'POST', body: { email, fullName, maxMembers } },
-  );
+  site<
+    Partial<{
+      accepted: boolean;
+      inviteToken: string;
+      inviteExpiresAt: string;
+      member: MemberSummary;
+      activationToken: string;
+      activationExpiresAt: string;
+    }>
+  >(`${cuentaPath(accountId)}/members`, { method: 'POST', body: { email, fullName, maxMembers } });
 
 export const removeMember = (accountId: string, memberId: string) =>
   site<undefined>(`${miembroPath(accountId, memberId)}/remove`, { method: 'POST' });
@@ -429,18 +431,27 @@ export function recordUsage(accountId: string, usageKind: UsageKind, amount = 1)
 
 /* --------------------------------- Correo -------------------------------- */
 
-/** La dirección pública del sitio para los enlaces; nunca sale de la petición. */
-export const publicSiteOrigin = (): string => siteOrigin(process.env.NEXT_PUBLIC_SITE_URL);
+/**
+ * La dirección pública del sitio para los enlaces; nunca sale de la petición.
+ * Es el mismo resolvedor que usan el portal y los avisos (`./origen`).
+ */
+export const publicSiteOrigin = (): string => siteOriginFromProcess().origin;
+
+/**
+ * Por qué no se puede emitir un enlace al cliente ahora, o `null`: fuera de
+ * producción y sin `SITE_ORIGIN` el enlace apuntaría a producción. Se consulta
+ * ANTES de pedir el token al núcleo (emitirlo anula el anterior).
+ */
+export const linkOriginProblem = (): string | null => linkOriginProblemFromProcess();
 
 /** Si este despliegue puede mandar correos: Resend y un remitente. */
-export function mailIsConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY?.trim() && process.env.SERVICIOS_CORREO_REMITENTE?.trim());
-}
+export { mailIsConfigured };
 
 /**
  * Manda un enlace para fijar la contraseña con la API HTTP de Resend, sin
  * dependencia nueva. Devuelve si salió. Nada del correo llega al registro: ni
  * la dirección ni el enlace, que lleva el token; solo el código de la falla.
+ * Pasa por `sendMail`, que también anota el último fallo para `/admin/health`.
  */
 export async function mailAccountLink(input: {
   to: string;
@@ -450,24 +461,9 @@ export async function mailAccountLink(input: {
   expiresAt?: string | null;
   accountName?: string | null;
 }): Promise<boolean> {
-  const key = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.SERVICIOS_CORREO_REMITENTE?.trim();
-  if (!key || !from) return false;
   const { subject, text, html } = accountLinkEmail(input);
-  try {
-    const respuesta = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ from, to: [input.to], subject, text, html }),
-      signal: AbortSignal.timeout(8_000),
-      cache: 'no-store',
-    });
-    if (!respuesta.ok) console.error('[cuenta] Resend rechazó el correo', respuesta.status);
-    return respuesta.ok;
-  } catch {
-    console.error('[cuenta] Resend no respondió');
-    return false;
-  }
+  const { sent } = await sendMail({ to: input.to, subject, text, html });
+  return sent;
 }
 
 /* -------------------------------- Respuestas ------------------------------- */

@@ -16,6 +16,8 @@ import {
 import type { Choice } from '@/lib/choice';
 import { FilterHint, PickedCount } from './filters';
 import { Icon } from './icons';
+import { LimiteAviso } from './limite-aviso';
+import { avisoDeError, pedirJson, type AvisoDeLimite } from '@/lib/limite-mensajes';
 import type { IconName } from './icons';
 import { Pager } from './pager';
 import { PlacesMap, mapsHref, placesDataset } from './places-map';
@@ -155,6 +157,8 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
    * vuelva a lanzar la misma lectura sin cambiar la selección.
    */
   const [failed, setFailed] = useState(false);
+  /* Un 429 (tope gratuito del mapa) o un 402 (la puerta de «todos») no es una caída: no se reintenta. */
+  const [limit, setLimit] = useState<AvisoDeLimite | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   /**
@@ -282,25 +286,22 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
     let live = true;
     setLoading(true);
     setFailed(false);
+    setLimit(null);
     const query = new URLSearchParams({ ciudad: list(city).join(',') });
     if (family.size) query.set('familia', list(family).join(','));
     if (showAll) query.set('todos', '1');
-    fetch(`/api/lugares?${query.toString()}`)
-      .then((response) =>
-        response.ok
-          ? response.json()
-          : Promise.reject(new Error(`/api/lugares ${response.status}`)),
-      )
-      .then((body: { places?: Place[]; total?: number }) => {
+    pedirJson<{ places?: Place[]; total?: number }>(`/api/lugares?${query.toString()}`)
+      .then((body) => {
         if (!live) return;
         setPlaces(body.places ?? []);
         setTotal(body.total ?? 0);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (live) {
           setPlaces([]);
           setTotal(0);
           setFailed(true);
+          setLimit(avisoDeError(error));
         }
       })
       .finally(() => {
@@ -635,6 +636,8 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
                 <span>Se dibujan en el mapa en cuanto lleguen.</span>
               </div>
             </div>
+          ) : failed && limit ? (
+            <LimiteAviso aviso={limit} />
           ) : failed ? (
             <div className="callout callout-warn" role="alert">
               <Icon name="campana" size={14} /> No se pudieron leer los lugares.{' '}

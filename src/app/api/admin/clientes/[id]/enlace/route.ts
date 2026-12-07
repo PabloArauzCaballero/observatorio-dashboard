@@ -6,6 +6,7 @@ import {
   coreRefusal,
   issueToken,
   linkFor,
+  linkOriginRefusal,
   mailIsConfigured,
   mailLink,
   operatorFor,
@@ -25,6 +26,9 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {
   const session = await operatorFor(request);
   if (session instanceof Response) return session;
+  // Emitir el token anula el anterior: sin origen seguro no se emite.
+  const noOrigin = linkOriginRefusal(request);
+  if (noOrigin) return noOrigin;
   const { id } = await params;
   if (!isUuid(id)) return adminError(400, 'VALIDATION_ERROR', 'La cuenta no es válida.');
 
@@ -35,7 +39,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const result = await issueToken(session, id, purpose);
   if (!result.ok) return coreRefusal('emitir enlace', result);
 
-  const link = linkFor(request, result.body.data.token);
+  const link = linkFor(request, result.body.data.token, purpose);
   const mailConfigured = mailIsConfigured();
   let emailed = false;
   if (mailConfigured) {

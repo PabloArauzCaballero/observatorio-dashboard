@@ -80,14 +80,23 @@ export function bearerMatches(header: string | null | undefined, secret: string)
 
 /* --------------------------------- Fechas --------------------------------- */
 
-/** `YYYY-MM` del instante, en UTC: la misma llave del contador mensual del núcleo. */
+/**
+ * `YYYY-MM` del instante, en hora de La Paz (UTC-4, sin horario de verano): la
+ * misma llave del contador mensual del núcleo, que cuenta el mes calendario de
+ * La Paz. Entre las 00:00 y las 04:00 UTC del día 1 todavía es el mes anterior
+ * en La Paz; con UTC el aviso del 80 % se reclamaría con el mes nuevo.
+ */
 export function monthKey(now: Date): string {
-  return now.toISOString().slice(0, 7);
+  return new Date(now.getTime() + LA_PAZ_OFFSET_MS).toISOString().slice(0, 7);
 }
 
-/** El primer día del mes siguiente, `YYYY-MM-DD` en UTC: cuando el contador vuelve a cero. */
+/**
+ * El primer día del mes siguiente, `YYYY-MM-DD` en La Paz: cuando el contador
+ * vuelve a cero. Es el calendario de La Paz, no el UTC (ver `monthKey`).
+ */
 export function nextMonthStart(now: Date): string {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+  const laPaz = new Date(now.getTime() + LA_PAZ_OFFSET_MS);
+  return new Date(Date.UTC(laPaz.getUTCFullYear(), laPaz.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
 }
 
 /**
@@ -291,7 +300,7 @@ export function noticeMail(
         [
           `Para seguir sin interrupción, el pago debe registrarse antes de esa fecha. Pasado el vencimiento, la cuenta conserva el plan ${GRACE_DAYS} días más y después pasa a los topes del acceso gratuito.`,
         ],
-        ['Los planes y las formas de pago están en ', servicios, '. La vigencia de la cuenta se consulta en ', cuenta, '.'],
+        ['Los planes y cómo pagar por Yape están en ', servicios, '. La vigencia de la cuenta se consulta en ', cuenta, '.'],
         ['Si el pago ya se hizo, este aviso puede ignorarse: la vigencia se actualiza cuando el pago se registra.'],
       ],
     );
@@ -303,7 +312,7 @@ export function noticeMail(
       `El plan ${plan} venció el ${proseDate(decision.endedOn)}. La cuenta está en periodo de gracia: las descargas, la API y el asistente mantienen los cupos del plan hasta el ${fin}.`,
     ],
     ['Después de esa fecha, la cuenta pasa a los topes del acceso gratuito y la API responde con el código 402 (plan vencido).'],
-    ['Para renovar, los planes y las formas de pago están en ', servicios, '. La vigencia de la cuenta se consulta en ', cuenta, '.'],
+    ['Para renovar, los planes y cómo pagar por Yape están en ', servicios, '. La vigencia de la cuenta se consulta en ', cuenta, '.'],
     ['Si el pago ya se hizo, este aviso puede ignorarse: la vigencia se actualiza cuando el pago se registra.'],
   ]);
 }

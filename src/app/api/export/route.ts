@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { reportExport } from '@/lib/admin/telemetry';
+import { entitledPlan } from '@/lib/cuenta/servidor';
 import { cortarPorPlan } from '@/lib/descargas-plan';
-import { descargaDelPedido } from '@/lib/descargas-plan-servidor';
-import { readPlacesForExport } from '@/lib/places';
+import { descargaDeAbono } from '@/lib/descargas-plan-servidor';
+import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
+import { FREE_ROW_CAP, SERVICES_PATH, miles } from '@/lib/plans';
+import { puertaDeExport } from '@/lib/rodeo';
+import { notaRecorteAbierto } from '@/lib/rodeo-politicas';
 import {
   readBoliviaPanel,
   readCompanyFilings,
@@ -152,7 +156,13 @@ async function annualRows(
     }));
 }
 
-async function collect(dataset: Dataset, selection: Selection): Promise<Row[]> {
+/**
+ * `readCap`, cuando viene, es cuántas filas se leen de las dos lecturas grandes
+ * de la base (prensa y lugares): quien no tiene un plan se lleva quinientas y no
+ * hay por qué leer sesenta mil para recortarlas después. Las demás lecturas
+ * salen de memoria o son pequeñas, y su recorte posterior da el total exacto.
+ */
+async function collect(dataset: Dataset, selection: Selection, readCap?: number): Promise<Row[]> {
   if (dataset === 'macro') return annualRows(readMacroAnnual, selection);
   if (dataset === 'panel') return annualRows(readBoliviaPanel, selection);
 
@@ -242,7 +252,12 @@ async function collect(dataset: Dataset, selection: Selection): Promise<Row[]> {
     // is a blot; the file has no such reason to stop, so it carries the whole
     // selection. The panel says which of the two the reader is looking at.
     if (!selection.city || selection.city.length === 0) return [];
-    return (await readPlacesForExport(selection.city, selection.family ?? [])).map((place) => ({
+    const read = await readPlacesForExportChecked(
+      selection.city,
+      selection.family ?? [],
+      readCap ?? EXPORT_PLACE_LIMIT,
+    );
+    return read.places.map((place) => ({
       ciudad: place.city,
       nombre: place.name,
       grupo: place.entityGroup,
@@ -361,7 +376,7 @@ async function collect(dataset: Dataset, selection: Selection): Promise<Row[]> {
         term: selection.term,
         search: selection.search?.trim(),
       },
-      60_000,
+      readCap ?? 60_000,
     );
     return articles
       .filter((article) => selection.from === undefined || article.eventDate >= selection.from)
@@ -516,6 +531,30 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   /*
+   * Primero la puerta, antes de leer nada.
+   *
+   * Sin ella, cada pedido le costaba al servidor la lectura completa (hasta
+   * 60.000 filas) y recién después se recortaba a 500; y como el tope es por
+   * archivo y no por visitante, un script lo partía con filtros sin freno. Con un
+   * plan vigente no hay tope (`rodeo-constantes.ts` dice por qué valen lo que
+   * valen). Un 429 no deja rastro en el registro de exportaciones: no hubo
+   * archivo que registrar.
+   */
+  const subscriber = await entitledPlan(request);
+  /*
+   * Quien no tiene plan reserva ANTES de leer una cota de filas para cualquier
+   * conjunto (500, o lo que le quede del presupuesto de la hora si es menos) y
+   * el archivo no puede pasar de ella; al terminar se anota lo servido, nunca
+   * más que lo reservado. Ningún conjunto reserva cero. Con el presupuesto corto
+   * el archivo sale más chico y lo dice; solo sin nada que servir hay 429. Para
+   * los lugares, además, se descuenta del presupuesto del mapa (`rodeo.ts`).
+   */
+  const gate = await puertaDeExport(request, subscriber, dataset);
+  if (!gate.ok) return gate.response;
+  const freeCap = gate.tope ?? FREE_ROW_CAP;
+  let served = 0;
+
+  /*
    * Sent before the work starts, and kept alive until it lands.
    *
    * The call begins here rather than after the file is built, so an export that
@@ -535,22 +574,29 @@ export async function GET(request: Request): Promise<Response> {
     const from = url.searchParams.get('desde')?.trim();
     const until = url.searchParams.get('hasta')?.trim();
     const many = (name: string): string[] | undefined => manyOf(url.searchParams.get(name));
-    const everything = await collect(dataset, {
-      sector: many('sector'),
-      topic: many('tema'),
-      outlet: many('medio'),
-      tone: many('tono'),
-      region: many('region'),
-      filer: many('emisor'),
-      category: many('categoria'),
-      year: many('anio'),
-      term: many('termino'),
-      family: many('familia'),
-      city: many('ciudad'),
-      from: from && dated.test(from) ? from : undefined,
-      until: until && dated.test(until) ? until : undefined,
-      search: url.searchParams.get('buscar') ?? undefined,
-    });
+    // Sin plan solo se leen el tope y una fila más de lo grande: la de más dice si hay recorte.
+    const readCap =
+      !subscriber && (dataset === 'prensa' || dataset === 'lugares') ? freeCap + 1 : undefined;
+    const everything = await collect(
+      dataset,
+      {
+        sector: many('sector'),
+        topic: many('tema'),
+        outlet: many('medio'),
+        tone: many('tono'),
+        region: many('region'),
+        filer: many('emisor'),
+        category: many('categoria'),
+        year: many('anio'),
+        term: many('termino'),
+        family: many('familia'),
+        city: many('ciudad'),
+        from: from && dated.test(from) ? from : undefined,
+        until: until && dated.test(until) ? until : undefined,
+        search: url.searchParams.get('buscar') ?? undefined,
+      },
+      readCap,
+    );
     /*
      * El tope lo pone la política de descargas (`descargas-plan.ts`), la misma
      * de todas las rutas de archivo: sin plan, quinientas filas; con uno, lo que
@@ -559,17 +605,38 @@ export async function GET(request: Request): Promise<Response> {
      * lo dice el archivo mismo —una columna `aviso` en el CSV, `plan_gratuito`
      * en el JSON—, no solo el encabezado: quien lo abre después no lo ve.
      */
-    const descarga = await descargaDelPedido(request);
-    const cut = cortarPorPlan(everything, descarga.politica, {
+    const descarga = descargaDeAbono(subscriber);
+    // Quien no tiene plan se lleva lo que le dejó la puerta (quinientas o lo que quede de su hora);
+    // con un plan manda `plans.ts`, por la política de descargas.
+    const politica = subscriber
+      ? descarga.politica
+      : { ...descarga.politica, filasPorArchivo: freeCap, lugaresPorDescarga: freeCap };
+    const cut = cortarPorPlan(everything, politica, {
       tipo: dataset === 'lugares' ? 'lugares' : 'filas',
     });
     const tope = cut.tope;
-    const note = cut.nota;
+    /*
+     * Con la lectura cortada en el tope no se sabe cuántas filas tiene la
+     * selección: la nota lo dice así y no inventa un total.
+     */
+    const openTotal = readCap !== undefined && everything.length >= readCap;
+    const reduced = !subscriber && gate.reducido;
+    const baseNote = cut.recortado
+      ? openTotal
+        ? notaRecorteAbierto(miles(tope), SERVICES_PATH)
+        : cut.nota
+      : null;
+    // El archivo salió más chico que el tope normal porque a esta dirección le queda poco de su hora.
+    const note =
+      baseNote && reduced
+        ? `${baseNote} El tope de este archivo es menor de lo habitual porque esta dirección ya descargó mucho en la última hora.`
+        : baseNote;
     descarga.anotar(dataset === 'lugares' ? 'MAP' : 'DOWNLOAD');
     const rows = note ? cut.filas.map((row) => ({ ...row, aviso: note })) : cut.filas;
     const ceiling = ROW_CEILING[dataset];
     const atCeiling = ceiling !== undefined && everything.length >= ceiling;
     const truncated = cut.recortado || atCeiling;
+    served = rows.length;
     const body =
       format === 'json'
         ? `${JSON.stringify(
@@ -586,7 +653,7 @@ export async function GET(request: Request): Promise<Response> {
                     plan_gratuito: {
                       tope,
                       plan: descarga.politica.plan,
-                      filas_en_la_seleccion: cut.total,
+                      filas_en_la_seleccion: openTotal ? null : cut.total,
                       aviso: note,
                     },
                   }
@@ -626,8 +693,9 @@ export async function GET(request: Request): Promise<Response> {
         'X-Export-Request': requestId,
         'X-Export-Rows': String(rows.length),
         'X-Export-Truncated': truncated ? 'true' : 'false',
-        'X-Export-Total': String(cut.total),
+        ...(openTotal ? {} : { 'X-Export-Total': String(cut.total) }),
         ...(note ? { 'X-Plan-Limit': String(tope) } : {}),
+        ...(note && reduced ? { 'X-Export-Budget-Reduced': 'true' } : {}),
       },
     });
   } catch (error) {
@@ -646,5 +714,8 @@ export async function GET(request: Request): Promise<Response> {
       status: 503,
       headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Export-Request': requestId },
     });
+  } finally {
+    // Lo reservado antes de leer se salda con lo que de verdad se sirvió.
+    gate.saldar(served);
   }
 }

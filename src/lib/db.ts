@@ -1,5 +1,6 @@
 import 'server-only';
 import { Pool } from 'pg';
+import { currentScope, scopedQuery, type ScopedPool } from './db-scope';
 
 /**
  * Read-only connection to the observatory database.
@@ -232,12 +233,22 @@ export function pool(): Pool {
       if (property === 'query') {
         return async (...args: unknown[]): Promise<unknown> => {
           type Query = (...forwarded: unknown[]) => Promise<unknown>;
+          /*
+           * Dentro de un pedido de `/api/v1` (src/lib/db-scope.ts) la consulta
+           * lleva su propio tope de tiempo, espera de conexion acotada y se
+           * cancela si el pedido se corta. Fuera de uno, es el pool de siempre.
+           */
+          const scope = currentScope();
+          const run = (target: Pool): Promise<unknown> =>
+            scope
+              ? scopedQuery(target as unknown as ScopedPool, scope, args)
+              : (target.query as unknown as Query)(...args);
           try {
-            return await (current.query as unknown as Query)(...args);
+            return await run(current);
           } catch (error) {
             if (correction !== 'aplicada' || !rejectsTheCorrection(error)) throw error;
             const declared = fallBack();
-            return await (declared.query as unknown as Query)(...args);
+            return await run(declared);
           }
         };
       }

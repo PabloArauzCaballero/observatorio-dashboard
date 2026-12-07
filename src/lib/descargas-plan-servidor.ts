@@ -19,8 +19,14 @@ export interface DescargaDelPedido {
   anotar: (tipo?: 'DOWNLOAD' | 'MAP') => void;
 }
 
-export async function descargaDelPedido(request: Request): Promise<DescargaDelPedido> {
-  const abono = await entitledPlan(request);
+/** Lo que devuelve `entitledPlan`: la cuenta y el plan vigentes, o `null`. */
+export type AbonoDelPedido = Awaited<ReturnType<typeof entitledPlan>>;
+
+/**
+ * La misma política cuando la ruta ya preguntó por el plan (`/api/export` lo
+ * pregunta para la puerta de `rodeo.ts`): no hay que llamar dos veces al núcleo.
+ */
+export function descargaDeAbono(abono: AbonoDelPedido): DescargaDelPedido {
   const cuenta = abono?.customer.accountId ?? null;
   return {
     politica: politicaDeDescarga(abono?.plan ?? null),
@@ -29,4 +35,8 @@ export async function descargaDelPedido(request: Request): Promise<DescargaDelPe
       if (cuenta) recordUsage(cuenta, tipo);
     },
   };
+}
+
+export async function descargaDelPedido(request: Request): Promise<DescargaDelPedido> {
+  return descargaDeAbono(await entitledPlan(request));
 }

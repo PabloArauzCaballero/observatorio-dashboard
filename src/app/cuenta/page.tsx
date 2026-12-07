@@ -5,7 +5,10 @@ import { Masthead } from '@/components/masthead';
 import { CerrarSesionesBoton, ClaveForm, LlavesPanel, SalirBoton } from '@/components/cuenta/cuenta-forms';
 import { EquipoPanel } from '@/components/cuenta/equipo-panel';
 import { FacturacionForm } from '@/components/cuenta/facturacion-form';
+import { PagoBloque } from '@/components/pago-bloque';
 import { SiteFooter } from '@/components/site-footer';
+import { pagoConfigurado } from '@/lib/cobro';
+import { orderCode } from '@/lib/cobro-puro';
 import { PLANS, membersAllowed, miles } from '@/lib/plans';
 import {
   PERIOD_WORDS,
@@ -125,19 +128,42 @@ export default async function CuentaPage() {
                   <dd>{longDate(cuenta.paidUntil)}</dd>
                 </div>
               </dl>
-              {!vigente ? (
+              {cuenta.effectiveStatus === 'PENDING' ? (
                 <p className={styles.aviso}>
-                  La cuenta no está vigente: las descargas y el asistente funcionan con los topes del plan gratuito.
-                  Para renovarla, escribir desde{' '}
-                  <Link className={styles.enlace} href="/servicios#contacto">
-                    Planes y servicios
-                  </Link>
-                  .
+                  La cuenta todavía no está activa: falta el primer pago. Mientras tanto, las descargas y el asistente
+                  funcionan con los topes del plan gratuito.{' '}
+                  {titular ? (
+                    <a className={styles.enlace} href="#como-pagar">
+                      Ver cómo pagar
+                    </a>
+                  ) : (
+                    'La titular de la cuenta puede ver cómo pagar.'
+                  )}
+                </p>
+              ) : !vigente ? (
+                <p className={styles.aviso}>
+                  La cuenta no está vigente: las descargas y el asistente funcionan con los topes del plan gratuito.{' '}
+                  {titular ? (
+                    <>
+                      Para renovarla, pagar como se indica en{' '}
+                      <a className={styles.enlace} href="#como-pagar">
+                        Cómo pagar
+                      </a>
+                      ; la cuenta se reactiva cuando el equipo confirma el pago.
+                    </>
+                  ) : (
+                    'La titular de la cuenta puede renovarla.'
+                  )}
                 </p>
               ) : cuenta.effectiveStatus === 'GRACE' ? (
                 <p className={styles.aviso}>
-                  El periodo pagado terminó y la cuenta sigue abierta unos días de gracia. Registrar el pago evita la
-                  suspensión.
+                  El periodo pagado terminó y la cuenta sigue abierta unos días de gracia. Si el pago no se confirma
+                  antes de que terminen, pasa a los topes del plan gratuito.{' '}
+                  {titular ? (
+                    <a className={styles.enlace} href="#como-pagar">
+                      Ver cómo pagar
+                    </a>
+                  ) : null}
                 </p>
               ) : null}
             </section>
@@ -172,6 +198,11 @@ export default async function CuentaPage() {
                   El consumo es de toda la cuenta, sumado entre todas las personas que entran a ella.
                 </p>
               )}
+              <p className={`${styles.nota} ${styles.separadaArriba}`}>
+                El cupo mensual es el de las consultas a la API: al llegar al 100 %, la API responde con el código 429
+                hasta el mes siguiente. Las descargas, el mapa y el asistente no dependen de ese cupo: siguen con los
+                topes del plan mientras esté vigente.
+              </p>
             </section>
 
             <section className={styles.bloque} aria-labelledby="llaves-titulo">
@@ -210,6 +241,27 @@ export default async function CuentaPage() {
                     No se pudo leer el equipo en este momento. Recargar la página o volver en unos minutos.
                   </p>
                 )}
+              </section>
+            ) : null}
+
+            {titular ? (
+              <section className={styles.bloque} id="como-pagar" aria-labelledby="como-pagar-titulo">
+                <h2 id="como-pagar-titulo" className={styles.subtitulo}>
+                  Cómo pagar o renovar
+                </h2>
+                <p className={`${styles.nota} ${styles.separada}`}>
+                  El pago se hace por Yape, con este código en el mensaje del pago. Si el pago salió de un pedido
+                  anterior, el código de ese pedido también sirve. La vigencia se extiende cuando el equipo confirma el
+                  pago, tras verificarlo en su app Yape; el plan no se renueva solo.
+                </p>
+                <PagoBloque
+                  estado={pagoConfigurado()}
+                  plan={cuenta.planCode}
+                  periodo={cuenta.billingPeriod === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY'}
+                  selector="ninguno"
+                  codigo={orderCode(cuenta.subscriberAccountId)}
+                  codigoRotulo="Código de la cuenta"
+                />
               </section>
             ) : null}
 

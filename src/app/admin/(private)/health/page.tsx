@@ -7,6 +7,7 @@ import { ShareBar } from '@/components/admin/viz/share-bar';
 import type { HealthSummary } from '@/lib/admin/contracts';
 import { callCore } from '@/lib/admin/core-client';
 import { currentSession } from '@/lib/admin/session';
+import { OperacionPanel } from './operacion';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,6 +51,8 @@ export default async function HealthPage() {
           ? { observedAt: result.body.meta.observedAt, requestId: result.body.meta.requestId }
           : {})}
       />
+
+      <OperacionPanel />
 
       {!result.ok ? (
         <section className="admin-panel">

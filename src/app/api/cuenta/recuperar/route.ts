@@ -1,10 +1,12 @@
 import { after } from 'next/server';
 import { HOUR_MS, admit, clientIp } from '@/lib/ip-limit';
+import { linkWithPurpose } from '@/lib/cuenta/admin-puro';
 import { activationLink, isActivationToken, normalizeEmail } from '@/lib/cuenta/puro';
 import {
   accountsAreConfigured,
   answer,
   foreignOrigin,
+  linkOriginProblem,
   mailAccountLink,
   mailIsConfigured,
   publicSiteOrigin,
@@ -60,6 +62,12 @@ export async function POST(request: Request): Promise<Response> {
     return answer(ACEPTADO, 202);
   }
 
+  // Fuera de producción y sin SITE_ORIGIN el enlace apuntaría a producción; pedir el token anularía el vigente.
+  if (linkOriginProblem()) {
+    console.warn('[cuenta] Se pidió recuperar una clave, pero SITE_ORIGIN no está definida fuera de producción: no se emitió el enlace.');
+    return answer(ACEPTADO, 202);
+  }
+
   const result = await requestPasswordReset(email);
   const datos = result.ok ? result.body?.data : undefined;
   const token = datos?.token;
@@ -70,7 +78,8 @@ export async function POST(request: Request): Promise<Response> {
       to: guardado,
       purpose: 'RESET' as const,
       fullName: typeof datos?.fullName === 'string' && datos.fullName.trim() ? datos.fullName : guardado,
-      link: activationLink(publicSiteOrigin(), token),
+      // `uso=reset`: la página manda el propósito y el núcleo rechaza un token de otro tipo.
+      link: linkWithPurpose(activationLink(publicSiteOrigin(), token), 'RESET'),
       expiresAt: datos?.expiresAt ?? null,
     };
     after(() => mailAccountLink(mensaje));

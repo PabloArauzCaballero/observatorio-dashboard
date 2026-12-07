@@ -114,7 +114,16 @@ export function RecuperarForm() {
   );
 }
 
-export function ActivarForm({ token, version }: { token: string; version: string }) {
+export function ActivarForm({
+  token,
+  version,
+  proposito,
+}: {
+  token: string;
+  version: string;
+  /** Para qué se emitió el enlace, si el enlace lo dice: el núcleo rechaza un token de otro tipo. */
+  proposito?: 'ACTIVATE' | 'RESET';
+}) {
   const router = useRouter();
   const { formRef, estado, setEstado, enviando, campo, aviso } = useFormulario();
   const enlaceVencido = estado.tipo === 'error' && estado.codigo === 'INVALID_TOKEN';
@@ -137,7 +146,12 @@ export function ActivarForm({ token, version }: { token: string; version: string
       return setEstado({ tipo: 'error', mensaje: 'Hace falta aceptar los términos de uso.', campo: 'terminos' });
     }
     setEstado({ tipo: 'enviando' });
-    const r = await enviar('/api/cuenta/activar', { token, password, terminos: true });
+    const r = await enviar('/api/cuenta/activar', {
+      token,
+      password,
+      terminos: true,
+      ...(proposito ? { proposito } : {}),
+    });
     if (!r.ok) return setEstado(errorDe(r));
     router.replace((r.datos as { volver?: string } | null)?.volver ?? '/cuenta');
     router.refresh();

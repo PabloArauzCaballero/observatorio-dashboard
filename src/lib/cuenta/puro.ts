@@ -20,7 +20,7 @@ export const CUENTA_COOKIE = 'obs_cuenta';
 export const CUENTA_TTL_SECONDS = 8 * 60 * 60;
 
 /** La versión de `/terminos` que se acepta al activar la cuenta. */
-export const TERMS_VERSION = '2026-10-27';
+export const TERMS_VERSION = '2026-12-06';
 
 export type PaidPlanCode = Exclude<PlanCode, 'gratis'>;
 export type BillingPeriod = 'MONTHLY' | 'ANNUAL';
@@ -148,17 +148,23 @@ const firmar = (payload: string, secret: string | Buffer): string =>
 /**
  * El secreto de la cookie de cliente.
  *
- * `CUENTA_SESSION_SECRET` si existe; si no, uno derivado del secreto del portal
- * con una etiqueta propia. Derivado y no el mismo: una cookie de cliente nunca
- * puede pasar por una de operador, ni al revés, aunque las dos salgan de la
- * misma variable. `null` es «este despliegue no tiene cuentas».
+ * `CUENTA_SESSION_SECRET` es el nombre canónico; `SUBSCRIBER_SESSION_SECRET` se
+ * acepta como alias porque así lo nombra el plan de monetización. Si las dos
+ * están, manda la canónica. Si ninguna sirve (menos de 32 caracteres), uno
+ * derivado del secreto del portal con una etiqueta propia. Derivado y no el
+ * mismo: una cookie de cliente nunca puede pasar por una de operador, ni al
+ * revés, aunque las dos salgan de la misma variable. `null` es «este despliegue
+ * no tiene cuentas».
  */
 export function deriveCustomerSecret(env: {
   CUENTA_SESSION_SECRET?: string | undefined;
+  SUBSCRIBER_SESSION_SECRET?: string | undefined;
   ADMIN_SESSION_SECRET?: string | undefined;
 }): string | null {
-  const propio = env.CUENTA_SESSION_SECRET?.trim();
-  if (propio && propio.length >= 32) return propio;
+  for (const candidato of [env.CUENTA_SESSION_SECRET, env.SUBSCRIBER_SESSION_SECRET]) {
+    const propio = candidato?.trim();
+    if (propio && propio.length >= 32) return propio;
+  }
   const admin = env.ADMIN_SESSION_SECRET;
   if (!admin || admin.length < 32) return null;
   return createHmac('sha256', admin).update('datosbolivia-cuenta-v1').digest('base64url');
@@ -408,26 +414,6 @@ export function billingChanges(body: unknown): Validated<BillingChanges> {
 }
 
 /**
- * La dirección pública del sitio, para los enlaces que viajan por correo.
- *
- * Sale de la configuración y nunca de la petición: un `Host` alterado haría que
- * el enlace de recuperación de otra persona apuntara a un sitio ajeno y le
- * entregara el token.
- */
-export function siteOrigin(configured: string | undefined): string {
-  const valor = configured?.trim();
-  if (valor) {
-    try {
-      const url = new URL(valor);
-      if (url.protocol === 'https:' || url.protocol === 'http:') return url.origin;
-    } catch {
-      // Una variable mal escrita cae en el dominio de producción.
-    }
-  }
-  return 'https://datosbolivia.com';
-}
-
-/**
  * Si una petición que escribe salió de una página de este mismo sitio.
  *
  * El navegador manda `Origin` en todo POST hecho con `fetch`; si falta se mira
@@ -524,7 +510,10 @@ export function usageLines(usage: readonly UsageRow[], plan: Plan | undefined): 
       } else if (kind === 'CHAT') {
         quotaText = `hasta ${miles(plan.chatPorDia)} por día`;
       } else if (kind === 'DOWNLOAD') {
-        quotaText = plan.filasPorArchivo === null ? 'sin tope de filas por archivo' : `hasta ${miles(plan.filasPorArchivo)} filas por archivo`;
+        quotaText =
+          plan.filasPorArchivo === null
+            ? 'la selección completa, sin el recorte del plan gratis'
+            : `hasta ${miles(plan.filasPorArchivo)} filas por archivo`;
       } else {
         quotaText =
           plan.lugaresPorDescarga === null ? 'mapa completo' : `hasta ${miles(plan.lugaresPorDescarga)} lugares por descarga`;

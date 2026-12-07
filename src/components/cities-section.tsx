@@ -1,6 +1,7 @@
 'use client';
 
 import { CityPlacesExplorer } from './city-places-explorer';
+import { LimiteAviso } from './limite-aviso';
 import { OnOpenNotice, useOnOpen } from './on-open';
 import { TabHeader } from '@/components/ui/tab-header';
 import type { PlaceFamily } from '@/lib/places';
@@ -14,7 +15,7 @@ import type { PlaceFamily } from '@/lib/places';
  * este capítulo no tiene ninguna presencia en la primera pantalla.
  */
 export function CitiesSection() {
-  const { payload, failed } = useOnOpen<{ families: PlaceFamily[] }>('/api/familias');
+  const { payload, failed, limit } = useOnOpen<{ families: PlaceFamily[] }>('/api/familias');
 
   return (
     <>
@@ -25,6 +26,8 @@ export function CitiesSection() {
       />
       {payload ? (
         <CityPlacesExplorer families={payload.families} />
+      ) : limit ? (
+        <LimiteAviso aviso={limit} />
       ) : (
         <OnOpenNotice what="el catálogo de lugares" failed={failed} />
       )}

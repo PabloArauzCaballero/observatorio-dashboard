@@ -2,8 +2,10 @@ import 'server-only';
 import type { Tone } from '@/components/admin/state-badge';
 import { callCore, type CoreResult } from '../admin/core-client';
 import { currentSession, mutationIsAuthentic, type AdminSession } from '../admin/session';
+import { adminRefusal, linkWithPurpose, type EventItem, type LedgerItem, type TokenPurpose } from './admin-puro';
 import { linkMail } from './avisos-puro';
 import { mailIsConfigured, sendMail } from './correo';
+import { linkOriginProblemFromProcess, siteOriginFromProcess } from './origen';
 import {
   activationLink,
   type AccountSummary,
@@ -12,6 +14,7 @@ import {
   type PaidPlanCode,
   type UsageRow,
 } from './puro';
+import { PLANS } from '../plans';
 
 /**
  * Las cuentas de cliente vistas desde el portal. Cada llamada viaja con la
@@ -38,17 +41,12 @@ export interface AccountPage {
   nextCursor: string | null;
 }
 
-/** Un pago tal como lo devuelve el núcleo: el monto viaja como texto (columna `numeric`). */
-export interface Payment {
-  subscriberPaymentId: string;
-  amountBob: string;
-  /** `YYYY-MM-DD`: el último día que cubre, en La Paz. */
-  coversUntil: string;
-  reference: string | null;
-  /** El operador que lo registró. */
-  recordedBy: string;
-  recordedAt: string;
-}
+/**
+ * Una fila del libro de pagos tal como la devuelve el núcleo: el monto viaja como
+ * texto (columna `numeric`) y es negativo en un reverso (`kind: 'REVERSAL'`, que
+ * nombra el pago que anula en `reversesPaymentId` y trae su motivo en `reason`).
+ */
+export type Payment = LedgerItem & { amountBob: string };
 
 /** Una persona más de la cuenta (planes con varios usuarios). */
 export interface Member {
@@ -72,11 +70,13 @@ export interface NewAccountInput {
 }
 
 /**
- * Los estados que un operador fija a mano. `PENDING` lo pone el núcleo al
- * crear la cuenta sin prueba; `GRACE` y `EXPIRED` los calcula a partir de la
- * vigencia. El esquema del núcleo rechaza cualquier otro.
+ * Los estados a los que un operador lleva una cuenta a mano. `PENDING` y
+ * `TRIAL` los pone el núcleo al crearla (con o sin prueba) y ya no son destino
+ * de un cambio: una cuenta no vuelve a ellos (409 `INVALID_STATUS_TRANSITION`).
+ * `ACTIVE` exige un pago registrado (409 `PAYMENT_REQUIRED`); `GRACE` y
+ * `EXPIRED` los calcula la vigencia.
  */
-export const OPERATOR_STATUSES = ['TRIAL', 'ACTIVE', 'SUSPENDED', 'CANCELLED'] as const;
+export const OPERATOR_STATUSES = ['ACTIVE', 'SUSPENDED', 'CANCELLED'] as const;
 
 /** Los estados guardados por los que el núcleo deja filtrar el listado. */
 export const STORED_STATUSES = ['PENDING', 'TRIAL', 'ACTIVE', 'SUSPENDED', 'CANCELLED'] as const;
@@ -137,15 +137,27 @@ export const updateAccount = (session: AdminSession, id: string, changes: Record
 export const registerPayment = (
   session: AdminSession,
   id: string,
-  payment: { amountBob: number; coversUntil: string; reference?: string },
+  payment: Record<string, unknown>,
 ) =>
-  callCore<{ payment: Payment; account: AdminAccount }>(`${accountPath(id)}/payments`, session, {
+  callCore<{ payment: Payment; account: AdminAccount; notice?: { code?: string; status?: string } | null }>(`${accountPath(id)}/payments`, session, {
     method: 'POST',
     body: payment,
   });
 
 export const listPayments = (session: AdminSession, id: string) =>
   callCore<{ items: Payment[] }>(`${accountPath(id)}/payments`, session, { timeoutMs: 8_000 });
+
+/** Anula un pago: el núcleo agrega un reverso con el motivo y recalcula la vigencia. */
+export const voidPayment = (session: AdminSession, id: string, paymentId: string, reason: string) =>
+  callCore<{ reversal: Payment; account: AdminAccount }>(
+    `${accountPath(id)}/payments/${encodeURIComponent(paymentId)}/void`,
+    session,
+    { method: 'POST', body: { reason } },
+  );
+
+/** El historial de cambios de plan, de estado y de pagos de una cuenta. */
+export const listEvents = (session: AdminSession, id: string) =>
+  callCore<{ items: EventItem[] }>(`${accountPath(id)}/events`, session, { timeoutMs: 8_000 });
 
 export const listMembers = (session: AdminSession, id: string) =>
   callCore<{ items: Member[] }>(`${accountPath(id)}/members`, session, { timeoutMs: 8_000 });
@@ -161,24 +173,38 @@ export const issueToken = (session: AdminSession, id: string, purpose: 'ACTIVATE
   });
 
 /**
- * La dirección pública del sitio, para armar el enlace de activación.
+ * La dirección pública del sitio, para armar el enlace que recibe el CLIENTE.
  *
- * `NEXT_PUBLIC_SITE_URL` si está; si no, el host por el que llegó el operador.
- * El portal puede vivir en otro dominio, y un enlace al dominio del portal
- * llevaría al cliente al formulario de los operadores.
+ * Es el mismo resolvedor que usan la recuperación de clave, las invitaciones y
+ * los avisos (`./origen`): `SITE_ORIGIN` y, en su defecto, los nombres
+ * anteriores. El host del operador solo se usa si no hay NINGUNA variable y
+ * siempre que no sea el del portal (`ADMIN_HOST`): un enlace al dominio del
+ * portal llevaría al cliente al formulario de los operadores.
  */
+const requestAddress = (request: Request) => ({
+  host: request.headers.get('x-forwarded-host') ?? request.headers.get('host'),
+  proto: request.headers.get('x-forwarded-proto'),
+});
+
 export function publicOrigin(request: Request): string {
-  const configurada = process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  if (configurada) return configurada.replace(/\/+$/u, '');
-  const host = (request.headers.get('x-forwarded-host') ?? request.headers.get('host') ?? 'datosbolivia.com')
-    .split(',')[0]
-    ?.trim();
-  const proto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() ?? 'https';
-  return `${proto}://${host}`;
+  return siteOriginFromProcess(requestAddress(request)).origin;
 }
 
-export function linkFor(request: Request, token: string): string {
-  return activationLink(publicOrigin(request), token);
+/**
+ * La respuesta que rechaza emitir un enlace si este entorno no puede dar un
+ * origen seguro (fuera de producción y sin `SITE_ORIGIN`), o `null` si puede.
+ * Se consulta ANTES de crear la cuenta o emitir el token: ambos se harían en el
+ * núcleo y un enlace a producción no sirve para una cuenta de este entorno.
+ */
+export function linkOriginRefusal(request: Request): Response | null {
+  const problem = linkOriginProblemFromProcess(requestAddress(request));
+  return problem ? adminError(503, 'ORIGIN_NOT_CONFIGURED', problem) : null;
+}
+
+/** El enlace para el cliente; con `purpose` lleva el propósito del token, que la página manda al activarlo. */
+export function linkFor(request: Request, token: string, purpose?: TokenPurpose): string {
+  const link = activationLink(publicOrigin(request), token);
+  return purpose ? linkWithPurpose(link, purpose) : link;
 }
 
 export { mailIsConfigured };
@@ -201,8 +227,14 @@ export async function mailLink(
 
 const noStore = { 'cache-control': 'no-store' };
 
-export function adminError(status: number, code: string, message: string): Response {
-  return Response.json({ error: { code, message } }, { status, headers: noStore });
+export function adminError(
+  status: number,
+  code: string,
+  message: string,
+  details?: Readonly<Record<string, string | number>>,
+): Response {
+  const extra = details && Object.keys(details).length > 0 ? { details } : {};
+  return Response.json({ error: { code, message, ...extra } }, { status, headers: noStore });
 }
 
 export function adminOk(body: unknown, status = 200): Response {
@@ -230,29 +262,22 @@ export async function operatorForRead(): Promise<AdminSession | Response> {
  * La respuesta del portal a un rechazo del núcleo, con un mensaje propio.
  *
  * El mensaje del núcleo no se reenvía: está en inglés, puede describir el
- * esquema o repetir un dato de la cuenta. El registro lleva la acción, el
- * código HTTP y el código del núcleo, nunca el cuerpo.
+ * esquema o repetir un dato de la cuenta. Se traduce por `details.reason`
+ * (`adminRefusal`): referencia repetida, monto distinto del de lista, fecha de
+ * vigencia, pago requerido, cambio de estado no permitido, pago que no es el
+ * último. Lo que lleva a la pantalla son los datos para actuar (el precio de
+ * lista, la cuenta que ya tiene la referencia), no el cuerpo del núcleo. El
+ * registro lleva la acción, el código HTTP y el código del núcleo.
  */
 export function coreRefusal(
   action: string,
   result: Extract<CoreResult<unknown>, { ok: false }>,
-  conflict = 'La acción choca con el estado actual de la cuenta. Recargar la página.',
+  conflict?: string,
 ): Response {
   console.error('[clientes] el núcleo rechazó', action, result.status, result.code);
-  switch (result.status) {
-    case 400:
-    case 422:
-      return adminError(400, 'VALIDATION_ERROR', 'El núcleo no aceptó los datos. Revisarlos y volver a intentar.');
-    case 401:
-    case 403:
-      return adminError(403, 'FORBIDDEN', 'El operador no tiene permiso para esta acción.');
-    case 404:
-      return adminError(404, 'NOT_FOUND', 'La cuenta no existe o ya no está disponible.');
-    case 409:
-      return adminError(409, 'CONFLICT', conflict);
-    case 503:
-      return adminError(503, 'CORE_UNAVAILABLE', 'El núcleo no respondió. Volver a intentar en unos minutos.');
-    default:
-      return adminError(502, 'CORE_ERROR', 'No se pudo completar la acción. Volver a intentar en unos minutos.');
-  }
+  const refusal = adminRefusal(result, {
+    ...(conflict ? { conflict } : {}),
+    planName: (code) => PLANS.find((plan) => plan.code === code)?.nombre ?? code,
+  });
+  return adminError(refusal.status, refusal.code, refusal.message, refusal.details);
 }
