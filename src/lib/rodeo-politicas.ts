@@ -64,6 +64,12 @@ export interface OpcionesEntrada {
   profunda?: boolean;
   /** Filas que se reservan antes de leer; lo servido se salda con `saldar`. */
   filasEsperadas?: number;
+  /**
+   * Con el presupuesto corto no rechazar: reservar lo que queda (como mucho
+   * `filasEsperadas`) y decir cuánto fue en `reservadas`. Solo se rechaza si no
+   * queda nada. Para quien puede servir un archivo más chico en vez de un 429.
+   */
+  reservaParcial?: boolean;
   /** Multiplica los topes (para la dirección común `sin-ip`). */
   factor?: number;
   /** Reintento sugerido, en segundos, cuando se agota un presupuesto de filas. */
@@ -80,6 +86,8 @@ export interface LimiteAgotado {
 export type Entrada =
   | {
       ok: true;
+      /** Las filas que quedaron reservadas: una cota superior de lo que la ruta puede servir. */
+      reservadas: number;
       saldar: (filasServidas: number) => void;
       /** Deshace todo lo anotado (pedidos, páginas y filas reservadas): para un rechazo posterior. */
       anular: () => void;
@@ -184,11 +192,22 @@ export function entrar(
   // Se consultan todos antes de reservar en alguno: un rechazo no deja reservas colgadas.
   // Si varios están agotados, la espera es la del que tarda más: volver antes sería otro 429.
   let rechazo: { retryAfter: number; limite: LimiteAgotado } | null = null;
+  let aReservar = esperadas;
   for (const presupuesto of presupuestos) {
     const queda = cupos.remaining(presupuesto.nombre, ip, presupuesto.maximo, presupuesto.ms);
+    if (opciones.reservaParcial && queda > 0) {
+      aReservar = Math.min(aReservar, Math.floor(queda));
+      continue;
+    }
     if (queda > 0 && queda >= esperadas) continue;
     const espera = cupos.waitFor
-      ? cupos.waitFor(presupuesto.nombre, ip, presupuesto.maximo, presupuesto.ms, Math.max(1, esperadas))
+      ? cupos.waitFor(
+          presupuesto.nombre,
+          ip,
+          presupuesto.maximo,
+          presupuesto.ms,
+          opciones.reservaParcial ? 1 : Math.max(1, esperadas),
+        )
       : presupuesto.reintento;
     if (!rechazo || espera > rechazo.retryAfter) {
       rechazo = {
@@ -202,12 +221,15 @@ export function entrar(
     return { ok: false, motivo: 'filas', ...rechazo };
   }
   const reservas = presupuestos.map((presupuesto) =>
-    cupos.reserve(presupuesto.nombre, ip, esperadas, presupuesto.ms),
+    cupos.reserve(presupuesto.nombre, ip, aReservar, presupuesto.ms),
   );
   return {
     ok: true,
+    reservadas: aReservar,
     saldar: (filasServidas) => {
-      for (const reserva of reservas) reserva.saldar(filasServidas);
+      // Nunca se anota más de lo reservado: la reserva es la cota que se verificó antes de leer.
+      const anotadas = Math.min(Math.max(0, filasServidas), aReservar);
+      for (const reserva of reservas) reserva.saldar(anotadas);
     },
     anular: () => {
       deshacerAnotados();

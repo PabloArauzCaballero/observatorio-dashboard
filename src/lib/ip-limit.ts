@@ -43,23 +43,42 @@ export interface Admission {
 }
 
 /**
- * Cuántas direcciones recuerda cada contador, como máximo.
+ * Cuántas direcciones recuerda cada contador, como máximo, y qué pasa al llegar.
  *
  * Sin tope, quien presenta una dirección distinta en cada pedido hace crecer la
- * memoria del proceso sin límite. Con tope, al llegar la dirección número
- * `MAX_CLAVES_POR_CONTADOR + 1` se descarta la que hace más tiempo que no pide
- * (el `Map` conserva el orden de inserción, y cada uso vuelve a insertar la
- * clave al final): una operación O(1) por pedido, sin recorrer el mapa. Una
- * dirección que pide con regularidad se queda; solo se olvida la que dejó de
- * pedir antes que otras 10.000.
+ * memoria del proceso sin límite. Con tope, una dirección NUEVA que llega con el
+ * mapa lleno se atiende así, en este orden y sin recorrer el mapa entero por
+ * pedido:
+ *   1. se barren las entradas vencidas (a lo más una vez por segundo por contador);
+ *   2. si sigue lleno, se desaloja la entrada más antigua que NO esté en su
+ *      límite (mira hasta `BUSQUEDA_DE_VICTIMA` del principio): una dirección
+ *      con pocos pedidos que dejó de pedir se olvida; una que está en su límite
+ *      (o por encima) NUNCA se desaloja, porque soltarla le regalaría el cupo a
+ *      quien rota direcciones para borrar su propio contador;
+ *   3. si no hay a quién desalojar (el mapa está lleno de direcciones en su
+ *      límite) FALLA CERRADO: la dirección nueva comparte un único contador de
+ *      desborde, con el mismo límite que cualquiera. Así, mientras dure un
+ *      ataque con diez mil direcciones activas, los visitantes nuevos de ese
+ *      contador comparten un cupo, en vez de que cada uno obtenga uno entero.
+ *
+ * El peor caso de memoria es `MAX_CLAVES_POR_CONTADOR` direcciones por contador,
+ * cada una con a lo más tantos tiempos como su límite (un pedido rechazado no
+ * anota nada); las claves de más de `MAX_LARGO_CLAVE` caracteres no son
+ * direcciones y se recortan, así que ninguna clave pesa más que eso.
  */
 export const MAX_CLAVES_POR_CONTADOR = 10_000;
+export const MAX_LARGO_CLAVE = 64;
+export const CLAVE_DE_DESBORDE = '~desborde';
+const BUSQUEDA_DE_VICTIMA = 128;
+const BARRIDO_MINIMO_MS = 1_000;
 
 /** Cada cuánto se barren, fuera de la ruta de los pedidos, las direcciones vencidas. */
 export const BARRIDO_MS = 5 * 60 * 1000;
 
-/** La ventana de cada contador, para que el barrido sepa qué está vencido. */
+/** La ventana y el máximo de cada contador, para que el barrido sepa qué está vencido o lleno. */
 const ventanaDe = new Map<string, number>();
+const maximoDe = new Map<string, number>();
+const ultimoBarrido = new Map<string, number>();
 let barridoArmado = false;
 
 function armarBarrido(): void {
@@ -72,18 +91,45 @@ function armarBarrido(): void {
   temporizador.unref?.();
 }
 
+type Estado = 'vencida' | 'bajo' | 'lleno';
+
+/** La clave como se guarda: nunca más larga que `MAX_LARGO_CLAVE`. */
+const acotada = (clave: string): string =>
+  clave.length > MAX_LARGO_CLAVE ? clave.slice(0, MAX_LARGO_CLAVE) : clave;
+
 /**
- * Vuelve a poner `clave` como la más reciente de `cupo` y, si el mapa pasó el
- * tope, descarta las más antiguas. Costo constante por llamada.
+ * Con qué clave se anota `clave` en `cupo`: ella misma, o el contador de desborde
+ * si el mapa está lleno y no hay a quién desalojar. Ver el comentario de arriba.
  */
-function guardar<T>(cupo: Map<string, T>, clave: string, valor: T): void {
+function resolver<T>(
+  cupo: Map<string, T>,
+  id: string,
+  clave: string,
+  ahora: number,
+  estadoDe: (valor: T) => Estado,
+): string {
+  if (clave === CLAVE_DE_DESBORDE || cupo.has(clave) || cupo.size < MAX_CLAVES_POR_CONTADOR) return clave;
+  if (ahora - (ultimoBarrido.get(id) ?? 0) >= BARRIDO_MINIMO_MS) {
+    ultimoBarrido.set(id, ahora);
+    for (const [otra, valor] of cupo) if (estadoDe(valor) === 'vencida') cupo.delete(otra);
+    if (cupo.size < MAX_CLAVES_POR_CONTADOR) return clave;
+  }
+  let vistas = 0;
+  for (const [otra, valor] of cupo) {
+    if (vistas++ >= BUSQUEDA_DE_VICTIMA) break;
+    if (otra === CLAVE_DE_DESBORDE) continue;
+    if (estadoDe(valor) !== 'lleno') {
+      cupo.delete(otra);
+      return clave;
+    }
+  }
+  return CLAVE_DE_DESBORDE;
+}
+
+/** Deja `clave` como la más reciente de `cupo` (el `Map` conserva el orden de inserción). */
+function colocar<T>(cupo: Map<string, T>, clave: string, valor: T): void {
   cupo.delete(clave);
   cupo.set(clave, valor);
-  while (cupo.size > MAX_CLAVES_POR_CONTADOR) {
-    const masAntigua = cupo.keys().next();
-    if (masAntigua.done) break;
-    cupo.delete(masAntigua.value);
-  }
 }
 
 /** Cuántos tiempos del principio de `tiempos` (ordenados) ya están fuera de la ventana. */
@@ -92,6 +138,23 @@ function vencidos(tiempos: readonly number[], ahora: number, ventanaMs: number):
   while (i < tiempos.length && ahora - (tiempos[i] as number) >= ventanaMs) i += 1;
   return i;
 }
+
+const estadoDePedidos =
+  (ahora: number, ventanaMs: number, maximo: number) =>
+  (tiempos: readonly number[]): Estado => {
+    const caducados = vencidos(tiempos, ahora, ventanaMs);
+    if (caducados === tiempos.length) return 'vencida';
+    return tiempos.length - caducados >= maximo ? 'lleno' : 'bajo';
+  };
+
+const estadoDeGastos =
+  (ahora: number, ventanaMs: number, maximo: number) =>
+  (lista: ReadonlyArray<{ t: number; n: number }>): Estado => {
+    let suma = 0;
+    for (const gasto of lista) if (ahora - gasto.t < ventanaMs) suma += gasto.n;
+    if (suma === 0 && lista.every((gasto) => ahora - gasto.t >= ventanaMs)) return 'vencida';
+    return suma >= maximo ? 'lleno' : 'bajo';
+  };
 
 /**
  * Descarta de todos los contadores las direcciones sin actividad dentro de su
@@ -102,8 +165,9 @@ export function limpiarVencidas(ahora: number = Date.now()): number {
   let quitadas = 0;
   for (const [nombre, cupo] of ventanas) {
     const ms = ventanaDe.get(nombre) ?? DAY_MS;
+    const estado = estadoDePedidos(ahora, ms, Number.POSITIVE_INFINITY);
     for (const [clave, tiempos] of cupo) {
-      if (vencidos(tiempos, ahora, ms) === tiempos.length) {
+      if (estado(tiempos) === 'vencida') {
         cupo.delete(clave);
         quitadas += 1;
       }
@@ -111,8 +175,9 @@ export function limpiarVencidas(ahora: number = Date.now()): number {
   }
   for (const [nombre, cupo] of gastos) {
     const ms = ventanaDe.get(nombre) ?? DAY_MS;
+    const estado = estadoDeGastos(ahora, ms, Number.POSITIVE_INFINITY);
     for (const [clave, lista] of cupo) {
-      if (lista.every((g) => ahora - g.t >= ms)) {
+      if (estado(lista) === 'vencida') {
         cupo.delete(clave);
         quitadas += 1;
       }
@@ -138,26 +203,28 @@ export function admit(nombre: string, ip: string, maximo: number, ventanaMs: num
   const ahora = Date.now();
   armarBarrido();
   ventanaDe.set(nombre, ventanaMs);
+  maximoDe.set(nombre, maximo);
   let cupo = ventanas.get(nombre);
   if (!cupo) {
     cupo = new Map();
     ventanas.set(nombre, cupo);
   }
-  const previos = cupo.get(ip) ?? [];
+  const clave = resolver(cupo, `p:${nombre}`, acotada(ip), ahora, estadoDePedidos(ahora, ventanaMs, maximo));
+  const previos = cupo.get(clave) ?? [];
   const caducados = vencidos(previos, ahora, ventanaMs);
   const recientes = caducados ? previos.slice(caducados) : previos;
   if (recientes.length >= maximo) {
-    guardar(cupo, ip, recientes);
+    colocar(cupo, clave, recientes);
     return { ok: false, retryAfter: Math.max(1, Math.ceil((ventanaMs - (ahora - (recientes[0] ?? ahora))) / 1000)) };
   }
   recientes.push(ahora);
-  guardar(cupo, ip, recientes);
+  colocar(cupo, clave, recientes);
   const mapa = cupo;
   return {
     ok: true,
     retryAfter: 0,
     deshacer: () => {
-      const tiempos = mapa.get(ip);
+      const tiempos = mapa.get(clave);
       const donde = tiempos ? tiempos.lastIndexOf(ahora) : -1;
       if (tiempos && donde >= 0) tiempos.splice(donde, 1);
     },
@@ -166,15 +233,22 @@ export function admit(nombre: string, ip: string, maximo: number, ventanaMs: num
 
 const gastos = new Map<string, Map<string, Array<{ t: number; n: number }>>>();
 
-/** Los gastos de `ip` que siguen dentro de la ventana, o `undefined` si no hay. */
+/**
+ * Los gastos de `ip` que siguen dentro de la ventana, con la clave con que se
+ * guardan, o `undefined` si no hay. No crea entradas: solo mira (y, con el mapa
+ * lleno, puede desalojar una entrada inofensiva para dejar sitio; ver `resolver`).
+ */
 function gastosVigentes(nombre: string, ip: string, ventanaMs: number, ahora: number) {
   const cupo = gastos.get(nombre);
-  const lista = cupo?.get(ip);
-  if (!cupo || !lista) return undefined;
+  if (!cupo) return undefined;
+  const maximo = maximoDe.get(nombre) ?? Number.POSITIVE_INFINITY;
+  const clave = resolver(cupo, `g:${nombre}`, acotada(ip), ahora, estadoDeGastos(ahora, ventanaMs, maximo));
+  const lista = cupo.get(clave);
+  if (!lista) return undefined;
   const vigentes = lista.filter((g) => ahora - g.t < ventanaMs);
   if (vigentes.length === lista.length) return lista;
-  if (vigentes.length) cupo.set(ip, vigentes);
-  else cupo.delete(ip);
+  if (vigentes.length) cupo.set(clave, vigentes);
+  else cupo.delete(clave);
   return vigentes;
 }
 
@@ -184,6 +258,8 @@ function gastosVigentes(nombre: string, ip: string, ventanaMs: number, ahora: nu
  * pedidos hace alguien importa menos que cuánto se lleva.
  */
 export function remaining(nombre: string, ip: string, maximo: number, ventanaMs: number): number {
+  maximoDe.set(nombre, maximo);
+  ventanaDe.set(nombre, ventanaMs);
   const vigentes = gastosVigentes(nombre, ip, ventanaMs, Date.now()) ?? [];
   return Math.max(0, maximo - vigentes.reduce((suma, g) => suma + g.n, 0));
 }
@@ -237,10 +313,12 @@ export function reserve(
     cupo = new Map();
     gastos.set(nombre, cupo);
   }
+  const maximo = maximoDe.get(nombre) ?? Number.POSITIVE_INFINITY;
+  const clave = resolver(cupo, `g:${nombre}`, acotada(ip), ahora, estadoDeGastos(ahora, ventanaMs, maximo));
   const gasto = { t: ahora, n: Math.max(0, cantidad) };
-  const vigentes = gastosVigentes(nombre, ip, ventanaMs, ahora) ?? [];
+  const vigentes = (cupo.get(clave) ?? []).filter((g) => ahora - g.t < ventanaMs);
   vigentes.push(gasto);
-  guardar(cupo, ip, vigentes);
+  colocar(cupo, clave, vigentes);
   return {
     saldar: (usadas) => {
       gasto.n = Math.max(0, usadas);

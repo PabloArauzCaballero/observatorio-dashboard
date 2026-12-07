@@ -38,9 +38,17 @@ export async function resolve(specifier, context, next) {
 }`),
 );
 
-const { admit, remaining, reserve, waitFor, limpiarVencidas, tamanosDeContadores, MAX_CLAVES_POR_CONTADOR } =
-  await import('../../src/lib/ip-limit.ts');
-const { puerta, reservarPresupuestoDelMapa } = await import('../../src/lib/rodeo.ts');
+const {
+  admit,
+  remaining,
+  reserve,
+  waitFor,
+  limpiarVencidas,
+  tamanosDeContadores,
+  MAX_CLAVES_POR_CONTADOR,
+  MAX_LARGO_CLAVE,
+} = await import('../../src/lib/ip-limit.ts');
+const { puerta, puertaDeExport, reservarPresupuestoDelMapa } = await import('../../src/lib/rodeo.ts');
 const { entrar, esperaLegible, mensajeRodeo, notaRecorteAbierto, DIA_MS, HORA_MS } =
   await import('../../src/lib/rodeo-politicas.ts');
 const { RODEO, SIN_IP, SIN_IP_FACTOR, LIBRE_A_PROPOSITO } =
@@ -333,6 +341,85 @@ test('contadores: consultar el saldo de una dirección desconocida no crea una e
   assert.equal(tamanosDeContadores()['filas:t-consulta'] ?? 0, antes);
 });
 
+const llenar = (nombre, cuantas, maximo = 1) => {
+  for (let i = 0; i < cuantas; i += 1) {
+    assert.ok(admit(nombre, `172.16.${Math.floor(i / 250)}.${i % 250}`, maximo, HORA_MS).ok);
+  }
+};
+
+test('contadores: con el mapa lleno de direcciones en su límite, la bloqueada SIGUE bloqueada y las nuevas fallan cerrado', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_800_600_000_000 });
+  try {
+    // Diez mil direcciones activas, cada una en su límite (1 de 1): nadie se puede desalojar.
+    llenar('t-lleno', MAX_CLAVES_POR_CONTADOR);
+    assert.equal(admit('t-lleno', '172.16.0.0', 1, HORA_MS).ok, false, 'la bloqueada sigue bloqueada');
+    // Quien rota direcciones nuevas no obtiene un cupo entero cada vez: comparten uno solo.
+    const primera = admit('t-lleno', '203.0.113.201', 1, HORA_MS);
+    const segunda = admit('t-lleno', '203.0.113.202', 1, HORA_MS);
+    const tercera = admit('t-lleno', '203.0.113.203', 1, HORA_MS);
+    assert.equal(primera.ok, true);
+    assert.equal(segunda.ok, false);
+    assert.equal(tercera.ok, false);
+    assert.ok(segunda.retryAfter >= 1 && segunda.retryAfter <= 3_600);
+    // Y la memoria no pasó del tope (más la entrada de desborde).
+    assert.ok(tamanosDeContadores()['pedidos:t-lleno'] <= MAX_CLAVES_POR_CONTADOR + 1);
+    // Las bloqueadas siguen bloqueadas tras mil intentos de rotación.
+    for (let i = 0; i < 1_000; i += 1) admit('t-lleno', `198.18.${Math.floor(i / 250)}.${i % 250}`, 1, HORA_MS);
+    assert.equal(admit('t-lleno', '172.16.0.1', 1, HORA_MS).ok, false);
+    // Al vencer la ventana se barren las vencidas y una dirección nueva vuelve a tener su cupo.
+    mock.timers.tick(HORA_MS + 2_000);
+    assert.equal(admit('t-lleno', '203.0.113.210', 1, HORA_MS).ok, true);
+    assert.equal(admit('t-lleno', '203.0.113.211', 1, HORA_MS).ok, true);
+    assert.ok(tamanosDeContadores()['pedidos:t-lleno'] < MAX_CLAVES_POR_CONTADOR);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: con el mapa lleno de direcciones con pocos pedidos, la navegación normal no se frena', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_800_700_000_000 });
+  try {
+    // Diez mil direcciones con un pedido de cinco posibles: ninguna está en su límite.
+    llenar('t-normal', MAX_CLAVES_POR_CONTADOR, 5);
+    const lectora = direccion();
+    for (let i = 0; i < 5; i += 1) assert.equal(admit('t-normal', lectora, 5, HORA_MS).ok, true, `pedido ${i + 1}`);
+    assert.equal(admit('t-normal', lectora, 5, HORA_MS).ok, false, 'su propio tope sigue valiendo');
+    // Otra lectora nueva tampoco comparte nada con la primera.
+    const otra = direccion();
+    for (let i = 0; i < 5; i += 1) assert.equal(admit('t-normal', otra, 5, HORA_MS).ok, true);
+    assert.ok(tamanosDeContadores()['pedidos:t-normal'] <= MAX_CLAVES_POR_CONTADOR);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores de filas: con el mapa lleno de direcciones agotadas, las nuevas comparten un solo presupuesto', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_800_800_000_000 });
+  try {
+    for (let i = 0; i < MAX_CLAVES_POR_CONTADOR; i += 1) {
+      const ip = `172.20.${Math.floor(i / 250)}.${i % 250}`;
+      assert.equal(remaining('t-filas-lleno', ip, 10, HORA_MS), 10);
+      reserve('t-filas-lleno', ip, 10, HORA_MS).saldar(10);
+    }
+    assert.equal(remaining('t-filas-lleno', '172.20.0.0', 10, HORA_MS), 0, 'la agotada sigue agotada');
+    assert.equal(remaining('t-filas-lleno', '203.0.113.231', 10, HORA_MS), 10);
+    reserve('t-filas-lleno', '203.0.113.231', 10, HORA_MS).saldar(10);
+    // La siguiente dirección nueva ya no tiene presupuesto: el de desborde se agotó.
+    assert.equal(remaining('t-filas-lleno', '203.0.113.232', 10, HORA_MS), 0);
+    assert.ok(tamanosDeContadores()['filas:t-filas-lleno'] <= MAX_CLAVES_POR_CONTADOR + 1);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: una clave larguísima se recorta y no pesa más que el tope', () => {
+  const base = 'x'.repeat(MAX_LARGO_CLAVE);
+  assert.equal(admit('t-larga', `${base}-a${'y'.repeat(20_000)}`, 1, HORA_MS).ok, true);
+  // Comparte los primeros 64 caracteres: no es una dirección distinta, es la misma clave recortada.
+  assert.equal(admit('t-larga', `${base}-b`, 1, HORA_MS).ok, false);
+  assert.equal(tamanosDeContadores()['pedidos:t-larga'], 1);
+});
+
 // ---------------------------------------------------------------------------
 // Plazos con reloj falso: el tope diario y la espera real.
 // ---------------------------------------------------------------------------
@@ -559,66 +646,128 @@ test('puerta: sin plan el 429 es JSON con Retry-After real y el motivo; como enl
   assert.match(await enlace.response.text(), /Demasiadas consultas/u);
 });
 
-test('export: un conjunto chico no reserva 500 filas, uno de prensa o lugares sí', async () => {
-  const ip = direccion();
-  const politica = { id: 'p-export-chico', pedidosPorHora: 100, filasPorHora: 800 };
-  // Quedan 300 filas: un conjunto de pocas filas (reserva 0) pasa; uno de 500 reservadas, no.
-  entrar(politica, ip, cupos, { filasEsperadas: 500 }).saldar(500);
-  const chico = entrar(politica, ip, cupos, { filasEsperadas: 0 });
-  assert.equal(chico.ok, true);
-  chico.saldar(40);
-  assert.equal(remaining('p-export-chico:filas-h', ip, 800, HORA_MS), 260);
-  assert.equal(entrar(politica, ip, cupos, { filasEsperadas: 500 }).ok, false);
+const CONJUNTOS_DE_EXPORT = [
+  'series',
+  'macro',
+  'panel',
+  'filings',
+  'prensa',
+  'temas',
+  'lugares',
+  'mundo',
+  'transporte-terrestre',
+];
+
+test('export: ningún conjunto reserva cero filas para quien no tiene plan, y lo anotado nunca pasa de lo reservado', async () => {
+  for (const conjunto of CONJUNTOS_DE_EXPORT) {
+    const ip = direccion();
+    const antes = remaining('export:filas-h', ip, RODEO.export.filasPorHora, HORA_MS);
+    const abierta = await puertaDeExport(pedido(ip), null, conjunto);
+    assert.equal(abierta.ok, true, conjunto);
+    assert.equal(abierta.tope, 500, conjunto);
+    assert.equal(abierta.reducido, false, conjunto);
+    // Reservó antes de leer: el presupuesto ya bajó, aunque todavía no se haya servido nada.
+    assert.equal(
+      remaining('export:filas-h', ip, RODEO.export.filasPorHora, HORA_MS),
+      antes - 500,
+      `${conjunto} reserva 500 antes de leer`,
+    );
+    // Una cuenta que dijera haber servido más de lo reservado queda recortada a lo reservado.
+    abierta.saldar(60_000);
+    assert.equal(remaining('export:filas-h', ip, RODEO.export.filasPorHora, HORA_MS), antes - 500, conjunto);
+    // Y lo servido de menos devuelve la diferencia.
+    const otra = await puertaDeExport(pedido(ip), null, conjunto);
+    otra.saldar(40);
+    assert.equal(remaining('export:filas-h', ip, RODEO.export.filasPorHora, HORA_MS), antes - 540, conjunto);
+  }
 });
 
-test('export: un conjunto que reservó cero anota al final lo que sirvió', () => {
+test('export: repetir la descarga de un conjunto chico gasta presupuesto hasta agotarlo', async () => {
   const ip = direccion();
-  const politica = { id: 'p-export-cero', pedidosPorHora: 100, filasPorHora: 1_000 };
-  for (let i = 0; i < 2; i += 1) entrar(politica, ip, cupos, { filasEsperadas: 0 }).saldar(500);
-  assert.equal(entrar(politica, ip, cupos, { filasEsperadas: 0 }).ok, false);
+  let descargas = 0;
+  for (; descargas < 100; descargas += 1) {
+    const abierta = await puertaDeExport(pedido(ip), null, 'macro');
+    if (!abierta.ok) break;
+    abierta.saldar(12);
+  }
+  // 40 pedidos por hora: el tope por pedidos llega antes que el de filas, y sirviendo 12 filas
+  // cada vez el presupuesto de filas se anota por lo servido, no por 0.
+  assert.equal(descargas, RODEO.export.pedidosPorHora);
+  assert.equal(
+    remaining('export:filas-h', ip, RODEO.export.filasPorHora, HORA_MS),
+    RODEO.export.filasPorHora - 12 * RODEO.export.pedidosPorHora,
+  );
 });
 
-test('export de lugares: descuenta del presupuesto del mapa, y sin saldo da 429 con espera real', async () => {
+test('export: con menos presupuesto que 500 se sirve lo que queda, con aviso; sin nada, 429', async () => {
+  const ip = direccion();
+  // Quedan 300 de las 10.000 filas de la hora.
+  remaining('export:filas-h', ip, RODEO.export.filasPorHora, HORA_MS);
+  reserve('export:filas-h', ip, 9_700, HORA_MS).saldar(9_700);
+  const corta = await puertaDeExport(pedido(ip), null, 'series');
+  assert.equal(corta.ok, true);
+  assert.equal(corta.tope, 300);
+  assert.equal(corta.reducido, true);
+  corta.saldar(300);
+  assert.equal(remaining('export:filas-h', ip, RODEO.export.filasPorHora, HORA_MS), 0);
+  const nada = await puertaDeExport(pedido(ip), null, 'series');
+  assert.equal(nada.ok, false);
+  assert.equal(nada.response.status, 429);
+  assert.ok(Number(nada.response.headers.get('retry-after')) >= 1);
+  assert.equal((await nada.response.json()).motivo, 'filas');
+});
+
+test('export: quien tiene un plan vigente no reserva ni tiene tope', async () => {
+  const ip = direccion();
+  const abierta = await puertaDeExport(pedido(ip), suscriptor, 'prensa');
+  assert.equal(abierta.ok, true);
+  assert.equal(abierta.tope, null);
+  assert.equal(remaining('export:filas-h', ip, RODEO.export.filasPorHora, HORA_MS), RODEO.export.filasPorHora);
+});
+
+test('export de lugares: descuenta del presupuesto del mapa, sale más chico al final y sin saldo da 429 con espera real', async () => {
   mock.timers.enable({ apis: ['Date'], now: 1_800_500_000_000 });
   try {
     const ip = direccion();
-    const abrir = async () => {
-      const gate = await puerta(pedido(ip), RODEO.export, { suscriptor: null, filasEsperadas: 500 });
-      assert.equal(gate.ok, true);
-      return gate;
-    };
     // El mapa (otra ruta) ya se llevó 19.200 lugares de los 20.000 de la hora.
     reserve('lugares-filas', ip, 19_200, HORA_MS).saldar(19_200);
     mock.timers.tick(20 * 60 * 1000);
     // Un export de lugares que sirve 120 filas descuenta 120 del mismo presupuesto.
-    const primero = await abrir();
-    const mapa = reservarPresupuestoDelMapa(pedido(ip), primero);
-    assert.equal(mapa.ok, true);
-    mapa.saldar(120);
+    const primero = await puertaDeExport(pedido(ip), null, 'lugares');
+    assert.equal(primero.ok, true);
+    assert.equal(primero.tope, 500);
     primero.saldar(120);
     assert.equal(remaining('lugares-filas', ip, 20_000, HORA_MS), 20_000 - 19_200 - 120);
-    // Quedan 680: otro export reserva 500 y deja 180; el siguiente ya no cabe.
-    const segundo = await abrir();
-    const dos = reservarPresupuestoDelMapa(pedido(ip), segundo);
-    assert.equal(dos.ok, true);
-    dos.saldar(500);
+    // Quedan 680: otro export reserva 500 y deja 180.
+    const segundo = await puertaDeExport(pedido(ip), null, 'lugares');
+    assert.equal(segundo.tope, 500);
     segundo.saldar(500);
-    const tercero = await abrir();
-    const tres = reservarPresupuestoDelMapa(pedido(ip), tercero);
-    assert.equal(tres.ok, false);
-    assert.equal(tres.response.status, 429);
+    // Con 180 por servir el archivo sale de 180 filas y lo dice; no es un 429.
+    const tercero = await puertaDeExport(pedido(ip), null, 'lugares');
+    assert.equal(tercero.ok, true);
+    assert.equal(tercero.tope, 180);
+    assert.equal(tercero.reducido, true);
+    tercero.saldar(9_999);
+    assert.equal(remaining('lugares-filas', ip, 20_000, HORA_MS), 0, 'no se anota más de lo reservado');
+    // Sin nada que servir sí hay 429, con la espera real.
+    const cuarto = await puertaDeExport(pedido(ip), null, 'lugares');
+    assert.equal(cuarto.ok, false);
+    assert.equal(cuarto.response.status, 429);
     // Lo que el mapa gastó primero venció a los 60 minutos de 19.200: faltan 40.
-    const espera = Number(tres.response.headers.get('retry-after'));
+    const espera = Number(cuarto.response.headers.get('retry-after'));
     assert.equal(espera, 40 * 60);
-    const cuerpo = await tres.response.json();
+    const cuerpo = await cuarto.response.json();
     assert.equal(cuerpo.motivo, 'filas');
     assert.match(cuerpo.error, /40 minutos/u);
-    // El rechazo no deja pedido anotado en el contador de la ruta ni filas reservadas.
-    assert.equal(remaining('export:filas-h', ip, RODEO.export.filasPorHora, HORA_MS), RODEO.export.filasPorHora - 620);
-    // Al vencer el gasto del mapa, vuelve a caber.
+    // El rechazo no deja filas reservadas en el contador de la ruta: solo 120 + 500 + 180.
+    assert.equal(
+      remaining('export:filas-h', ip, RODEO.export.filasPorHora, HORA_MS),
+      RODEO.export.filasPorHora - 800,
+    );
+    // Al vencer el gasto del mapa, vuelve a caber un archivo.
     mock.timers.tick(espera * 1_000 + 1_000);
-    const cuarto = await abrir();
-    assert.equal(reservarPresupuestoDelMapa(pedido(ip), cuarto).ok, true);
+    const quinto = await puertaDeExport(pedido(ip), null, 'lugares');
+    assert.equal(quinto.ok, true);
   } finally {
     mock.timers.reset();
   }

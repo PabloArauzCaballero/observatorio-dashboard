@@ -111,6 +111,11 @@ export const RODEO = {
    * tardaría varios días por dirección. Para `dataset=lugares` la ruta, además,
    * descuenta del mismo presupuesto que el mapa (20.000 lugares por hora), de
    * modo que las dos puertas no suman.
+   *
+   * Todo conjunto reserva, antes de leer, una cota de 500 filas (ninguno reserva
+   * cero) y lo anotado al final nunca pasa de lo reservado. Si al presupuesto de
+   * la hora le quedan menos de 500, no hay 429 mientras quede algo: el archivo
+   * sale con lo que queda y lo dice; solo sin nada que servir se responde 429.
    */
   export: {
     id: 'export',

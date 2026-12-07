@@ -10,8 +10,7 @@ import {
   freeCutNote,
   miles,
 } from '@/lib/plans';
-import { puerta, reservarPresupuestoDelMapa } from '@/lib/rodeo';
-import { RODEO } from '@/lib/rodeo-constantes';
+import { puertaDeExport } from '@/lib/rodeo';
 import { notaRecorteAbierto } from '@/lib/rodeo-politicas';
 import {
   readBoliviaPanel,
@@ -548,28 +547,16 @@ export async function GET(request: Request): Promise<Response> {
    */
   const subscriber = await entitledPlan(request);
   /*
-   * Solo prensa y lugares se leen hasta 500+1 filas y reservan 500: los demás
-   * conjuntos son chicos (o ya vienen recortados) y reservar 500 daba un falso
-   * 429 a quien pide uno de pocas filas con el presupuesto casi gastado. Esos
-   * no reservan y anotan al final lo que de verdad sirvieron.
+   * Quien no tiene plan reserva ANTES de leer una cota de filas para cualquier
+   * conjunto (500, o lo que le quede del presupuesto de la hora si es menos) y
+   * el archivo no puede pasar de ella; al terminar se anota lo servido, nunca
+   * más que lo reservado. Ningún conjunto reserva cero. Con el presupuesto corto
+   * el archivo sale más chico y lo dice; solo sin nada que servir hay 429. Para
+   * los lugares, además, se descuenta del presupuesto del mapa (`rodeo.ts`).
    */
-  const reserved = dataset === 'prensa' || dataset === 'lugares' ? FREE_ROW_CAP : 0;
-  const gate = await puerta(request, RODEO.export, {
-    suscriptor: subscriber,
-    filasEsperadas: reserved,
-  });
+  const gate = await puertaDeExport(request, subscriber, dataset);
   if (!gate.ok) return gate.response;
-  /*
-   * El mapa y esta descarga son dos puertas a los mismos lugares: comparten el
-   * presupuesto de lugares por hora, para que usar una no regale otro tanto por
-   * la otra.
-   */
-  let mapBudget: { saldar: (usadas: number) => void } | null = null;
-  if (!subscriber && dataset === 'lugares') {
-    const mapa = reservarPresupuestoDelMapa(request, gate);
-    if (!mapa.ok) return mapa.response;
-    mapBudget = mapa;
-  }
+  const freeCap = gate.tope ?? FREE_ROW_CAP;
   let served = 0;
 
   /*
@@ -592,9 +579,9 @@ export async function GET(request: Request): Promise<Response> {
     const from = url.searchParams.get('desde')?.trim();
     const until = url.searchParams.get('hasta')?.trim();
     const many = (name: string): string[] | undefined => manyOf(url.searchParams.get(name));
-    // Sin plan solo se leen quinientas y una filas de lo grande: la de más dice si hay recorte.
+    // Sin plan solo se leen el tope y una fila más de lo grande: la de más dice si hay recorte.
     const readCap =
-      !subscriber && (dataset === 'prensa' || dataset === 'lugares') ? FREE_ROW_CAP + 1 : undefined;
+      !subscriber && (dataset === 'prensa' || dataset === 'lugares') ? freeCap + 1 : undefined;
     const everything = await collect(
       dataset,
       {
@@ -627,7 +614,7 @@ export async function GET(request: Request): Promise<Response> {
      * descarga; Profesional e Institucional se lo llevan completo.
      */
     const tope = !subscriber
-      ? FREE_ROW_CAP
+      ? freeCap
       : dataset === 'lugares'
         ? (subscriber.plan.lugaresPorDescarga ?? Number.POSITIVE_INFINITY)
         : Number.POSITIVE_INFINITY;
@@ -637,11 +624,17 @@ export async function GET(request: Request): Promise<Response> {
      * selección: la nota lo dice así y no inventa un total.
      */
     const openTotal = readCap !== undefined && everything.length >= readCap;
-    const note = cut.recortado
+    const reduced = !subscriber && gate.reducido;
+    const baseNote = cut.recortado
       ? openTotal
         ? notaRecorteAbierto(miles(tope), SERVICES_PATH)
         : freeCutNote(cut.total, tope)
       : null;
+    // El archivo salió más chico que el tope normal porque a esta dirección le queda poco de su hora.
+    const note =
+      baseNote && reduced
+        ? `${baseNote} El tope de este archivo es menor de lo habitual porque esta dirección ya descargó mucho en la última hora.`
+        : baseNote;
     if (subscriber)
       recordUsage(subscriber.customer.accountId, dataset === 'lugares' ? 'MAP' : 'DOWNLOAD');
     const rows = note ? cut.filas.map((row) => ({ ...row, aviso: note })) : cut.filas;
@@ -706,6 +699,7 @@ export async function GET(request: Request): Promise<Response> {
         'X-Export-Truncated': truncated ? 'true' : 'false',
         ...(openTotal ? {} : { 'X-Export-Total': String(cut.total) }),
         ...(note ? { 'X-Plan-Limit': String(tope) } : {}),
+        ...(note && reduced ? { 'X-Export-Budget-Reduced': 'true' } : {}),
       },
     });
   } catch (error) {
@@ -727,6 +721,5 @@ export async function GET(request: Request): Promise<Response> {
   } finally {
     // Lo reservado antes de leer se salda con lo que de verdad se sirvió.
     gate.saldar(served);
-    mapBudget?.saldar(served);
   }
 }
