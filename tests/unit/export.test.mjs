@@ -7,14 +7,14 @@ import assert from 'node:assert/strict';
 import { crc32 as crcDeNode } from 'node:zlib';
 import { test } from 'node:test';
 
-import {
+const {
   aCsv,
   campoCsv,
   filasDeSeries,
   nombreDeArchivo,
   numeroDeTexto,
   tiparTabla,
-} from '../../src/lib/export/datos.ts';
+} = await import('../../src/lib/export/datos.ts');
 import {
   aXlsx,
   columnaExcel,
@@ -23,6 +23,8 @@ import {
   nombresDeHojas,
   zipStore,
 } from '../../src/lib/export/xlsx.ts';
+
+import './_api-v1-harness.mjs';
 
 const datos = {
   id: 'dolar-paralelo',

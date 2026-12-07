@@ -84,14 +84,25 @@ export interface CatalogIndex {
   loose: boolean;
 }
 
-/** Sin mayúsculas, tildes, signos ni espacios repetidos: la clave con que se comparan los valores. */
+/**
+ * Sin mayúsculas, tildes, signos ni espacios repetidos: la clave con que se comparan los valores.
+ *
+ * Los signos cuentan como separador, así que «A_B», «A-B» y «A B» son una sola
+ * clave y se funden en un grupo: es lo buscado para las familias y las ciudades,
+ * cuyos filtros leen TODAS las grafías del grupo (`variants`), de modo que
+ * fundirlas no pierde filas. Un valor hecho solo de signos («-», «?») no tiene
+ * letras ni dígitos que comparar: su clave es el propio texto en minúsculas, y
+ * no queda fuera del catálogo (un valor que el dato trae es un valor que existe).
+ * Una clave así nunca choca con otra: las demás solo llevan `a-z`, `0-9` y espacios.
+ */
 export function plainKey(text: string): string {
-  return text
+  const key = text
     .normalize('NFD')
     .replace(/[̀-ͯ]/gu, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, ' ')
     .trim();
+  return key === '' ? text.trim().toLowerCase() : key;
 }
 
 /**
@@ -106,12 +117,18 @@ export function plainKey(text: string): string {
  * una consulta que antes devolvía 27 filas; falta medir cuántas de las 27 son
  * de verdad la ciudad y si la lectura de 54.000 filas cabe en el plazo de la API.
  *
- * Mientras no se mida, el alias está detrás de `MERGE_SANTA_CRUZ_DEPARTMENT`:
- * `true` es el comportamiento que fija la prueba (api-v1-catalogos.test.mjs);
- * ponerlo en `false` deja «Santa Cruz» como grafía propia (27 filas) sin tocar
- * nada más.
+ * DECISIÓN (mientras no se mida contra Postgres): el alias está APAGADO.
+ * «Santa Cruz» es una grafía propia (27 filas, como antes de esta API) y no se
+ * funde con «Santa Cruz de la Sierra». Encenderlo es cambiar esta constante a
+ * `true` DESPUÉS de medir: (1) que `ciudad=Santa Cruz` (~54.000 filas) cabe en
+ * el plazo de 25 s de un pedido, porque cada página de un plan sin tope relee
+ * esas filas sin caché; (2) que no se trunca junto a otra ciudad grande
+ * («Santa Cruz,La Paz» pasaría de `EXPORT_PLACE_LIMIT` y `ORDER BY city`
+ * recortaría el final de Santa Cruz); (3) cuántas de las 27 filas son de verdad
+ * la ciudad. La lógica del alias sigue escrita y probada (`makeCityKey`,
+ * `buildPlaceCatalogs(rows, aliases)`), de modo que encenderlo no toca nada más.
  */
-export const MERGE_SANTA_CRUZ_DEPARTMENT = true;
+export const MERGE_SANTA_CRUZ_DEPARTMENT = false;
 
 /**
  * Las grafías de una ciudad que no son otra mayúscula o tilde de la misma.
@@ -122,11 +139,16 @@ export const CITY_ALIASES: Readonly<Record<string, string>> = MERGE_SANTA_CRUZ_D
   ? { 'santa cruz': 'santa cruz de la sierra' }
   : {};
 
-/** La clave de una ciudad: «Municipio Santa Cruz de la Sierra» y «Santa Cruz» son «santa cruz de la sierra». */
-export function cityKey(text: string): string {
-  const key = plainKey(text).replace(/^municipio( de)? /u, '');
-  return CITY_ALIASES[key] ?? key;
+/** La clave de una ciudad bajo unos alias: con el de Santa Cruz, «Santa Cruz» y «Municipio Santa Cruz de la Sierra» son «santa cruz de la sierra». */
+export function makeCityKey(aliases: Readonly<Record<string, string>>): (text: string) => string {
+  return (text) => {
+    const key = plainKey(text).replace(/^municipio( de)? /u, '');
+    return aliases[key] ?? key;
+  };
 }
+
+/** La clave de una ciudad con los alias vigentes (`CITY_ALIASES`). */
+export const cityKey: (text: string) => string = makeCityKey(CITY_ALIASES);
 
 /**
  * La clave de un valor que NO se pliega: solo espacios. Para los filtros que la
@@ -135,7 +157,14 @@ export function cityKey(text: string): string {
  * silencio. Cada grafía del dato es su propio valor.
  */
 export function exactKey(text: string): string {
-  return text.trim().replace(/\s+/gu, ' ');
+  // Identidad: «La Paz», «La Paz » y «La  Paz» son tres valores. Plegar los
+  // espacios los fundía en un grupo cuyo valor canónico era el único que leía el
+  // filtro de empresas (`department = $n`), y las filas de las otras grafías se
+  // perdían. Un valor en blanco no es un valor. Una grafía con espacios en los
+  // bordes sale en el catálogo, pero no se puede pedir (los parámetros se
+  // recortan): sus filas no son alcanzables por esta API hasta que el filtro lea
+  // `= ANY(grafías)`; es una limitación, no una pérdida silenciosa.
+  return text.trim() === '' ? '' : text;
 }
 
 /**
@@ -481,7 +510,18 @@ export interface CatalogSources {
   hold: <T>(key: string, build: () => Promise<T>) => Promise<T>;
   /** Dónde queda dicho que un catálogo no se pudo leer (el mensaje puede llevar el host: al registro, no a quien llama). */
   warn?: (message: string, error: unknown) => void;
+  /** El reloj, en milisegundos: solo para espaciar los avisos (las pruebas lo adelantan). */
+  now?: () => number;
+  /** Los alias de ciudad con que se arma el catálogo de lugares (por omisión `CITY_ALIASES`). */
+  cityAliases?: Readonly<Record<string, string>>;
 }
+
+/**
+ * Cada cuánto, como mucho, se avisa de que un catálogo no se pudo leer. Con la
+ * base caída cada pedido con filtro pasa por `catalogIndex`: sin este espacio el
+ * registro recibiría una línea (con el error de conexión) por pedido.
+ */
+export const CATALOG_WARN_EVERY_MS = 60_000;
 
 /**
  * Un catálogo que salió vacío porque la lectura no encontró nada (tabla sin
@@ -517,7 +557,10 @@ type PlaceCatalogs = { ciudades: CatalogBundle; familias: CatalogBundle };
 type PressCatalogs = Record<'tonos' | 'temas' | 'regiones' | 'medios' | 'terminos', CatalogBundle>;
 type BusinessCatalogs = Record<'departamentos' | 'municipios', CatalogBundle>;
 
-export function buildPlaceCatalogs(families: readonly PlaceFamilyLike[]): PlaceCatalogs {
+export function buildPlaceCatalogs(
+  families: readonly PlaceFamilyLike[],
+  aliases: Readonly<Record<string, string>> = CITY_ALIASES,
+): PlaceCatalogs {
   if (families.length === 0) throw new CatalogUnreadable('lugares');
   const cityWeights = new Map<string, number>();
   const familyStats = new Map<string, { places: number; group: string; cities: Set<string> }>();
@@ -534,7 +577,7 @@ export function buildPlaceCatalogs(families: readonly PlaceFamilyLike[]): PlaceC
   }
   const cityIndex = buildCatalogIndex(
     [...cityWeights].map(([value, weight]) => ({ value, weight })),
-    cityKey,
+    aliases === CITY_ALIASES ? cityKey : makeCityKey(aliases),
   );
   const familyIndex = buildCatalogIndex(
     [...familyStats].map(([value, stat]) => ({ value, weight: stat.places })),
@@ -703,9 +746,19 @@ export interface Catalogs {
 
 export function createCatalogs(sources: CatalogSources): Catalogs {
   const warn = sources.warn ?? ((message, error) => console.warn(message, error));
+  const now = sources.now ?? Date.now;
+  const lastWarned = new Map<string, number>();
+  /** `warn`, a lo más una vez por `CATALOG_WARN_EVERY_MS` y por catálogo. */
+  const warnSparingly = (name: string, message: string, error: unknown): void => {
+    const at = now();
+    const before = lastWarned.get(name);
+    if (before !== undefined && at - before < CATALOG_WARN_EVERY_MS) return;
+    lastWarned.set(name, at);
+    warn(message, error);
+  };
   const places = (): Promise<PlaceCatalogs> =>
     sources.hold('apiV1:catalogo:lugares', async () =>
-      buildPlaceCatalogs(await sources.placeFamilies()),
+      buildPlaceCatalogs(await sources.placeFamilies(), sources.cityAliases),
     );
   const press = (): Promise<PressCatalogs> =>
     sources.hold('apiV1:catalogo:prensa', async () =>
@@ -737,7 +790,11 @@ export function createCatalogs(sources: CatalogSources): Catalogs {
     try {
       return (await readCatalog(name)).index;
     } catch (error) {
-      warn(`[observatorio] api-v1 catálogo «${name}» ilegible; el filtro no se valida`, error);
+      warnSparingly(
+        name,
+        `[observatorio] api-v1 catálogo «${name}» ilegible; el filtro no se valida`,
+        error,
+      );
       return EMPTY_INDEX;
     }
   }

@@ -2,11 +2,13 @@
  * Las reglas de `/api/v1` que no necesitan servidor: la forma de una llave, el
  * freno por minuto, los encabezados de cupo, el cursor, el CSV y los parámetros.
  *
- * Puro —sin `server-only`, sin base, sin importar valores de otros módulos—
- * para probarlo con `node --test`. Lo que decide una ruta vive aquí; lo que
- * habla con el núcleo y con la base vive en `auth.ts`, `responder.ts`,
- * `series.ts` y `bcb.ts`.
+ * Puro —sin `server-only`, sin base, sin importar valores de otros módulos
+ * (salvo `lib/csv-seguro`, que también es puro)— para probarlo con
+ * `node --test`. Lo que decide una ruta vive aquí; lo que habla con el núcleo
+ * y con la base vive en `auth.ts`, `responder.ts`, `series.ts` y `bcb.ts`.
  */
+
+import { celdaCsv } from '@/lib/csv-seguro';
 
 /** «obs_live_» y 43 caracteres base64url: 32 bytes al azar. */
 export const API_KEY_PATTERN = /^obs_live_[A-Za-z0-9_-]{43}$/u;
@@ -87,6 +89,8 @@ export function burstPerMinute(
 export interface RememberedPlan {
   planCode: string;
   used: number;
+  /** La cuenta de la llave, para el tope de pedidos pesados por cuenta. */
+  accountId?: string;
 }
 
 /**
@@ -130,7 +134,11 @@ export class PlanMemory {
       this.entries.delete(keyHash);
       return undefined;
     }
-    return { planCode: entry.planCode, used: entry.used };
+    return {
+      planCode: entry.planCode,
+      used: entry.used,
+      ...(entry.accountId !== undefined ? { accountId: entry.accountId } : {}),
+    };
   }
 
   /** Olvida una llave: la que el núcleo ya no acepta no se recuerda ni un minuto más. */
@@ -355,6 +363,12 @@ const LA_PAZ_BEHIND_UTC_H = 4;
  * y las 04:00 UTC del día 1 el núcleo todavía está en el mes anterior, y un
  * reinicio a medianoche UTC le diría a una llave agotada que espere ~30 días
  * (`Retry-After`) cuando faltan horas. Bolivia no tiene horario de verano.
+ *
+ * DEPENDENCIA CON EL NÚCLEO: esto solo es cierto si el núcleo desplegado cuenta
+ * el mes en La Paz. El núcleo publicado (`CURRENT_MONTH` en UTC) lo hará con la
+ * parte desplegable de #153 (DIN-06): se despliega el núcleo ANTES que el
+ * tablero. Con el tablero adelantado, entre las 00:00 y las 04:00 UTC del
+ * último día del mes el `Retry-After` sale hasta 4 h más largo que el real.
  */
 export function nextQuotaReset(now: Date): Date {
   // El mes vigente se lee con el reloj de La Paz: un instante restado cuatro horas.
@@ -518,35 +532,19 @@ export function breakTies<T>(
 export type CsvValue = string | number | boolean | null | undefined;
 
 /**
- * Un número escrito como texto («-16.5», «-1e5»): no es una fórmula y no se toca.
- * Sin «+» ni punto inicial («+5», «-.5»): `campoCsv` del tablero tampoco los
- * deja pasar, y un teléfono «+591…» no debe salir como fórmula.
- */
-const PLAIN_NUMBER = /^-?\d+\.?\d*(?:[eE][+-]?\d+)?$/u;
-
-/**
  * Una celda de CSV, entre comillas solo cuando lo pide y sin fórmulas inyectadas.
  *
  * Los nombres de empresa, los titulares y los lugares son texto de terceros, y
  * una planilla ejecuta como fórmula lo que empieza con `=`, `+`, `-` o `@`
- * (también tabulación o retorno de carro). Ese texto sale con un apóstrofo
- * delante, como en las descargas del tablero (`campoCsv` en
- * `lib/export/datos.ts`, del que esta función es la versión de la API: mismo
- * apóstrofo, mismas comillas —también con `;`—, y la prueba
- * `api-v1-catalogos.test.mjs` fija que neutraliza todo lo que `campoCsv`
- * neutraliza). Difiere en dos cosas, a propósito: un número solo se deja pasar
- * si TODA la celda es un número (`campoCsv` deja pasar «-1+cmd|calc» por
- * empezar con «-1»), y también se cubren tabulación y retorno de carro. Un
- * número de verdad —un `number`, o un texto que es exactamente un número como
- * «-16.5»— no se toca.
+ * (también con tabulación, retorno de carro o espacios delante). Ese texto sale
+ * con un apóstrofo delante. La regla es UNA sola para todo el sitio y vive en
+ * `lib/csv-seguro.ts`: la usan esta función, las descargas del tablero
+ * (`campoCsv` en `lib/export/datos.ts`), las del asistente, `/api/export` y los
+ * CSV que arma el navegador. Un número de verdad —un `number`, o un texto que es
+ * exactamente un número como «-16.5»— no se toca; «-1+cmd|calc» sí se neutraliza.
  */
 export function csvField(value: CsvValue): string {
-  if (value === null || value === undefined) return '';
-  const text = String(value);
-  const formula =
-    typeof value === 'string' && /^[=+\-@\t\r]/u.test(text) && !PLAIN_NUMBER.test(text);
-  const safe = formula ? `'${text}` : text;
-  return /[",;\r\n]/u.test(safe) ? `"${safe.replace(/"/gu, '""')}"` : safe;
+  return celdaCsv(value);
 }
 
 /**

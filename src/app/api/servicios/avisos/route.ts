@@ -1,3 +1,4 @@
+import { HOUR_MS, admit, clientIp } from '@/lib/ip-limit';
 import { noticesAreConfigured, noticesSecret, runNotices } from '@/lib/cuenta/avisos';
 import { bearerMatches } from '@/lib/cuenta/avisos-puro';
 import { heartbeatReport, recordNoticesRun, recordUnauthorized } from '@/lib/cuenta/latido';
@@ -10,6 +11,21 @@ const noStore = { 'cache-control': 'no-store' };
 
 const refuse = (status: number, code: string, message: string): Response =>
   Response.json({ error: { code, message } }, { status, headers: noStore });
+
+/** Los 401 que cuentan por hora: por dirección y entre todas (una ráfaga no infla el contador ni tapa al cron legítimo). */
+const UNAUTHORIZED_PER_ADDRESS = 10;
+const UNAUTHORIZED_IN_TOTAL = 100;
+
+/**
+ * Anota un 401 en el latido SOLO mientras no pase de los topes: un cron mal
+ * configurado da 1 por hora; mil 401 de un tercero serían ruido que ahoga esa
+ * señal. La respuesta es 401 igual; lo que se limita es el conteo.
+ */
+function countUnauthorized(request: Request): void {
+  if (!admit('avisos-401', clientIp(request), UNAUTHORIZED_PER_ADDRESS, HOUR_MS).ok) return;
+  if (!admit('avisos-401-total', 'todas', UNAUTHORIZED_IN_TOTAL, HOUR_MS).ok) return;
+  recordUnauthorized();
+}
 
 /**
  * Una corrida que falló por configuración o por el núcleo queda anotada con su
@@ -38,7 +54,7 @@ export async function POST(request: Request): Promise<Response> {
   const secret = noticesSecret();
   if (!secret) return refuse(503, 'NOT_CONFIGURED', 'Los avisos no están configurados en este despliegue.');
   if (!bearerMatches(request.headers.get('authorization'), secret)) {
-    recordUnauthorized();
+    countUnauthorized(request);
     return refuse(401, 'UNAUTHORIZED', 'Credencial no válida.');
   }
 
@@ -91,7 +107,7 @@ export async function GET(request: Request): Promise<Response> {
   const secret = noticesSecret();
   if (!secret) return refuse(503, 'NOT_CONFIGURED', 'Los avisos no están configurados en este despliegue.');
   if (!bearerMatches(request.headers.get('authorization'), secret)) {
-    recordUnauthorized();
+    countUnauthorized(request);
     return refuse(401, 'UNAUTHORIZED', 'Credencial no válida.');
   }
   const configured = noticesAreConfigured();
