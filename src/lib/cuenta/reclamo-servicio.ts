@@ -32,6 +32,8 @@ const DIA_MS = 86_400_000;
 /** Cuántas consultas de estado admite por hora una misma dirección. */
 export const CONSULTAS_POR_HORA = 120;
 const HORA_MS = 3_600_000;
+/** Y por código: el código de un pedido sin cuenta es un secreto débil, no se adivina a golpes. */
+export const CONSULTAS_POR_CODIGO_POR_HORA = 30;
 
 const PLANES_DE_PAGO = ['analista', 'profesional', 'institucional'] as const;
 
@@ -131,47 +133,41 @@ export async function radicarReclamo(entrada: EntradaDeReclamo, deps: ReclamoDep
   const porPedido = deps.admitir('reclamo-pedido', codigo, AVISOS_POR_DIA, DIA_MS);
   if (!porPedido.ok) return limitado('para este pedido', porPedido.retryAfter);
 
-  let planCode: string;
-  let periodo: Periodo;
-  let accountId: string | null = null;
-  let serviceInquiryId: string | null = null;
-
-  if (entrada.cliente && esCodigoDeCuenta(codigo, entrada.cliente.accountId)) {
-    // El código de la propia cuenta: plan y periodo son los de la cuenta, no los que mande el navegador.
-    accountId = entrada.cliente.accountId;
-    planCode = entrada.cliente.planCode;
-    periodo = entrada.cliente.billingPeriod;
-  } else {
-    const hallado = await deps.buscarPedido(codigo);
-    if (!hallado.ok) {
+  // La misma compuerta que el GET (`decidirAcceso`); aquí cada negativa tiene su mensaje para quien sí es el cliente.
+  const acceso = await decidirAcceso(codigo, entrada.cliente, deps);
+  if (!acceso.permitido) {
+    if (acceso.motivo === 'sin-verificar') {
       return error(503, 'ORDER_LOOKUP_FAILED', 'No se pudo comprobar el pedido en este momento. Volver a intentar en unos minutos.');
     }
-    const pedido = hallado.valor;
-    if (!pedido) {
-      return error(404, 'ORDER_NOT_FOUND', 'No se encontró ningún pedido con ese código. Revisarlo tal como aparece en pantalla o en el correo.', { field: 'codigo' });
+    if (acceso.motivo === 'cuenta-requerida') {
+      return error(
+        401,
+        'ACCOUNT_LOGIN_REQUIRED',
+        'Ese pedido ya tiene una cuenta. Ingresar a Mi cuenta y avisar el pago desde ahí (sección «Cómo pagar o renovar»).',
+      );
     }
-    if (!(PLANES_DE_PAGO as readonly string[]).includes(pedido.planCode)) {
+    return error(404, 'ORDER_NOT_FOUND', 'No se encontró ningún pedido con ese código. Revisarlo tal como aparece en pantalla o en el correo.', { field: 'codigo' });
+  }
+
+  let planCode: string;
+  let periodo: Periodo;
+  const accountId = acceso.accountId;
+  const serviceInquiryId = acceso.pedido?.serviceInquiryId ?? null;
+  if (acceso.pedido === null) {
+    // El código de la propia cuenta: plan y periodo son los de la cuenta, no los que mande el navegador.
+    const propia = entrada.cliente;
+    if (!propia) return error(404, 'ORDER_NOT_FOUND', 'No se encontró ningún pedido con ese código.', { field: 'codigo' });
+    planCode = propia.planCode;
+    periodo = propia.billingPeriod;
+  } else {
+    if (!(PLANES_DE_PAGO as readonly string[]).includes(acceso.pedido.planCode)) {
       return error(422, 'PLAN_NOT_PRICED', 'Ese pedido es de un informe a medida: el monto llega en la propuesta y el aviso de pago se hace con ella.', { field: 'codigo' });
     }
     if (periodoPedido === null) {
       return error(400, 'VALIDATION_ERROR', 'Falta elegir si el pago es mensual o anual.', { field: 'billingPeriod' });
     }
-    planCode = pedido.planCode;
+    planCode = acceso.pedido.planCode;
     periodo = periodoPedido;
-    serviceInquiryId = pedido.serviceInquiryId;
-
-    // Un pedido que ya tiene cuenta se reclama desde la cuenta: así lo hace quien la controla.
-    const cuenta = await deps.cuentaDelPedido(pedido.serviceInquiryId);
-    if (cuenta.ok && cuenta.valor !== null) {
-      if (!entrada.cliente || entrada.cliente.accountId !== cuenta.valor) {
-        return error(
-          401,
-          'ACCOUNT_LOGIN_REQUIRED',
-          'Ese pedido ya tiene una cuenta. Ingresar a Mi cuenta y avisar el pago desde ahí (sección «Cómo pagar o renovar»).',
-        );
-      }
-      accountId = cuenta.valor;
-    }
   }
 
   const origen = origenCanonico(entrada.ip);
@@ -220,9 +216,14 @@ export async function radicarReclamo(entrada: EntradaDeReclamo, deps: ReclamoDep
 
 /**
  * El estado del último aviso de un código, para mostrar «Pago en verificación».
- * Con sesión y el código de la propia cuenta se pregunta al núcleo por esa
- * cuenta; sin sesión solo se contesta por un código que corresponda a un pedido
- * (el núcleo pide autenticar al cliente antes de preguntar por una cuenta).
+ *
+ * Tiene la MISMA compuerta de acceso que el POST (`decidirAcceso`): un pedido
+ * que ya tiene cuenta solo lo consulta la sesión de esa cuenta; para cualquier
+ * otro solicitante contesta `{ claim: null }`, idéntico a un código que no
+ * existe, a un pedido sin aviso y a una base que no contestó (falla cerrado).
+ * Al anónimo (pedido sin cuenta, donde el código es un secreto débil) solo se
+ * le dice el estado, nunca el motivo del rechazo: ese llega por correo y se ve
+ * en Mi cuenta. Se limita por dirección y por código.
  */
 export async function estadoDelReclamo(
   entrada: { codigo: unknown; ip: string; cliente: ClienteSesion | null },
@@ -231,23 +232,45 @@ export async function estadoDelReclamo(
   const codigo = normalizarCodigo(entrada.codigo);
   if (codigo === null) return error(400, 'VALIDATION_ERROR', 'El código de pedido no tiene la forma DB-XXXX-XXXX.', { field: 'codigo' });
   const admision = deps.admitir('reclamo-consulta', entrada.ip, CONSULTAS_POR_HORA, HORA_MS);
-  if (!admision.ok) {
+  const porCodigo = admision.ok ? deps.admitir('reclamo-consulta-codigo', codigo, CONSULTAS_POR_CODIGO_POR_HORA, HORA_MS) : admision;
+  if (!porCodigo.ok) {
     return error(429, 'RATE_LIMITED', 'Demasiadas consultas. Volver a intentar en unos minutos.', {
-      headers: { 'Retry-After': String(Math.max(1, Math.ceil(admision.retryAfter))) },
+      headers: { 'Retry-After': String(Math.max(1, Math.ceil(porCodigo.retryAfter))) },
     });
   }
-  let cuenta: string | null = null;
-  if (entrada.cliente && esCodigoDeCuenta(codigo, entrada.cliente.accountId)) {
-    cuenta = entrada.cliente.accountId;
-  } else {
-    const hallado = await deps.buscarPedido(codigo);
-    if (!hallado.ok) return error(503, 'ORDER_LOOKUP_FAILED', 'No se pudo comprobar el pedido en este momento.');
-    // Un código que no es de ningún pedido contesta igual que un pedido sin aviso: no confirma qué existe.
-    if (!hallado.valor) return { status: 200, body: { claim: null } };
-  }
-  const resultado = await deps.consultar(codigo, cuenta);
-  if (!resultado.ok) {
-    return error(503, 'CORE_UNAVAILABLE', 'No se pudo consultar el estado del aviso en este momento.');
-  }
-  return { status: 200, body: { claim: resultado.body.data?.claim ?? null } };
+  const sinAviso: Salida = { status: 200, body: { claim: null } };
+  const acceso = await decidirAcceso(codigo, entrada.cliente, deps);
+  if (!acceso.permitido) return sinAviso;
+  const resultado = await deps.consultar(codigo, acceso.accountId);
+  if (!resultado.ok) return sinAviso;
+  const claim = resultado.body.data?.claim ?? null;
+  if (!claim) return sinAviso;
+  // Sin la cuenta, el motivo del rechazo no sale de aquí.
+  return { status: 200, body: { claim: acceso.accountId ? claim : { ...claim, rejectionReason: null } } };
+}
+
+/**
+ * Quién puede ver o crear avisos de un código. Es la compuerta COMÚN del POST
+ * y del GET (y de cualquier ruta hermana): un código de pedido sin cuenta lo usa
+ * cualquiera que lo tenga; si el pedido tiene cuenta, solo la sesión de esa
+ * cuenta. Lo que no se puede mirar (la base no contestó, en el pedido o en su
+ * cuenta) NO se permite: falla cerrado. `pedido` es `null` cuando el código es
+ * el de la propia cuenta conectada.
+ */
+export type Acceso =
+  | { permitido: true; accountId: string | null; pedido: PedidoHallado | null }
+  | { permitido: false; motivo: 'sin-pedido' | 'cuenta-requerida' | 'sin-verificar' };
+
+export async function decidirAcceso(codigo: string, cliente: ClienteSesion | null, deps: ReclamoDeps): Promise<Acceso> {
+  if (cliente && esCodigoDeCuenta(codigo, cliente.accountId)) return { permitido: true, accountId: cliente.accountId, pedido: null };
+  const hallado = await deps.buscarPedido(codigo);
+  if (!hallado.ok) return { permitido: false, motivo: 'sin-verificar' };
+  const pedido = hallado.valor;
+  if (!pedido) return { permitido: false, motivo: 'sin-pedido' };
+  const cuenta = await deps.cuentaDelPedido(pedido.serviceInquiryId);
+  if (!cuenta.ok) return { permitido: false, motivo: 'sin-verificar' };
+  if (cuenta.valor === null) return { permitido: true, accountId: null, pedido };
+  return cliente && cliente.accountId === cuenta.valor
+    ? { permitido: true, accountId: cuenta.valor, pedido }
+    : { permitido: false, motivo: 'cuenta-requerida' };
 }

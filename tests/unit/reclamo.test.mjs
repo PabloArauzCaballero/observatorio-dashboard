@@ -737,6 +737,68 @@ test('el enlace al reclamo usa el resolvedor de origen: portal, luego sitio, y n
   assert.equal(enlaceAlSitio({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: 'test', SITE_ORIGIN: 'https://test.datosbolivia.com' }, '/cuenta'), 'https://test.datosbolivia.com/cuenta');
 });
 
+/* ------------------------------ paridad POST/GET: una sola compuerta de acceso */
+
+test('POST y GET deciden igual el acceso: anónimo sobre un pedido con cuenta = código inexistente', async () => {
+  const casos = [
+    { nombre: 'pedido sin cuenta, anónimo', cuenta: null, cliente: null, permitido: true },
+    { nombre: 'pedido con cuenta, anónimo', cuenta: CUENTA_ID, cliente: null, permitido: false },
+    { nombre: 'pedido con cuenta, otra sesión', cuenta: CUENTA_ID, cliente: { ...cliente, accountId: '99999999-9999-4999-8999-999999999999' }, permitido: false },
+    { nombre: 'pedido con cuenta, su sesión', cuenta: CUENTA_ID, cliente, permitido: true },
+  ];
+  for (const caso of casos) {
+    const { deps } = dobles({ cuentaDelPedido: async () => ({ ok: true, valor: caso.cuenta }) });
+    const acceso = await servicio.decidirAcceso(CODIGO_PEDIDO, caso.cliente, deps);
+    assert.equal(acceso.permitido, caso.permitido, caso.nombre);
+    const post = dobles({ cuentaDelPedido: async () => ({ ok: true, valor: caso.cuenta }) });
+    const salidaPost = await servicio.radicarReclamo({ cuerpo: cuerpoValido, ip: '198.51.100.23', cliente: caso.cliente }, post.deps);
+    assert.equal(salidaPost.status === 201, caso.permitido, `POST ${caso.nombre}`);
+    const get = dobles({ cuentaDelPedido: async () => ({ ok: true, valor: caso.cuenta }) });
+    const salidaGet = await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '198.51.100.23', cliente: caso.cliente }, get.deps);
+    assert.equal(salidaGet.status, 200);
+    assert.equal(get.llamadas.consultar.length === 1, caso.permitido, `GET ${caso.nombre} consulta al núcleo solo si hay acceso`);
+    if (!caso.permitido) assert.deepEqual(salidaGet.body, { claim: null });
+  }
+  // Idéntico a un código que no existe.
+  const nada = dobles();
+  const inexistente = await servicio.estadoDelReclamo({ codigo: 'DB-2222-2222', ip: '198.51.100.23', cliente: null }, nada.deps);
+  const ajeno = dobles({ cuentaDelPedido: async () => ({ ok: true, valor: CUENTA_ID }) });
+  const noEsTuyo = await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '198.51.100.23', cliente: null }, ajeno.deps);
+  assert.deepEqual(noEsTuyo, inexistente);
+});
+
+test('si la base no contesta, POST y GET fallan cerrado', async () => {
+  for (const falla of [{ buscarPedido: async () => ({ ok: false }) }, { cuentaDelPedido: async () => ({ ok: false }) }]) {
+    const post = dobles(falla);
+    const salida = await servicio.radicarReclamo({ cuerpo: cuerpoValido, ip: '198.51.100.23', cliente: null }, post.deps);
+    assert.equal(salida.status, 503);
+    assert.equal(post.llamadas.radicar.length, 0);
+    const get = dobles(falla);
+    const estado = await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '198.51.100.23', cliente: null }, get.deps);
+    assert.deepEqual(estado.body, { claim: null });
+    assert.equal(get.llamadas.consultar.length, 0);
+  }
+});
+
+test('el anónimo nunca recibe el motivo del rechazo; la titular de la cuenta sí', async () => {
+  const rechazado = { ...reclamoBase, status: 'REJECTED', rejectionReason: 'No hay ese pago en la app', resolvedAt: '2026-12-06T16:00:00Z' };
+  const { deps } = dobles({ consultar: async () => respuestaOk(rechazado) });
+  const anonimo = await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '198.51.100.23', cliente: null }, deps);
+  assert.equal(anonimo.body.claim.status, 'REJECTED');
+  assert.equal(anonimo.body.claim.rejectionReason, null);
+  assert.ok(!JSON.stringify(anonimo.body).includes('No hay ese pago'));
+  const titular = await servicio.estadoDelReclamo({ codigo: CODIGO_CUENTA, ip: '198.51.100.23', cliente }, deps);
+  assert.equal(titular.body.claim.rejectionReason, 'No hay ese pago en la app');
+});
+
+test('la consulta se limita por dirección y por código', async () => {
+  const { deps, llamadas } = dobles();
+  await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '198.51.100.23', cliente: null }, deps);
+  assert.deepEqual(llamadas.admitir.map((a) => a.nombre), ['reclamo-consulta', 'reclamo-consulta-codigo']);
+  const porCodigo = dobles({ admitir: (nombre) => (nombre === 'reclamo-consulta-codigo' ? { ok: false, retryAfter: 5 } : sinLimite()) });
+  assert.equal((await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '1.1.1.1', cliente: null }, porCodigo.deps)).status, 429);
+});
+
 /* --------------------------------------------- tope de avisos y el avisador */
 
 test('decidirAviso manda uno por reclamo hasta el tope por origen o en total, y luego pasa al resumen', () => {
@@ -762,7 +824,6 @@ function avisador(extra = {}) {
     enlace: (id) => `https://portal.ejemplo.bo/admin/clientes?reclamo=${id}`,
     enlaceCola: () => 'https://portal.ejemplo.bo/admin/clientes',
     datosDelPedido: async () => ({ nombre: 'Pedro Pedido', correo: 'pedro@ejemplo.bo', organizacion: null }),
-    conteo: async () => ({ nuevos: 4, abiertos: 9 }),
     programar: (accion, ms) => programados.push({ accion, ms }),
     ...extra,
   };
@@ -797,25 +858,23 @@ test('pasado el tope por origen salen UN resumen y no un correo por reclamo', as
   assert.equal(programados[0].ms, aviso.RESUMEN_DEMORA_MS);
   // Otro origen no se ve afectado por el tope del primero.
   assert.equal(await instancia.avisar(nuevo('198.51.100.0/24')), 'individual');
-  // El resumen usa el conteo del núcleo (newSince y counts.OPEN).
+  // El resumen usa solo el conteo de este proceso: el sitio no firma el rol de operador.
   assert.equal(await instancia.enviarResumen(), true);
   assert.equal(enviados.length, 5);
   const resumen = enviados[4];
-  assert.match(resumen.text, /Llegaron 4 avisos de pago/u);
-  assert.match(resumen.text, /9 por verificar en total/u);
+  assert.match(resumen.text, /Llegaron 5 avisos de pago/u);
+  assert.ok(!/por verificar en total/u.test(resumen.text));
   assert.equal(instancia.estado().sinAvisar, 0);
   // Después del resumen, un nuevo exceso programa otro.
   assert.equal(await instancia.avisar(nuevo()), 'resumen-pendiente');
   assert.equal(programados.length, 2);
 });
 
-test('si el núcleo no contesta el conteo, el resumen sale con el conteo propio', async () => {
-  const { instancia, enviados } = avisador({ conteo: async () => null });
-  for (let i = 0; i < 4; i += 1) await instancia.avisar(nuevo());
-  await instancia.avisar(nuevo());
-  assert.equal(await instancia.enviarResumen(), true);
-  assert.match(enviados.at(-1).text, /Llegaron 2 avisos de pago/u);
-  assert.ok(!/por verificar en total/u.test(enviados.at(-1).text));
+test('el avisador no usa ninguna identidad de operador ni pide conteos al núcleo', () => {
+  const red = readFileSync(new URL('../../src/lib/cuenta/reclamo-red.ts', import.meta.url), 'utf8');
+  assert.ok(!/SUBSCRIPTION_ADMIN/u.test(red));
+  assert.ok(!/\/admin\/subscriptions/u.test(red));
+  assert.ok(!('conteo' in aviso));
 });
 
 test('sin SERVICIOS_CORREO_OPERADOR no sale ningún correo y el reclamo no se pierde', async () => {

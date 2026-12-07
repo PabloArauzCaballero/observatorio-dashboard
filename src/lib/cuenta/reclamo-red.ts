@@ -109,23 +109,6 @@ export function depsReales(): ReclamoDeps {
 
 /* ---------------------------------------------------------------- aviso */
 
-/**
- * La identidad con que se pregunta al núcleo por `newSince` y `counts.OPEN` para
- * el resumen. Ese conteo es del rol de operador (`SUBSCRIPTION_ADMIN`), que el
- * rol de sitio no tiene; se firma, solo para esta lectura, con la misma llave
- * del sitio y por 120 s. Si el núcleo no la acepta, el resumen sale con el
- * conteo propio de este proceso y sin el total de la cola.
- */
-function identidadDeConteo(): AdminSession {
-  return {
-    subject: `${process.env.SITE_TELEMETRY_SUBJECT ?? 'observatorio-dashboard'}-resumen`,
-    name: 'Sitio público (resumen de reclamos)',
-    roles: ['SUBSCRIPTION_ADMIN'],
-    expiresAt: Math.floor(Date.now() / 1000) + 120,
-    csrf: '',
-  };
-}
-
 function depsDelAvisador(): AvisadorDeps {
   return {
     ahora: () => Date.now(),
@@ -135,18 +118,6 @@ function depsDelAvisador(): AvisadorDeps {
     enlace: (claimId) => enlaceDeReclamo(entornoDeEnlaces(), claimId),
     enlaceCola: () => enlaceAlPortal(entornoDeEnlaces(), '/admin/clientes'),
     datosDelPedido: datosDelPedidoEnBase,
-    conteo: async (desdeIso) => {
-      const resultado = await callCore<{ counts?: { OPEN?: number }; newSince?: number | null }>(
-        '/api/v1/admin/subscriptions/claims',
-        identidadDeConteo(),
-        { search: new URLSearchParams({ pageSize: '1', since: desdeIso }), timeoutMs: 8_000 },
-      );
-      if (!resultado.ok) return null;
-      const datos = resultado.body.data;
-      const nuevos = datos?.newSince;
-      const abiertos = datos?.counts?.OPEN;
-      return typeof nuevos === 'number' && typeof abiertos === 'number' ? { nuevos, abiertos } : null;
-    },
     programar: (accion, ms) => {
       const temporizador = setTimeout(accion, ms);
       // No retiene el proceso al apagarlo.

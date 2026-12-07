@@ -164,7 +164,7 @@ export function YaPague({ codigo, plan, periodo }: Props) {
       {rechazado ? (
         <p className={styles.error} role="status">
           <strong>{etiquetaDelAviso('REJECTED')}.</strong>{' '}
-          {rechazado.rejectionReason ? `Motivo: ${rechazado.rejectionReason}. ` : ''}Si el pago ya se hizo, se puede avisar de nuevo con el
+          {rechazado.rejectionReason ? `Motivo: ${rechazado.rejectionReason}. ` : 'El motivo llegó por correo, y se ve en Mi cuenta. '}Si el pago ya se hizo, se puede avisar de nuevo con el
           número de operación correcto.
         </p>
       ) : null}
