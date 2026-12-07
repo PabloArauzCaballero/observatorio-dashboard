@@ -62,7 +62,7 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const { account, activationToken, activationExpiresAt } = result.body.data;
-  const link = linkFor(request, activationToken);
+  const link = linkFor(request, activationToken, 'ACTIVATE');
   const mailConfigured = mailIsConfigured();
   const emailed = mailConfigured ? await mailLink(account.email, account.fullName, link, 'ACTIVATE') : false;
   return adminOk({ account, activationLink: link, activationExpiresAt, emailed, mailConfigured }, 201);
