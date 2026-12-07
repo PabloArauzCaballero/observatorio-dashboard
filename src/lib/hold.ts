@@ -1,4 +1,5 @@
 import 'server-only';
+import { outsideScope, sharedReadNow } from './db-scope';
 
 /**
  * Una lectura del corpus, calculada una vez y sostenida unos minutos.
@@ -73,6 +74,11 @@ const IDLE_RENEW_MS = 60 * 60 * 1000;
 const RECENT_MS = 60 * 60 * 1000;
 
 function store(key: string, build: () => Promise<unknown>, now: number): Entry {
+  // Antes de publicar nada: si la API no tiene lugar, `ScopeBusy` sale aquí, de forma
+  // sincrónica, y la entrada no existe (ningún visitante puede recibirlo).
+  // Las claves de `held` las fija el código, no el cliente: usan los lugares de claves fijas
+  // y no cuentan contra el tope por cuenta (ver `db-scope.ts`, pieza 3).
+  const running = sharedReadNow(build, { fixed: true });
   const entry: Entry = {
     at: now,
     readAt: now,
@@ -81,7 +87,8 @@ function store(key: string, build: () => Promise<unknown>, now: number): Entry {
     build,
     value: Promise.resolve(),
   };
-  entry.value = build().then(
+  // Sin el ámbito del pedido que la pidió primero (la lectura es de todos), pero acotada si ese pedido era de la API.
+  entry.value = running.then(
     (value) => {
       entry.settled = true;
       return value;
@@ -102,13 +109,19 @@ function store(key: string, build: () => Promise<unknown>, now: number): Entry {
  * La nueva sólo reemplaza a la vieja cuando llega bien: si la base falla o agota
  * el plazo, se sigue sirviendo la anterior —exacta hasta la última publicación
  * que alcanzó a leer— y se reintenta en la próxima vuelta del reloj.
+ *
+ * Corre FUERA de todo ámbito, venga de donde venga el pedido que la disparó
+ * (el reloj ya lo hace desde fuera; un pedido de `/api/v1` que encuentra la
+ * lectura vencida no): es una tarea del sitio, no del pedido, y no debe tomar el
+ * lugar de la cuenta de la API que la disparó (la siguiente lectura fría de esa
+ * cuenta recibiría un `ScopeBusy` por algo que no pidió) ni el tope de 10 s del
+ * pedido. Una renovación por entrada a la vez (`renewing`).
  */
 function renew(key: string, entry: Entry): Promise<void> {
   if (entry.renewing) return Promise.resolve();
   entry.renewing = true;
   const started = Date.now();
-  return entry
-    .build()
+  return outsideScope(() => entry.build())
     .then((value) => {
       if (HELD.get(key) !== entry) return;
       entry.value = Promise.resolve(value);
@@ -124,17 +137,36 @@ function renew(key: string, entry: Entry): Promise<void> {
     });
 }
 
+/**
+ * La lectura sostenida de `key`. Las claves las fija el código: aunque una lleve
+ * un parámetro (`pressPage:*`, `filings:N`), el conjunto de valores que alcanza
+ * es finito y no lo escoge un cliente: `pressPage:<entrada>:<tamaño>` redondea el
+ * límite que pide el cliente a `PRESS_PAGE_SIZES` (`series.ts`) y recorta después.
+ * Las claves que sí escoge quien llama (`views:*`, `search:*`) no pasan por aquí:
+ * viven en `trade-records.ts`.
+ */
 export function held<T>(key: string, build: () => Promise<T>): Promise<T> {
   keepFresh();
   const now = Date.now();
   const entry = HELD.get(key);
-  if (!entry) return store(key, build, now).value as Promise<T>;
+  if (!entry) {
+    try {
+      return store(key, build, now).value as Promise<T>;
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
 
   entry.readAt = now;
   // Vencida y con respuesta: se sirve la que hay y se rehace por detrás. Sin
   // respuesta todavía es la misma consulta en curso, y se la sigue esperando.
   if (now - entry.at >= HOLD_MS && entry.settled) void renew(key, entry);
   return entry.value as Promise<T>;
+}
+
+/** Las claves sostenidas ahora mismo (diagnóstico y pruebas: nada en producción lo llama). */
+export function heldKeys(): string[] {
+  return [...HELD.keys()];
 }
 
 let clock: ReturnType<typeof setInterval> | null = null;
@@ -149,7 +181,7 @@ let turning = false;
  */
 function keepFresh(): void {
   if (clock) return;
-  clock = setInterval(() => void turn(), HOLD_MS);
+  clock = outsideScope(() => setInterval(() => void turn(), HOLD_MS));
   clock.unref?.();
 }
 
