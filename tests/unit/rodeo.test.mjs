@@ -359,7 +359,7 @@ test('contadores: con el mapa lleno de direcciones en su límite, la bloqueada S
     llenar('t-lleno', MAX_CLAVES_POR_CONTADOR);
     assert.equal(admit('t-lleno', '172.16.0.0', 1, HORA_MS).ok, false, 'la bloqueada sigue bloqueada');
     // Quien rota direcciones (cada una de un /24 distinto) no obtiene un cupo entero cada vez:
-    // van a los cubos de desborde, que son 64 y tienen un límite finito.
+    // van a los cubos de desborde, cuyo total es un múltiplo pequeño del límite individual.
     let admitidas = 0;
     let rechazadas = 0;
     for (let i = 0; i < 9_000; i += 1) {
@@ -372,9 +372,11 @@ test('contadores: con el mapa lleno de direcciones en su límite, la bloqueada S
     }
     assert.ok(rechazadas > 0, 'falla cerrado: el desborde también se agota');
     assert.ok(admitidas <= CUBOS_DE_DESBORDE * ESCALA_DESBORDE, `admitió ${admitidas}`);
-    // Reparto: usó muchos de los 64 cubos, no uno solo, y la memoria no pasó del tope más los cubos.
+    assert.ok(admitidas >= 1);
+    // Reparto: los 9.000 recién llegados se repartieron entre todos los cubos (el hash lleva una
+    // sal aleatoria por proceso), y la memoria no pasó del tope más los cubos.
     const cubos = tamanosDeContadores()['pedidos:t-lleno'] - MAX_CLAVES_POR_CONTADOR;
-    assert.ok(cubos > CUBOS_DE_DESBORDE / 2 && cubos <= CUBOS_DE_DESBORDE, `usó ${cubos} cubos`);
+    assert.equal(cubos, CUBOS_DE_DESBORDE);
     // Las bloqueadas siguen bloqueadas tras toda esa rotación.
     assert.equal(admit('t-lleno', '172.16.0.1', 1, HORA_MS).ok, false);
     assert.equal(admit('t-lleno', '172.16.0.0', 1, HORA_MS).ok, false);
@@ -383,6 +385,28 @@ test('contadores: con el mapa lleno de direcciones en su límite, la bloqueada S
     assert.equal(admit('t-lleno', '203.0.113.210', 1, HORA_MS).ok, true);
     assert.equal(admit('t-lleno', '203.0.114.211', 1, HORA_MS).ok, true);
     assert.ok(tamanosDeContadores()['pedidos:t-lleno'] < MAX_CLAVES_POR_CONTADOR);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: el desborde total es un múltiplo pequeño y documentado del límite de una dirección', () => {
+  assert.ok(CUBOS_DE_DESBORDE * ESCALA_DESBORDE <= 8);
+  assert.ok(ESCALA_PREFIJO >= 1 && ESCALA_PREFIJO <= 2);
+});
+
+test('contadores: las identidades que no son direcciones no reciben presupuesto ampliado en el desborde (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_800_620_000_000 });
+  try {
+    // Diez mil correos activos, cada uno en su límite (5 de 5).
+    for (let i = 0; i < MAX_CLAVES_POR_CONTADOR; i += 1) {
+      for (let k = 0; k < 5; k += 1) assert.ok(admit('t-correos', `persona${i}@ejemplo.bo`, 5, HORA_MS).ok);
+    }
+    // Quien presenta correos nuevos solo obtiene el límite individual por cubo: 8 cubos × 5.
+    let admitidos = 0;
+    for (let i = 0; i < 2_000; i += 1) if (admit('t-correos', `nuevo${i}@ejemplo.bo`, 5, HORA_MS).ok) admitidos += 1;
+    assert.ok(admitidos <= CUBOS_DE_DESBORDE * 5, `admitió ${admitidos}`);
+    assert.equal(admit('t-correos', 'persona0@ejemplo.bo', 5, HORA_MS).ok, false);
   } finally {
     mock.timers.reset();
   }

@@ -59,7 +59,7 @@ export interface Admission {
  *      el contador. Un prefijo que intenta llenar el mapa se queda sin cuota él
  *      solo: se liberan las vencidas de ese prefijo y, si sigue sin sitio, las
  *      claves nuevas de ese prefijo usan el contador del prefijo (`~p:<prefijo>`,
- *      con `ESCALA_PREFIJO` veces el límite de una dirección). No se desaloja a
+ *      con `ESCALA_PREFIJO` veces el límite de una dirección: 1). No se desaloja a
  *      nadie ni se toca otro prefijo: los clientes de otras redes entran con
  *      normalidad, y quien rota direcciones dentro de su /64 no obtiene un cupo
  *      nuevo por dirección.
@@ -69,13 +69,20 @@ export interface Admission {
  *      hasta `BUSQUEDA_DE_VICTIMA` del principio). Las que están en su límite o
  *      por encima NUNCA se desalojan.
  *   3. Si no hay a quién desalojar, la clave va a uno de `CUBOS_DE_DESBORDE`
- *      contadores de desborde, elegido por hash de la clave y con
- *      `ESCALA_DESBORDE` veces el límite de una dirección. Es el último
- *      recurso: reparte a los recién llegados en vez de apilarlos en un solo
- *      cuello, y sigue acotando a quien rota claves (falla cerrado, no abierto).
+ *      contadores de desborde. Es el último recurso y falla CERRADO: el total
+ *      de los cubos (`CUBOS_DE_DESBORDE` × `ESCALA_DESBORDE`) es como máximo 8
+ *      veces el límite de UNA dirección, así que quien rota claves para caer
+ *      en el desborde no obtiene un cupo apreciable (con cubos más grandes
+ *      sería un cupo nuevo para quien llene el mapa). El cubo se elige con un
+ *      hash salado con un secreto aleatorio por proceso (`SAL_DE_CUBOS`, que se
+ *      genera al arrancar): quien presenta claves no puede elegir en qué cubo
+ *      caer ni apilar a otro en el suyo. Las identidades que no son
+ *      direcciones (correo, cuenta, hash de llave) caen en cubos propios (`~n:`)
+ *      con el límite individual sin multiplicador: no se les amplía el
+ *      presupuesto de un freno de acceso.
  *
  * Memoria. A lo más `MAX_CLAVES_POR_CONTADOR` claves por contador más los
- * contadores de prefijo y de desborde (<= 64 + MAX/CUOTA), cada una con a lo más
+ * contadores de prefijo y de desborde (<= 2 × 8 + MAX/CUOTA), cada una con a lo más
  * tantos tiempos como su límite (un pedido rechazado no anota nada). Las claves
  * se recortan a `MAX_LARGO_CLAVE` caracteres y las que empiezan por `~` se
  * reescriben, para que nadie escriba el nombre de un contador de desborde.
@@ -86,7 +93,7 @@ export interface Admission {
  * regalaría el cupo que acaba de agotar; el contador del prefijo lo impide sin
  * tocar a nadie más. Costo: más de `CUOTA_POR_PREFIJO` clientes activos en un
  * mismo prefijo (una red enorme detrás de un /24 o un /64) comparten el
- * contador del prefijo, con 16 veces el límite individual.
+ * contador del prefijo, con el límite de una sola dirección.
  *
  * Límites conocidos. (a) Un atacante con muchos prefijos distintos puede llenar
  * el mapa de claves activas: los clientes nuevos entonces caen en los cubos de
@@ -99,9 +106,12 @@ export interface Admission {
 export const MAX_CLAVES_POR_CONTADOR = 10_000;
 export const MAX_LARGO_CLAVE = 64;
 export const CUOTA_POR_PREFIJO = 256;
-export const CUBOS_DE_DESBORDE = 64;
-export const ESCALA_DESBORDE = 100;
-export const ESCALA_PREFIJO = 16;
+export const CUBOS_DE_DESBORDE = 8;
+export const ESCALA_DESBORDE = 1;
+export const ESCALA_PREFIJO = 1;
+
+/** Secreto aleatorio de este proceso para elegir cubo de desborde; no sobrevive a un reinicio. */
+const SAL_DE_CUBOS = globalThis.crypto.getRandomValues(new Uint32Array(1))[0] as number;
 const BUSQUEDA_DE_VICTIMA = 128;
 const BARRIDO_MINIMO_MS = 1_000;
 
@@ -200,7 +210,7 @@ function acotada(clave: string): string {
 
 /** Un hash pequeño y estable (FNV-1a) para repartir las claves entre los cubos de desborde. */
 function hashDe(texto: string): number {
-  let h = 0x811c9dc5;
+  let h = (0x811c9dc5 ^ SAL_DE_CUBOS) >>> 0;
   for (let i = 0; i < texto.length; i += 1) {
     h ^= texto.charCodeAt(i);
     h = Math.imul(h, 0x01000193) >>> 0;
@@ -252,7 +262,11 @@ function resolver<T>(
       return { clave, escala: 1 };
     }
   }
-  return { clave: `~d:${hashDe(clave) % CUBOS_DE_DESBORDE}`, escala: ESCALA_DESBORDE };
+  const cubo = hashDe(clave) % CUBOS_DE_DESBORDE;
+  // Una identidad que no es una dirección no recibe presupuesto ampliado en el desborde.
+  return prefijo
+    ? { clave: `~d:${cubo}`, escala: ESCALA_DESBORDE }
+    : { clave: `~n:${cubo}`, escala: 1 };
 }
 
 /** Deja `clave` como la más reciente de `cupo` (el `Map` conserva el orden de inserción). */

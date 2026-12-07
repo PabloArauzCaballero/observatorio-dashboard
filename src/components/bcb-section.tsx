@@ -4,7 +4,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { DatedLines, seriesTone } from './charts';
 import type { DatedLineSeries } from './charts';
 import { Icon } from './icons';
+import { LimiteAviso } from './limite-aviso';
 import { OnOpenNotice } from './on-open';
+import { avisoDeError, pedirJson, type AvisoDeLimite } from '@/lib/limite-mensajes';
 import { AUTO_DRAWN, FREQUENCY_LABEL, MAX_SELECTED, PAGE, shortLabels } from '@/lib/bcb-board';
 import type { BcbCatalogPage, BcbSeriesData, BcbSeriesInfo } from '@/lib/bcb-board';
 import { Panel } from '@/components/ui/panel';
@@ -73,25 +75,8 @@ function useDebounced<T>(value: T, ms: number): T {
   return later;
 }
 
-/** Un 429 del servidor: lleva en `message` el texto que dice el tope y la espera. */
-class LimitError extends Error {}
-
-async function getJson<T>(url: string): Promise<T> {
-  const response = await fetch(url);
-  if (response.status === 429) {
-    // El servidor dice qué tope se alcanzó y cuánto esperar: eso es lo que se muestra.
-    const body = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new LimitError(
-      body?.error ?? 'Se alcanzó el límite de consultas; vuelva a intentar más tarde.',
-    );
-  }
-  if (!response.ok) throw new Error(url);
-  return (await response.json()) as T;
-}
-
-/** El texto de un 429 si eso fue lo que falló; `null` para cualquier otro error. */
-const limitText = (error: unknown): string | null =>
-  error instanceof LimitError ? error.message : null;
+/** Un 429 lanza un `LimiteError` con lo que dijo el servidor (tope y espera); ver `limite-mensajes.ts`. */
+const getJson = pedirJson;
 
 /** Un texto como parte de un identificador: «Millones de Bs» → «millones-de-bs». */
 const slug = (text: string): string =>
@@ -275,7 +260,7 @@ export function BcbSection() {
   const [page, setPage] = useState<BcbCatalogPage | null>(null);
   const [extra, setExtra] = useState<BcbSeriesInfo[]>([]);
   const [failed, setFailed] = useState(false);
-  const [limit, setLimit] = useState<string | null>(null);
+  const [limit, setLimit] = useState<AvisoDeLimite | null>(null);
   const [loading, setLoading] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [manual, setManual] = useState(false);
@@ -302,7 +287,7 @@ export function BcbSection() {
       .catch((error: unknown) => {
         if (!alive) return;
         setFailed(true);
-        setLimit(limitText(error));
+        setLimit(avisoDeError(error));
       })
       .finally(() => alive && setLoading(false));
     return () => {
@@ -341,14 +326,14 @@ export function BcbSection() {
       .catch((error: unknown) => {
         if (!alive) return;
         setFailed(true);
-        setLimit(limitText(error));
+        setLimit(avisoDeError(error));
       });
     return () => {
       alive = false;
     };
   }, [picked, loaded]);
 
-  if (!page && limit) return <div className="callout callout-warn">{limit}</div>;
+  if (!page && limit) return <LimiteAviso aviso={limit} />;
   if (!page) return <OnOpenNotice what="las estadísticas del Banco Central" failed={failed} />;
   if (!page.families.length && !page.results.length && !family && !workbook && !text) {
     return (
@@ -417,13 +402,13 @@ export function BcbSection() {
       setExtra((old) => [...old, ...next.page.results]);
       setLimit(null);
     } catch (error) {
-      setLimit(limitText(error));
+      setLimit(avisoDeError(error));
     }
   };
 
   return (
     <>
-      {limit ? <div className="callout callout-warn">{limit}</div> : null}
+      {limit ? <LimiteAviso aviso={limit} /> : null}
       <header className="page-intro">
         <h3 className="page-intro-title">Estadísticas del Banco Central de Bolivia</h3>
         <p className="page-intro-lede">

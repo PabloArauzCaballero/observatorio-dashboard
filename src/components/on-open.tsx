@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { avisoDeError, pedirJson, type AvisoDeLimite } from '@/lib/limite-mensajes';
 
 /**
  * Lo que una pestaña pide cuando alguien la abre.
@@ -28,26 +29,33 @@ import { useEffect, useState } from 'react';
  * estados y no uno porque dicen cosas opuestas al lector: «espera» y «esto no
  * se pudo leer, el resto del informe sigue al día».
  */
-export function useOnOpen<T>(url: string): { payload: T | null; failed: boolean } {
+export function useOnOpen<T>(url: string): {
+  payload: T | null;
+  failed: boolean;
+  /** Si lo que falló fue el tope por dirección (429) o la puerta de planes (402), y no una caída. */
+  limit: AvisoDeLimite | null;
+} {
   const [payload, setPayload] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
+  const [limit, setLimit] = useState<AvisoDeLimite | null>(null);
 
   useEffect(() => {
     let alive = true;
-    fetch(url)
-      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(url))))
-      .then((body: T) => {
+    pedirJson<T>(url)
+      .then((body) => {
         if (alive) setPayload(body);
       })
-      .catch(() => {
-        if (alive) setFailed(true);
+      .catch((error: unknown) => {
+        if (!alive) return;
+        setFailed(true);
+        setLimit(avisoDeError(error));
       });
     return () => {
       alive = false;
     };
   }, [url]);
 
-  return { payload, failed };
+  return { payload, failed, limit };
 }
 
 /**
