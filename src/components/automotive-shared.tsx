@@ -7,9 +7,14 @@ import { ShareBars, ChartLegend } from './charts';
 
 export const num = (value: number, decimals = 0) => value.toLocaleString('es-BO', { maximumFractionDigits: decimals });
 export const price = (offer: AutomotiveOffer) => `${offer.currency} ${num(offer.price)}`;
+/*
+ * Las descargas del menú. `/api/transporte/estudio` sin `formato` (el JSON del estudio y
+ * sus fuentes) es la fuente interna de la página (`StudyLoader`), no una descarga: la
+ * ruta lo sirve entero y sin puerta, así que no se ofrece aquí. Solo el CSV pasa por la
+ * puerta y el corte del plan (`descargas-plan.ts`).
+ */
 export const studyDownloads = [
   { etiqueta: 'Informe empresarial imprimible (HTML)', href: '/reports/automotor-2026-10-04.html' },
-  { etiqueta: 'Estudio completo y fuentes (JSON)', href: '/api/transporte/estudio' },
   { etiqueta: 'Precios y condiciones (CSV)', href: '/api/transporte/estudio?formato=csv&conjunto=offers' },
   { etiqueta: 'Red comercial (CSV)', href: '/api/transporte/estudio?formato=csv&conjunto=dealers' },
 ];

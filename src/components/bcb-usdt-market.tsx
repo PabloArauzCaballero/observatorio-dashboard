@@ -3,8 +3,10 @@
 import { useEffect, useState } from 'react';
 import { DatedLines, seriesTone } from './charts';
 import type { DatedLineSeries } from './charts';
+import { LimiteAviso } from './limite-aviso';
 import { Panel } from '@/components/ui/panel';
 import type { BcbSeriesData } from '@/lib/bcb-board';
+import { avisoDeError, pedirJson, type AvisoDeLimite } from '@/lib/limite-mensajes';
 
 /**
  * El mercado boliviano de USDT, según el propio Banco Central, como tercer gráfico de la
@@ -42,14 +44,21 @@ const MEASURES = [
 
 export function BcbUsdtMarket() {
   const [series, setSeries] = useState<BcbSeriesData[] | null>(null);
+  const [limite, setLimite] = useState<AvisoDeLimite | null>(null);
   const [which, setWhich] = useState<(typeof MEASURES)[number]['code']>(MEASURES[0].code);
 
   useEffect(() => {
     let alive = true;
-    fetch(`/api/bcb/serie?codigos=${MEASURES.map((one) => one.code).join(',')}`)
-      .then((response) => (response.ok ? response.json() : Promise.reject(new Error('bcb'))))
-      .then((body: { series: BcbSeriesData[] }) => alive && setSeries(body.series))
-      .catch(() => alive && setSeries([]));
+    // `/api/bcb/serie` tiene puerta por dirección: un 429 se avisa, no se disfraza de «sin serie».
+    pedirJson<{ series: BcbSeriesData[] }>(
+      `/api/bcb/serie?codigos=${MEASURES.map((one) => one.code).join(',')}`,
+    )
+      .then((body) => alive && setSeries(body.series))
+      .catch((error) => {
+        if (!alive) return;
+        setLimite(avisoDeError(error));
+        setSeries([]);
+      });
     return () => {
       alive = false;
     };
@@ -59,7 +68,7 @@ export function BcbUsdtMarket() {
   const one = series?.find((entry) => entry.code === measure.code);
   // Sin la serie (el núcleo todavía no la sembró, o no se pudo leer) el panel no ocupa
   // un lugar de la fila con un aviso: la fila se reparte entre los que sí tienen datos.
-  if (series !== null && !series.length) return null;
+  if (series !== null && !series.length && !limite) return null;
 
   const lines: DatedLineSeries[] = [
     { key: 'value', label: measure.label, tone: seriesTone(3), emphasis: true },
@@ -86,7 +95,9 @@ export function BcbUsdtMarket() {
           ))}
         </div>
       </div>
-      {one ? (
+      {limite ? (
+        <LimiteAviso aviso={limite} />
+      ) : one ? (
         <DatedLines
           data={one.points.map(([date, value]) => ({ date, value }))}
           series={lines}

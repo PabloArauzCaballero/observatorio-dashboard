@@ -11,7 +11,9 @@ export interface ParsedCsv {
   readonly rows: ReadonlyArray<Record<string, string>>;
 }
 
-export function parseCsv(text: string): ParsedCsv {
+export function parseCsv(source: string): ParsedCsv {
+  /* El CSV de /api/export lleva la marca de orden de bytes (para Excel); readFile no la quita. */
+  const text = source.startsWith('\ufeff') ? source.slice(1) : source;
   const records: string[][] = [];
   let field = '';
   let record: string[] = [];

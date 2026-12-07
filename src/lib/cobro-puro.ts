@@ -204,7 +204,7 @@ export function formatAmount(valor: number): string {
   return `${miles(Number(entero))},${decimales}`;
 }
 
-/** El precio de lista como se lee en un texto: «Bs 350 por mes o Bs 3.500 por año». */
+/** El precio de lista como se lee en un texto: «Bs 150 por mes o Bs 1.500 por año». */
 export function lineaDePrecio(planes: readonly PrecioPlan[], codigo: string): string | null {
   const mensual = precioDeLista(planes, codigo, 'MONTHLY');
   const anual = precioDeLista(planes, codigo, 'ANNUAL');
@@ -278,9 +278,9 @@ export function parseAmount(raw: string): MontoLeido {
 export type Cotejo = 'igual' | 'distinto' | 'sin-lista';
 
 /**
- * El monto escrito frente al precio de lista. Con «desde» (el institucional) un
- * monto igual o mayor está bien: es un piso. Sin precio de lista no hay con qué
- * compararlo.
+ * El monto escrito frente al precio de lista. Con «desde» (un plan cuyo precio es
+ * un piso: ninguno de la tabla actual, pero el tipo lo admite) un monto igual o
+ * mayor está bien. Sin precio de lista no hay con qué compararlo.
  */
 export function cotejarMonto(monto: number, lista: Precio | null): Cotejo {
   if (!lista || lista.monto === null) return 'sin-lista';
@@ -304,18 +304,37 @@ export function claveReferencia(referencia: string): string {
 }
 
 /**
- * Aviso, no decisión: si la referencia ya consta en un pago del libro que el
- * tablero conoce. Quien decide si una referencia es única es el núcleo (índice
- * único global); el tablero solo avisa antes de enviar. La referencia de un
- * pago anulado sigue gastada, así que cuenta; la fila del reverso no, porque
- * no es un pago sino la anulación de uno.
+ * Aviso, no decisión: si la referencia ya consta en un pago EN PIE del libro
+ * que el tablero conoce. Quien decide si una referencia es única es el núcleo
+ * (índice único global); el tablero solo avisa antes de enviar.
+ *
+ * Un pago anulado NO gasta su referencia: el núcleo la libera al anular
+ * (`releaseReference`), de modo que el número de operación puede volver a
+ * registrarse. Por eso no cuentan ni la fila del reverso (no es un pago sino la
+ * anulación de uno), ni el pago que su propia fila da por anulado
+ * (`reversedByPaymentId`), ni el que un reverso nombra (`reversesPaymentId`).
  */
 export function referenciaRepetida(
   referencia: string,
-  pagos: ReadonlyArray<{ reference: string | null; kind?: string | null }>,
+  pagos: ReadonlyArray<{
+    subscriberPaymentId?: string | null;
+    reference: string | null;
+    kind?: string | null;
+    reversesPaymentId?: string | null;
+    reversedByPaymentId?: string | null;
+  }>,
 ): boolean {
   const buscada = claveReferencia(referencia);
-  return buscada !== '' && pagos.some((pago) => pago.kind !== 'REVERSAL' && claveReferencia(pago.reference ?? '') === buscada);
+  if (buscada === '') return false;
+  const anulados = new Set<string>();
+  for (const pago of pagos) {
+    if (pago.kind === 'REVERSAL' && pago.reversesPaymentId) anulados.add(pago.reversesPaymentId);
+  }
+  return pagos.some((pago) => {
+    if (pago.kind === 'REVERSAL' || pago.reversedByPaymentId) return false;
+    if (pago.subscriberPaymentId && anulados.has(pago.subscriberPaymentId)) return false;
+    return claveReferencia(pago.reference ?? '') === buscada;
+  });
 }
 
 /* -------------------------------------------------------------- portapapeles */
@@ -368,6 +387,8 @@ export function claveCorreo(correo: string): string {
   let dominio = normal.slice(arroba + 1);
   const mas = local.indexOf('+');
   if (mas > 0) local = local.slice(0, mas);
+  // `ana@gmail.com.` (punto final: la forma absoluta del dominio) es el mismo buzón que `ana@gmail.com`.
+  dominio = dominio.replace(/\.+$/u, '');
   if (dominio === 'googlemail.com') dominio = 'gmail.com';
   if (dominio === 'gmail.com') local = local.replace(/\./gu, '');
   return `${local}@${dominio}`;
@@ -436,7 +457,7 @@ export interface AcuseEntrada {
   codigo: string;
   /** El nombre del plan sale de la lista fija del sitio, nunca de lo que escribió quien hizo el pedido. */
   planNombre: string;
-  /** «Bs 350 por mes o Bs 3.500 por año», o `null` si el plan se cotiza. */
+  /** «Bs 150 por mes o Bs 1.500 por año», o `null` si el plan no tiene precio de lista. */
   precio: string | null;
   pago: PagoEstado;
 }
@@ -477,6 +498,20 @@ export interface PedidoOperador {
   telefono: string | null;
   planNombre: string;
   mensaje: string;
+}
+
+/**
+ * El aviso único que recibe el operador cuando se pasa el tope de avisos por
+ * hora: en vez de un correo por pedido (que una avalancha de pedidos falsos
+ * convertiría en una inundación de su buzón), uno solo que dice que los pedidos
+ * siguen guardándose y dónde verlos. Texto fijo: no lleva nada escrito por
+ * quien llenó el formulario.
+ */
+export function resumenOperadorCorreo(tope: number): Correo {
+  return armar('Pedidos nuevos: se pasó el tope de avisos por hora', [
+    `Llegaron más de ${tope} pedidos en una hora. Los avisos por correo se detienen hasta la hora siguiente para no llenar este buzón.`,
+    'Los pedidos no se pierden: siguen guardándose. Abrir el portal de operadores, sección Pedidos, para verlos todos.',
+  ]);
 }
 
 /** El aviso al operador por un pedido nuevo. */

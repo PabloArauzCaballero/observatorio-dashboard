@@ -22,6 +22,14 @@ ARG SITE_ORIGIN=""
 ARG NEXT_PUBLIC_SITE_URL=""
 ENV SITE_ORIGIN=$SITE_ORIGIN
 ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
+# La compilacion que se muestra junto a las descargas de /servicios/api
+# (`etiquetaDeVersion`, src/lib/api-v1/guia.ts). Esa pagina se PRERENDERIZA en este
+# build, asi que el valor tiene que estar AQUI: leerlo en ejecucion no serviria.
+# Coolify entrega el SHA del commit como `--build-arg SOURCE_COMMIT` solo si el
+# Dockerfile lo declara; sin declararlo (o sin pasarlo) queda vacio y la pagina
+# muestra solo la version del contrato, sin inventar nada. No es un secreto.
+ARG SOURCE_COMMIT=""
+ENV SOURCE_COMMIT=$SOURCE_COMMIT
 # `public/` lleva el QR de donacion. `mkdir -p` no lo toca cuando ya esta y
 # evita que la copia de la etapa final falle en una rama que aun no lo traiga.
 RUN mkdir -p public && npm run build

@@ -1,5 +1,10 @@
 /*
- * Ninguna ruta de descarga ignora el plan.
+ * Las rutas de descarga de filas obedecen el plan EN LO QUE RECORTAN.
+ *
+ * Alcance honesto: las rutas registradas cortan por plan el CSV (y, en
+ * `/api/export` y noticias, el JSON). El JSON de `/api/transporte/estudio` y de
+ * `/api/transporte/precios` sin `formato=csv` es la fuente interna de la página:
+ * se sirve entero y sin puerta, y el menú ya no lo ofrece como descarga.
  *
  * Las rutas se EJECUTAN de verdad (con `helpers/cargar.mjs`: sin Next, sin base
  * y sin núcleo; el plan llega por el encabezado `x-plan` al doble de
@@ -19,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import './helpers/cargar.mjs';
 
 const raiz = fileURLToPath(new URL('../../', import.meta.url));
-const { RUTAS_DE_DESCARGA } = await import('../../src/lib/descargas-plan.ts');
+const { RUTAS_DE_DESCARGA, etiquetaDeRuta, politicaDeDescarga } = await import('../../src/lib/descargas-plan.ts');
 const cuenta = await import('./helpers/dobles/cuenta-servidor.mjs');
 
 const rutas = {
@@ -249,11 +254,66 @@ test('la vista de la página de transporte, factores y noticias sigue libre: sin
   }
 });
 
-test('guardián: toda ruta de descarga de filas, salvo el mapa, importa la puerta de rodeo', () => {
+/** El fuente sin comentarios: una llamada que solo aparece en un comentario no cuenta. */
+function sinComentarios(fuente) {
+  return fuente.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/(^|[^:])\/\/.*$/gmu, '$1');
+}
+
+test('guardián: toda ruta de descarga de filas LLAMA a la puerta y al corte del plan, no solo los importa', () => {
   for (const { ruta, archivo } of RUTAS_DE_DESCARGA) {
-    if (ruta === '/api/lugares') continue; // tiene su propio cupo del mapa (120 vistas y 20.000 lugares por hora)
-    assert.match(readFileSync(path.join(raiz, archivo), 'utf8'), /@\/lib\/rodeo'/u, `${archivo} no pasa por la puerta de rodeo`);
+    const fuente = sinComentarios(readFileSync(path.join(raiz, archivo), 'utf8'));
+    // El mapa tiene su propio cupo (120 vistas y 20.000 lugares por hora): reserva y tope de lugares.
+    const puerta = ruta === '/api/lugares' ? /\breserve\(/u : /\b(puertaDeDescarga|puertaDeExport)\(/u;
+    const corte = ruta === '/api/lugares' ? /\btopeDe\(/u : /\bcortarPorPlan\(/u;
+    assert.match(fuente, puerta, `${archivo} no llama a la puerta`);
+    assert.match(fuente, corte, `${archivo} no llama al corte del plan`);
+    // Y el plan sale de la sesión confirmada, no de un valor propio.
+    assert.match(fuente, /\b(descargaDeAbono|descargaDelPedido|entitledPlan)\(/u, `${archivo} no pregunta por el plan vigente`);
   }
+});
+
+test('la etiqueta del menú coincide con lo que la ruta hace: lo que se rotula como recortado se recorta, y lo demás no', async () => {
+  const { NextRequest } = await import('./helpers/dobles/next-server.mjs');
+  const gratis = politicaDeDescarga(null);
+  const pedidos = [
+    // [ruta, dirección, ¿recorta?]
+    ['estudio', '/api/transporte/estudio?formato=csv&conjunto=offers', true],
+    ['estudio', '/api/transporte/estudio', false],
+    ['precios', '/api/transporte/precios?conjunto=vehiculos&formato=csv', true],
+    ['precios', '/api/transporte/precios?conjunto=vehiculos', false],
+    ['factores', '/api/exogenas/factores?series=SERIE_X&format=csv', true],
+    ['noticias', '/api/noticias-empresas?formato=csv', true],
+    ['noticias', '/api/noticias-empresas?formato=json', true],
+    ['export', '/api/export?dataset=series&format=json', true],
+    ['export', '/api/export?dataset=series', true],
+    ['tejido', '/api/tejido-empresarial/excel?departamento=LP', true],
+  ];
+  for (const [ruta, direccion, recorta] of pedidos) {
+    const respuesta = await rutas[ruta].GET(pedir(direccion, undefined, ruta === 'precios' ? NextRequest : Request));
+    assert.equal(respuesta.status, 200, direccion);
+    const texto = await respuesta.text();
+    // El recorte se declara en el cuerpo del archivo o, como en el CSV de noticias, en `X-Plan-Limit`.
+    const declarado = /Archivo recortado|plan_gratuito/u.test(texto) || Boolean(respuesta.headers.get('x-plan-limit'));
+    assert.equal(declarado, recorta, `${direccion}: lo que la ruta recortó`);
+    assert.equal(etiquetaDeRuta(gratis, direccion) !== '', recorta, `${direccion}: lo que el menú rotuló`);
+  }
+});
+
+test('los JSON que el menú ya no ofrece siguen sirviendo la fuente de la página completa (no son descargas)', async () => {
+  const { NextRequest } = await import('./helpers/dobles/next-server.mjs');
+  const estudio = await (await rutas.estudio.GET(pedir('/api/transporte/estudio', undefined))).json();
+  assert.equal(estudio.study.offers.length, 1200);
+  const precios = await (await rutas.precios.GET(pedir('/api/transporte/precios?conjunto=vehiculos', undefined, NextRequest))).json();
+  assert.equal(precios.count, 1200);
+});
+
+test('noticias JSON: depende del plan, así que el navegador no lo guarda; la vista de la página sí', async () => {
+  const descarga = await rutas.noticias.GET(pedir('/api/noticias-empresas?formato=json', undefined));
+  assert.equal(descarga.headers.get('cache-control'), 'no-store');
+  const csv = await rutas.noticias.GET(pedir('/api/noticias-empresas?formato=csv', undefined));
+  assert.equal(csv.headers.get('cache-control'), 'no-store');
+  const vista = await rutas.noticias.GET(pedir('/api/noticias-empresas', undefined));
+  assert.match(vista.headers.get('cache-control'), /private, max-age=60/u);
 });
 
 /* ------------------------------- El guardián ------------------------------- */
