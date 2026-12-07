@@ -150,6 +150,76 @@ export function cortarPorPlan<T>(
 }
 
 /**
+ * Hasta cuántas filas un JSON de la página se sirve SIN puerta ni plan. Es el
+ * tope gratis: más allá de eso el JSON ya no es «la fuente de la página» sino
+ * un archivo completo, y se trata como el CSV (puerta por dirección y corte
+ * por plan). Con los datos de hoy ningún conjunto de transporte llega ahí
+ * (estudio ~200 filas, carburantes 445, pasajes 155, vehículos 36).
+ */
+export const FILAS_JSON_SIN_PUERTA = FREE_ROW_CAP;
+
+type Registro = Record<string, unknown>;
+const esRegistro = (valor: unknown): valor is Registro => typeof valor === 'object' && valor !== null && !Array.isArray(valor);
+const esTabla = (valor: unknown): valor is Registro[] => Array.isArray(valor) && valor.length > 0 && valor.every(esRegistro);
+
+/**
+ * Recorre un JSON y deja pasar a lo más `tope` filas en total. Una «tabla» es
+ * un arreglo de objetos, en cualquier nivel; las filas se cuentan en el orden
+ * del documento y las que no caben se descartan (cabeza, como el CSV). Lo que
+ * no es tabla (textos, números, arreglos de textos) pasa intacto.
+ */
+function recorrerFilas(valor: unknown, restante: { n: number }, contadas: { n: number }): unknown {
+  if (esTabla(valor)) {
+    contadas.n += valor.length;
+    const entran = Math.max(0, Math.min(valor.length, restante.n));
+    restante.n -= entran;
+    return valor.slice(0, entran);
+  }
+  if (Array.isArray(valor)) return valor.map((elemento) => recorrerFilas(elemento, restante, contadas));
+  if (esRegistro(valor)) {
+    return Object.fromEntries(Object.entries(valor).map(([clave, hijo]) => [clave, recorrerFilas(hijo, restante, contadas)]));
+  }
+  return valor;
+}
+
+/** Las filas que lleva un JSON (todas sus tablas sumadas). */
+export function contarFilasJson(documento: unknown): number {
+  const contadas = { n: 0 };
+  recorrerFilas(documento, { n: Number.POSITIVE_INFINITY }, contadas);
+  return contadas.n;
+}
+
+export interface CorteDeJson {
+  documento: unknown;
+  total: number;
+  servidas: number;
+  recortado: boolean;
+  /** Lo que el documento debe decir de sí mismo; `null` si no se recortó nada. */
+  nota: string | null;
+}
+
+/**
+ * El mismo criterio de plan que el CSV, aplicado a un JSON con varias tablas.
+ * El documento recortado conserva su forma; la nota va aparte para que quien
+ * llama la ponga donde corresponda (`aviso`).
+ */
+export function cortarJsonPorPlan(documento: unknown, politica: PoliticaDeDescarga): CorteDeJson {
+  const tope = topeDe(politica);
+  const contadas = { n: 0 };
+  const restante = { n: tope };
+  const cortado = recorrerFilas(documento, restante, contadas);
+  const total = contadas.n;
+  const recortado = total > tope;
+  return {
+    documento: recortado ? cortado : documento,
+    total,
+    servidas: recortado ? tope : total,
+    recortado,
+    nota: recortado ? notaDeRecorte(politica, total) : null,
+  };
+}
+
+/**
  * «hasta 500 filas · con plan, más» sin plan; «hasta 5.000 lugares (tu plan
  * Analista)» o «completa, hasta el techo del conjunto (tu plan Profesional)»
  * con él. «Completa» es sin el recorte del plan, no sin límite: cada conjunto
@@ -222,9 +292,10 @@ export function mensajeDeRechazo(estado: number, cuerpo: unknown, reintentoSegun
 
 /**
  * Cuándo una ruta recorta lo que entrega. Una ruta que solo recorta el CSV
- * (`estudio`, `precios`, `factores`) sirve su JSON completo y sin puerta: ese
- * JSON es la fuente interna de la página, no una descarga, y el menú no debe
- * ofrecerlo como si el plan lo gobernara.
+ * (`estudio`, `precios`, `factores`) sirve su JSON como VISTA PÚBLICA de la página,
+ * sin puerta: no es una descarga, y el menú no debe ofrecerlo como si el plan lo
+ * gobernara. `estudio` y `precios` lo hacen solo mientras el JSON no pase de
+ * `FILAS_JSON_SIN_PUERTA` filas; pasado ese tamaño lo tratan como el CSV.
  */
 export type CorteDeRuta =
   /** Recorta siempre (el libro Excel del directorio, el mapa). */
@@ -296,8 +367,9 @@ export const RUTAS_DE_DESCARGA: ReadonlyArray<{
 /**
  * Si un pedido a una ruta registrada recorta de verdad: depende del formato que
  * pide, no solo de la dirección. Un enlace que la ruta sirve completo y sin
- * puerta (el JSON del estudio o de los precios de transporte) no es una descarga
- * gobernada por el plan, y decir «hasta 500 filas» de él sería falso.
+ * puerta (el JSON del estudio o de los precios de transporte, mientras quepa en
+ * `FILAS_JSON_SIN_PUERTA`) no es una descarga gobernada por el plan, y decir
+ * «hasta 500 filas» de él sería falso.
  */
 export function rutaRecortaPedido(corta: CorteDeRuta, parametros: URLSearchParams): boolean {
   if (corta === 'siempre') return true;

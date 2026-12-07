@@ -32,7 +32,9 @@ export const signedPercent = (value: number) =>
  *
  * El JSON de `/api/transporte/precios?conjunto=X` (sin `formato`) NO es una
  * descarga: es la fuente interna de la página, que la ruta sirve entero y sin
- * puerta. Por eso no aparece en el menú «Descargar»: ofrecerlo habría sido dar
+ * puerta mientras no pase de 500 filas (`FILAS_JSON_SIN_PUERTA`; hoy el mayor,
+ * carburantes, tiene 445); pasado ese tamaño pasa por la puerta y el corte del
+ * plan como el CSV. Por eso no aparece en el menú «Descargar»: ofrecerlo habría sido dar
  * por la puerta de atrás lo que el plan gratis recorta en el CSV.
  */
 export const datasetDownloads = (dataset: 'vehiculos' | 'carburantes' | 'pasajes') =>
