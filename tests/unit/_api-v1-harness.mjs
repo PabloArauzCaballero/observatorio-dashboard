@@ -7,7 +7,9 @@
  *   - reducen `server-only` a un módulo vacío;
  *   - resuelven `@/x` a `src/x.ts` y los relativos sin extensión a `.ts`;
  *   - reemplazan `@/lib/admin/core-client` por un doble que contesta lo que la
- *     prueba ponga en `globalThis.__coreDouble`.
+ *     prueba ponga en `globalThis.__coreDouble`;
+ *   - resuelven `next/server` (y hermanos) a su `.js`, para ejecutar el
+ *     middleware real con `NextRequest`.
  * No toca el sistema de archivos ni la red. Se importa UNA vez por archivo de prueba
  * y antes de importar el módulo a probar.
  */
@@ -44,6 +46,8 @@ registerHooks({
       const found = withTs(new URL(specifier, context.parentURL).href);
       if (found) return { url: found, shortCircuit: true };
     }
+    // Next publica `next/server`, `next/headers`… como `.js` y Node ESM exige la extensión.
+    if (/^next\/[a-z-]+$/u.test(specifier)) return nextResolve(`${specifier}.js`, context);
     return nextResolve(specifier, context);
   },
 });

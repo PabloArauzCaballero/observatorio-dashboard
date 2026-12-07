@@ -270,6 +270,10 @@ const ENCABEZADOS: ReadonlyArray<[string, string]> = [
     'X-Lectura-Truncada',
     `Solo en /api/v1/lugares, cuando la consulta pasó de los ${miles(EXPORT_PLACE_LIMIT)} lugares que lee como máximo: ese techo.`,
   ],
+  [
+    'X-Aviso-Ciudad',
+    'Solo en /api/v1/lugares, cuando una ciudad pedida es el comienzo del nombre de otra grafía mucho mayor del dato (hoy «Santa Cruz», 27 filas, frente a «Santa Cruz de la Sierra», la ciudad): cuántos lugares trae lo pedido y qué grafía contiene la ciudad entera.',
+  ],
 ];
 
 const PAGINA: ReadonlyArray<[string, string]> = [
@@ -512,7 +516,7 @@ export default function ApiPage() {
             </div>
             <Parametros
               filas={[
-                ['ciudad', 'Obligatorio. Una o varias, separadas por coma, hasta 12; las que existen están en /api/v1/catalogos/ciudades. No importan mayúsculas ni tildes, y las grafías de una misma ciudad se unifican: «Municipio Santa Cruz de la Sierra» y «Santa Cruz de La Sierra» son Santa Cruz de la Sierra. Se leen todas las grafías, ningún lugar sale dos veces y la columna ciudad trae la canónica. «Santa Cruz» a secas (el departamento, que el dato también usa como localidad: 27 filas) es una grafía propia y no se lee como Santa Cruz de la Sierra mientras esa equivalencia no se mida.'],
+                ['ciudad', 'Obligatorio. Una o varias, separadas por coma, hasta 12; las que existen están en /api/v1/catalogos/ciudades. No importan mayúsculas ni tildes, y las grafías de una misma ciudad se unifican: «Municipio Santa Cruz de la Sierra» y «Santa Cruz de La Sierra» son Santa Cruz de la Sierra. Se leen todas las grafías, ningún lugar sale dos veces y la columna ciudad trae la canónica. «Santa Cruz» a secas (el departamento, que el dato también usa como localidad: 27 filas) es una grafía propia y NO es la ciudad: para Santa Cruz de la Sierra escriba ese nombre completo. Pedir «Santa Cruz» devuelve 200 con esas 27 filas y el encabezado X-Aviso-Ciudad, que lo dice, hasta que esa equivalencia se mida.'],
                 ['familia', 'Una o varias familias, separadas por coma, hasta 60; las que existen están en /api/v1/catalogos/familias, y son nombres de la base como FARMACIA, no el plural («Farmacias» da 400 con la sugerencia). Sin ella, todas.'],
                 ...PAGINA,
               ]}
@@ -580,7 +584,9 @@ export default function ApiPage() {
                 <code>medios</code> y <code>terminos</code> (para <code>/prensa</code>);{' '}
                 <code>departamentos</code> y <code>municipios</code> (para <code>/empresas</code>).
                 En <code>ciudades</code>, la columna <code>variantes</code> lista las otras grafías
-                que el dato trae para la misma ciudad y que también se aceptan.
+                que el dato trae para la misma ciudad y que también se aceptan. La respuesta de
+                ejemplo de abajo muestra la FORMA real; sus cifras y grafías son ilustrativas, no
+                una medición: el catálogo en vivo trae las vigentes.
               </p>
               <p>
                 Los códigos del INE de <code>/aduana</code> no están en estas listas: las consultas
@@ -588,7 +594,7 @@ export default function ApiPage() {
               </p>
             </div>
             <Parametros filas={PAGINA} />
-            <Codigo etiqueta="Respuesta de ejemplo de /api/v1/catalogos/ciudades" texto={CATALOGO_VALORES} />
+            <Codigo etiqueta="Respuesta de ejemplo de /api/v1/catalogos/ciudades (cifras ilustrativas)" texto={CATALOGO_VALORES} />
             <Codigo etiqueta="Un valor desconocido en un filtro" texto={VALOR_DESCONOCIDO} />
           </Ruta>
 
