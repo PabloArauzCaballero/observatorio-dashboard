@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fuels from '@/data/fuel-prices.json';
 import fares from '@/data/passenger-fares.json';
-import { freeCut, freeCutNote } from '@/lib/plans';
+import { cortarPorPlan } from '@/lib/descargas-plan';
+import { descargaDelPedido } from '@/lib/descargas-plan-servidor';
 import { readVehiclePrices } from '@/lib/vehicle-prices';
 
 /** Public, versioned snapshots behind the three price views. Source URLs stay in each row. */
@@ -14,9 +15,11 @@ export async function GET(request: NextRequest) {
     ? vehicleRead?.rows.reduce((latest, row) => row.observedAt > latest ? row.observedAt : latest, '') ?? ''
     : '2026-10-03';
   if (request.nextUrl.searchParams.get('formato') === 'csv') {
-    // Sin un plan, quinientas filas, y una columna `aviso` que lo dice.
-    const cut = freeCut(rows as Record<string, unknown>[]);
-    const note = cut.recortado ? freeCutNote(cut.total) : null;
+    // El tope es el del plan vigente (sin plan, quinientas filas), y una columna `aviso` que lo dice.
+    const descarga = await descargaDelPedido(request);
+    const cut = cortarPorPlan(rows as Record<string, unknown>[], descarga.politica, { orden: 'cabeza' });
+    const note = cut.nota;
+    descarga.anotar();
     const records: Record<string, unknown>[] = note ? cut.filas.map(row => ({ ...row, aviso: note })) : cut.filas;
     const columns = Object.keys(records[0] ?? {});
     const safe = (value: unknown) => {
@@ -29,7 +32,8 @@ export async function GET(request: NextRequest) {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': `attachment; filename="transporte-${dataset}-${observedAt || 'sin-datos'}.csv"`,
-        'Cache-Control': 'public, max-age=3600',
+        // El archivo cambia con la cookie del plan: una caché compartida le serviría el completo a quien no pagó.
+        'Cache-Control': 'private, no-store',
       },
     });
   }

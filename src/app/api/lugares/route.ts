@@ -1,4 +1,5 @@
-import { entitledPlan, recordUsage } from '@/lib/cuenta/servidor';
+import { descargaDelPedido } from '@/lib/descargas-plan-servidor';
+import { topeDe } from '@/lib/descargas-plan';
 import { HOUR_MS, admit, clientIp, remaining, reserve } from '@/lib/ip-limit';
 import { readPlaces } from '@/lib/places';
 import { FREE_MAP_PER_HOUR, FREE_MAP_PLACES_PER_HOUR, MAP_VIEW_CAP, SERVICES_PATH } from '@/lib/plans';
@@ -54,7 +55,8 @@ export async function GET(request: Request): Promise<Response> {
    * las setenta y dos mil fichas.
    */
   // Con un plan vigente el mapa no tiene el tope por hora, ni el de lugares, ni la puerta de «todos».
-  const subscriber = await entitledPlan(request);
+  const descarga = await descargaDelPedido(request);
+  const subscriber = descarga.politica.conPlan;
   const ip = clientIp(request);
   const admission = subscriber ? { ok: true, retryAfter: 0 } : admit('lugares', ip, FREE_MAP_PER_HOUR, HOUR_MS);
   /*
@@ -98,9 +100,10 @@ export async function GET(request: Request): Promise<Response> {
      * este tablero comparte servidor.
      */
     if (subscriber) {
-      const limit = todos ? (subscriber.plan.lugaresPorDescarga ?? ALL_PLACES_CAP) : MAP_VIEW_CAP;
+      const tope = topeDe(descarga.politica, 'lugares');
+      const limit = todos ? (Number.isFinite(tope) ? tope : ALL_PLACES_CAP) : MAP_VIEW_CAP;
       const { places, total } = await readPlaces(cities, families, limit);
-      if (todos) recordUsage(subscriber.customer.accountId, 'MAP');
+      if (todos) descarga.anotar('MAP');
       return jsonResponse(request, { places, total }, { headers: { 'Cache-Control': 'private, max-age=600' } });
     }
     // Reservado antes de esperar la base, en el mismo paso que la consulta del saldo.

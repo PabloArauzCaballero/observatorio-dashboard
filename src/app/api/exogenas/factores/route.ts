@@ -5,7 +5,8 @@ import {
   factorCsv,
   historyQuery,
 } from '@/lib/exogenous-factor-query';
-import { freeCut, freeCutNote } from '@/lib/plans';
+import { cortarPorPlan } from '@/lib/descargas-plan';
+import { descargaDelPedido } from '@/lib/descargas-plan-servidor';
 import { jsonResponse } from '@/lib/respond';
 export const dynamic = 'force-dynamic';
 export async function GET(request: Request): Promise<Response> {
@@ -24,9 +25,11 @@ export async function GET(request: Request): Promise<Response> {
     const result = await readFactorHistory(historyQuery(params), csv);
     if (!result) return Response.json({ error: 'Serie no encontrada.' }, { status: 404 });
     if (csv) {
-      // Sin un plan, los quinientos puntos más recientes, y el archivo lo avisa.
-      const cut = freeCut(result.points, 'cola');
-      const warnings = cut.recortado ? [freeCutNote(cut.total), ...result.warnings] : result.warnings;
+      // El tope es el del plan vigente (sin plan, los quinientos puntos más recientes), y el archivo lo avisa.
+      const descarga = await descargaDelPedido(request);
+      const cut = cortarPorPlan(result.points, descarga.politica, { orden: 'cola' });
+      const warnings = cut.nota ? [cut.nota, ...result.warnings] : result.warnings;
+      descarga.anotar();
       return new Response(factorCsv(result.series, cut.filas, result.asOf, warnings), {
         headers: {
           'Content-Type': 'text/csv; charset=utf-8',

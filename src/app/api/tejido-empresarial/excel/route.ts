@@ -1,7 +1,8 @@
 import { PassThrough, Readable } from 'node:stream';
 import { readBusinessDirectoryForExport } from '@/lib/business-directory';
 import { writeBusinessDirectoryWorkbook } from '@/lib/business-directory-workbook';
-import { FREE_ROW_CAP, freeCut, freeCutNote } from '@/lib/plans';
+import { cortarPorPlan } from '@/lib/descargas-plan';
+import { descargaDelPedido } from '@/lib/descargas-plan-servidor';
 import { isUnaffordableRead } from '@/lib/series';
 
 export const dynamic = 'force-dynamic';
@@ -21,9 +22,11 @@ export async function GET(request: Request): Promise<Response> {
       return Response.json({ error: 'La fuente no autoriza esta descarga' }, { status: 403 });
     }
 
-    // Sin un plan, quinientas empresas; la hoja de notas dice de cuántas.
-    const cut = freeCut(rows);
-    const note = cut.recortado ? freeCutNote(cut.total) : null;
+    // El tope es el del plan vigente (sin plan, quinientas empresas); la hoja de notas dice de cuántas.
+    const descarga = await descargaDelPedido(request);
+    const cut = cortarPorPlan(rows, descarga.politica, { orden: 'cabeza' });
+    const note = cut.nota;
+    descarga.anotar();
     const stream = new PassThrough();
     void writeBusinessDirectoryWorkbook(stream, cut.filas, note ? { ...meta, note: `${note} ${meta.note}` } : meta).catch(
       (error: unknown) => stream.destroy(error as Error),
@@ -32,7 +35,7 @@ export async function GET(request: Request): Promise<Response> {
     return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, {
       headers: {
         'Cache-Control': 'private, no-store',
-        'Content-Disposition': `attachment; filename="tejido-empresarial-${date}${note ? `-primeras-${FREE_ROW_CAP}` : ''}.xlsx"`,
+        'Content-Disposition': `attachment; filename="tejido-empresarial-${date}${note ? `-primeras-${cut.tope}` : ''}.xlsx"`,
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       },
     });

@@ -1,6 +1,7 @@
 import { readAbiNews } from '@/lib/abi-news';
 import { abiCsv, abiSelection } from '@/lib/abi-news-query';
-import { FREE_ROW_CAP, freeCut, freeCutNote } from '@/lib/plans';
+import { cortarPorPlan } from '@/lib/descargas-plan';
+import { descargaDelPedido } from '@/lib/descargas-plan-servidor';
 import { jsonResponse } from '@/lib/respond';
 
 export const dynamic = 'force-dynamic';
@@ -13,15 +14,17 @@ export async function GET(request: Request): Promise<Response> {
   if (format && !['csv', 'json'].includes(format)) return Response.json({ error: 'Formato inválido.' }, { status: 400 });
   try {
     const page = await readAbiNews(selection, Boolean(format));
-    // Las descargas, sin un plan, llevan quinientas noticias; la vista de la página no cambia.
-    const cut = format ? freeCut(page.articles) : null;
-    const note = cut?.recortado ? freeCutNote(cut.total) : null;
+    // Las descargas llevan el tope del plan vigente (sin plan, quinientas noticias); la vista de la página no cambia.
+    const descarga = format ? await descargaDelPedido(request) : null;
+    const cut = descarga ? cortarPorPlan(page.articles, descarga.politica, { orden: 'cabeza' }) : null;
+    const note = cut?.nota ?? null;
+    descarga?.anotar();
     if (format === 'csv') return new Response(abiCsv(cut?.filas ?? page.articles), { headers: {
       'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="noticias-abi.csv"',
       'Cache-Control': 'no-store', 'X-Total-Count': String(page.total),
-      ...(note ? { 'X-Plan-Limit': String(FREE_ROW_CAP) } : {}),
+      ...(note && cut ? { 'X-Plan-Limit': String(cut.tope) } : {}),
     } });
-    const body = format === 'json' && cut ? { ...page, articles: cut.filas, ...(note ? { plan_gratuito: { tope: FREE_ROW_CAP, aviso: note } } : {}) } : page;
+    const body = format === 'json' && cut ? { ...page, articles: cut.filas, ...(note && cut ? { plan_gratuito: { tope: cut.tope, plan: descarga?.politica.plan, aviso: note } } : {}) } : page;
     return jsonResponse(request, body, { headers: { 'Cache-Control': 'private, max-age=60',
       ...(format === 'json' ? { 'Content-Disposition': 'attachment; filename="noticias-abi.json"' } : {}) } });
   } catch (error) {
