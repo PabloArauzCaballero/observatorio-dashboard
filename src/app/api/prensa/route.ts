@@ -1,3 +1,5 @@
+import { puerta } from '@/lib/rodeo';
+import { RODEO } from '@/lib/rodeo-constantes';
 import { readPressCube, readPressPage } from '@/lib/series';
 
 /**
@@ -39,6 +41,18 @@ const pick = (value: string | null): string | undefined =>
 export async function GET(request: Request): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const search = pick(params.get('buscar'));
+  const offset = Math.max(0, Number(params.get('desde') ?? 0)) || 0;
+  /*
+   * Ver el archivo es libre; recorrerlo con un script, no. La primera página de
+   * cada selección es lo que pinta el panel; pasar de página es lo que hace quien
+   * lo recorre. Con un plan vigente no hay tope (`rodeo-constantes.ts`).
+   */
+  const gate = await puerta(request, RODEO.prensa, {
+    profunda: offset > 0,
+    filasEsperadas: PAGE_SIZE,
+  });
+  if (!gate.ok) return gate.response;
+  let served = 0;
   try {
     /*
      * A search changes the counts as well as the stories, and the panel cannot
@@ -58,13 +72,17 @@ export async function GET(request: Request): Promise<Response> {
         search,
       },
       PAGE_SIZE,
-      Math.max(0, Number(params.get('desde') ?? 0)) || 0,
+      offset,
     );
+    served = page.articles.length;
     return Response.json({ ...page, cube }, { headers: { 'cache-control': 'no-store' } });
   } catch (error) {
     return Response.json(
       { articles: [], total: 0, error: error instanceof Error ? error.message : 'sin respuesta' },
       { status: 500 },
     );
+  } finally {
+    // Lo que se reservó antes de leer se salda con lo que de verdad se sirvió.
+    gate.saldar(served);
   }
 }

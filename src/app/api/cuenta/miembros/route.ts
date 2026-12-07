@@ -8,6 +8,7 @@ import {
   customerFor,
   foreignOrigin,
   inviteMember,
+  linkOriginProblem,
   mailAccountLink,
   mailIsConfigured,
   publicSiteOrigin,
@@ -57,6 +58,11 @@ export async function POST(request: Request): Promise<Response> {
 
   // Sin correo no se puede entregar la invitación: es una propiedad del despliegue, no del correo escrito.
   if (!mailIsConfigured()) return refuse(503, 'NOT_CONFIGURED', INVITATION_NO_MAIL);
+  // Sin origen seguro el enlace de la invitación apuntaría a producción: se dice ANTES de pedir el token
+  // al núcleo (emitirlo anula el anterior y crea al miembro a medias).
+  if (linkOriginProblem()) {
+    return refuse(503, 'ORIGIN_NOT_CONFIGURED', 'No se puede invitar desde este entorno: falta configurar la dirección pública del sitio.');
+  }
 
   const result = await inviteMember(customer.accountId, datos.value.email, datos.value.fullName, maximo);
   if (!result.ok) {

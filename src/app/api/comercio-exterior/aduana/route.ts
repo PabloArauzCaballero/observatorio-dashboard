@@ -1,4 +1,6 @@
 import { jsonResponse } from '@/lib/respond';
+import { puerta } from '@/lib/rodeo';
+import { RODEO } from '@/lib/rodeo-constantes';
 import { isUnaffordableRead } from '@/lib/series';
 import { readTradeViews } from '@/lib/trade-records';
 import type { ViewSpec } from '@/lib/trade-records';
@@ -41,8 +43,22 @@ export async function GET(request: Request): Promise<Response> {
   const query = parseQuery(params);
   const specs = viewsOf(params.get('views'));
   if (!specs.length) return Response.json({ error: 'Falta views' }, { status: 400 });
+  /*
+   * Explorar es libre: cada cambio de filtro lanza varios pedidos. Se frena el
+   * ritmo de quien llama sin parar y el volumen que se lleva: se reservan las
+   * filas que podrían servirse (la suma de lo que pide cada vista) y al terminar
+   * se salda lo servido (`rodeo-constantes.ts` calibra las cifras sobre lo que
+   * carga el panel). Con un plan vigente no hay tope, y con llave está
+   * `/api/v1/aduana`.
+   */
+  const gate = await puerta(request, RODEO.aduana, {
+    filasEsperadas: specs.reduce((suma, spec) => suma + spec.limit, 0),
+  });
+  if (!gate.ok) return gate.response;
+  let served = 0;
   try {
     const views = await readTradeViews(query, specs);
+    served = Object.values(views).reduce((suma, view) => suma + view.items.length, 0);
     return jsonResponse(
       request,
       { query, views },
@@ -55,5 +71,8 @@ export async function GET(request: Request): Promise<Response> {
       { error: 'No se pudo leer la base aduanera' },
       { status: isUnaffordableRead(error) ? 503 : 500 },
     );
+  } finally {
+    // Lo reservado antes de leer se salda con lo que de verdad se sirvió.
+    gate.saldar(served);
   }
 }
