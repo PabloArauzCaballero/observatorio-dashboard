@@ -160,20 +160,31 @@ export const FILAS_JSON_SIN_PUERTA = FREE_ROW_CAP;
 
 type Registro = Record<string, unknown>;
 const esRegistro = (valor: unknown): valor is Registro => typeof valor === 'object' && valor !== null && !Array.isArray(valor);
-const esTabla = (valor: unknown): valor is Registro[] => Array.isArray(valor) && valor.length > 0 && valor.every(esRegistro);
+/**
+ * Una «tabla» es un arreglo con al menos un objeto o un arreglo adentro: sus
+ * elementos son filas, también los que no lo son (un `null` suelto en medio de
+ * 2.000 objetos no la convierte en «no tabla» con cero filas). Un arreglo solo de
+ * textos, números o booleanos (una lista de años, de etiquetas) no es una tabla.
+ */
+const esTabla = (valor: unknown): valor is unknown[] =>
+  Array.isArray(valor) && valor.some((elemento) => esRegistro(elemento) || Array.isArray(elemento));
 
 /**
  * Recorre un JSON y deja pasar a lo más `tope` filas en total. Una «tabla» es
- * un arreglo de objetos, en cualquier nivel; las filas se cuentan en el orden
- * del documento y las que no caben se descartan (cabeza, como el CSV). Lo que
- * no es tabla (textos, números, arreglos de textos) pasa intacto.
+ * un arreglo de objetos, de arreglos o mezclado (ver `esTabla`), en cualquier
+ * nivel, también dentro de las filas de otra tabla; las filas se cuentan en el
+ * orden del documento y las que no caben se descartan (cabeza, como el CSV): las
+ * subtablas de una fila descartada cuentan en el total aunque no se sirvan. Lo
+ * que no es tabla (textos, números, arreglos de textos) pasa intacto.
  */
 function recorrerFilas(valor: unknown, restante: { n: number }, contadas: { n: number }): unknown {
   if (esTabla(valor)) {
     contadas.n += valor.length;
     const entran = Math.max(0, Math.min(valor.length, restante.n));
     restante.n -= entran;
-    return valor.slice(0, entran);
+    const servidas = valor.slice(0, entran).map((fila) => recorrerFilas(fila, restante, contadas));
+    for (const fila of valor.slice(entran)) recorrerFilas(fila, { n: 0 }, contadas);
+    return servidas;
   }
   if (Array.isArray(valor)) return valor.map((elemento) => recorrerFilas(elemento, restante, contadas));
   if (esRegistro(valor)) {

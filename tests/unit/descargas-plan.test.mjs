@@ -367,6 +367,72 @@ test('JSON con varias tablas: se cuenta y se corta con el mismo criterio de plan
   assert.equal(pago.servidas, 600);
 });
 
+test('contarFilasJson cuenta como filas los arreglos mixtos, los de arreglos y las subtablas de una fila', () => {
+  // Un null suelto en medio de 2.000 objetos no la vuelve «no tabla» con cero filas.
+  const mixto = [...filas(1_000), null, ...filas(1_000)];
+  assert.equal(politica.contarFilasJson({ datos: mixto }), 2_001);
+  assert.equal(politica.contarFilasJson({ datos: filas(2_000) }), 2_000, 'el caso de siempre no cambia');
+  // Arreglo de arreglos (series [fecha, valor]): cada elemento es una fila.
+  const pares = Array.from({ length: 700 }, (_, i) => [2000 + i, i * 2]);
+  assert.equal(politica.contarFilasJson({ serie: pares }), 700);
+  // Lo que no tiene ni un objeto ni un arreglo adentro no es tabla: listas de textos, de años, vacías.
+  assert.equal(politica.contarFilasJson({ a: ['x', 'y'], b: [1, 2, 3], c: [], d: [null, true] }), 0);
+  // Diez filas con una subtabla de cien cada una son 1.010 filas, no 10.
+  const anidada = Array.from({ length: 10 }, (_, i) => ({ id: i, detalle: filas(100) }));
+  assert.equal(politica.contarFilasJson({ tabla: anidada }), 1_010);
+  assert.ok(politica.contarFilasJson({ tabla: anidada }) > politica.FILAS_JSON_SIN_PUERTA, 'pasa del tope sin puerta y se trata como archivo');
+
+  // El corte respeta el mismo tope: 10 filas + 490 de subtablas, y las subtablas de las filas servidas se recortan.
+  const corte = politica.cortarJsonPorPlan({ tabla: anidada }, politicaDeDescarga(null));
+  assert.equal(corte.total, 1_010);
+  assert.equal(corte.servidas, 500);
+  assert.equal(corte.recortado, true);
+  assert.equal(corte.documento.tabla.length, 10);
+  const servidasEnSubtablas = corte.documento.tabla.reduce((suma, fila) => suma + fila.detalle.length, 0);
+  assert.equal(10 + servidasEnSubtablas, 500);
+  // Una fila descartada por el tope no se sirve, pero sus subtablas siguen contando en el total.
+  const larga = Array.from({ length: 600 }, (_, i) => ({ id: i, detalle: filas(2) }));
+  const corte2 = politica.cortarJsonPorPlan({ tabla: larga }, politicaDeDescarga(null));
+  assert.equal(corte2.total, 600 + 1_200);
+  assert.equal(corte2.documento.tabla.length, 500);
+});
+
+test('un dato vivo más grande que el snapshot (lo que CI no ve) se detecta y se corta: los conjuntos reales, estirados al triple', async () => {
+  const { readFileSync } = await import('node:fs');
+  const leerDatos = (nombre) => JSON.parse(readFileSync(new URL(`../../src/data/${nombre}.json`, import.meta.url), 'utf8'));
+  // Lo que `readAutomotiveStudy`/`readVehiclePrices` devolverian desde la base si el catalogo creciera: mismas formas, mas filas.
+  const triple = (valor) => {
+    if (Array.isArray(valor)) {
+      const hijos = valor.map(triple);
+      return valor.some((e) => typeof e === 'object' && e !== null) ? [...hijos, ...hijos, ...hijos] : hijos;
+    }
+    if (typeof valor === 'object' && valor !== null) return Object.fromEntries(Object.entries(valor).map(([k, v]) => [k, triple(v)]));
+    return valor;
+  };
+  const conjuntos = {
+    estudio: { study: leerDatos('automotive-study'), catalogOrigin: 'core' },
+    carburantes: leerDatos('fuel-prices'),
+    pasajes: leerDatos('passenger-fares'),
+  };
+  for (const [nombre, real] of Object.entries(conjuntos)) {
+    const hoy = politica.contarFilasJson(real);
+    const vivo = triple(real);
+    const n = politica.contarFilasJson(vivo);
+    assert.ok(n >= 2 * hoy, `${nombre}: ${hoy} filas hoy, ${n} estirado`);
+    const corte = politica.cortarJsonPorPlan(vivo, politicaDeDescarga(null));
+    const pasa = n > politica.FILAS_JSON_SIN_PUERTA;
+    assert.equal(corte.recortado, pasa, `${nombre}: ${n} filas vs tope ${politica.FILAS_JSON_SIN_PUERTA}`);
+    if (pasa) {
+      assert.equal(corte.servidas, politica.FILAS_JSON_SIN_PUERTA, nombre);
+      assert.equal(politica.contarFilasJson(corte.documento), politica.FILAS_JSON_SIN_PUERTA, `${nombre}: el documento servido lleva exactamente el tope`);
+      assert.match(corte.nota, /Archivo recortado/u, nombre);
+    }
+    // La forma se conserva: un arreglo sigue siendo arreglo y un objeto trae las mismas claves, con o sin recorte.
+    if (Array.isArray(vivo)) assert.ok(Array.isArray(corte.documento), nombre);
+    else assert.deepEqual(Object.keys(corte.documento), Object.keys(vivo), nombre);
+  }
+});
+
 test('los datos reales de transporte caben bajo el tope: la página no cambia con la guarda de tamaño', async () => {
   const { readFileSync } = await import('node:fs');
   const leerDatos = (nombre) => JSON.parse(readFileSync(new URL(`../../src/data/${nombre}.json`, import.meta.url), 'utf8'));
