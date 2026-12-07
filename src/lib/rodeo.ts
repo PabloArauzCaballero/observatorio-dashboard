@@ -155,7 +155,8 @@ export function reservarPresupuestoDelMapa(
       ok: false,
       response: respuestaRodeo(
         'filas',
-        waitFor('lugares-filas', ip, FREE_MAP_PLACES_PER_HOUR, HOUR_MS, FREE_ROW_CAP),
+        // Basta con que quede UNA fila: con menos de `FREE_ROW_CAP` la ruta sirve lo que hay.
+        waitFor('lugares-filas', ip, FREE_MAP_PLACES_PER_HOUR, HOUR_MS, 1),
         { maximo: FREE_MAP_PLACES_PER_HOUR, ventana: 'hora' },
         request,
       ),
