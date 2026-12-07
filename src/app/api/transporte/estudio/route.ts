@@ -1,10 +1,17 @@
 import { readAutomotiveStudy } from '@/lib/automotive-study';
-import { cortarPorPlan } from '@/lib/descargas-plan';
-import { descargaDelPedido } from '@/lib/descargas-plan-servidor';
+import { conTopeDePuerta, cortarPorPlan } from '@/lib/descargas-plan';
+import { descargaDeAbono } from '@/lib/descargas-plan-servidor';
+import { puertaDeDescarga } from '@/lib/rodeo';
+import { RODEO } from '@/lib/rodeo-constantes';
 
 export async function GET(request: Request) {
-  const payload = await readAutomotiveStudy();
   const params = new URL(request.url).searchParams;
+  // Solo la DESCARGA pasa por la puerta (sin plan, un tope por dirección); la vista de la página sigue libre.
+  const gate = params.get('formato') === 'csv' ? await puertaDeDescarga(request, RODEO.transporteEstudio) : null;
+  if (gate && !gate.ok) return gate.response;
+  let served = 0;
+  try {
+  const payload = await readAutomotiveStudy();
   const name = params.get('conjunto') ?? 'offers';
   const datasets: Record<string, unknown[]> = {
     offers: payload.study.offers, dealers: payload.study.dealers,
@@ -15,9 +22,10 @@ export async function GET(request: Request) {
     const all = datasets[name] as Record<string, unknown>[] | undefined;
     if (!all) return Response.json({ error: 'Conjunto desconocido' }, { status: 400 });
     // El tope es el del plan vigente (sin plan, quinientas filas), y una columna `aviso` que lo dice.
-    const descarga = await descargaDelPedido(request);
-    const cut = cortarPorPlan(all, descarga.politica, { orden: 'cabeza' });
+    const descarga = descargaDeAbono(gate?.suscriptor ?? null);
+    const cut = cortarPorPlan(all, conTopeDePuerta(descarga.politica, gate?.tope ?? null), { orden: 'cabeza' });
     const note = cut.nota;
+    served = cut.filas.length;
     descarga.anotar();
     const rows: Record<string, unknown>[] = note ? cut.filas.map(row => ({ ...row, aviso: note })) : cut.filas;
     const columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
@@ -32,4 +40,8 @@ export async function GET(request: Request) {
     });
   }
   return Response.json(payload, { headers: { 'Cache-Control': 'public, max-age=300' } });
+  } finally {
+    // Lo reservado antes de leer se salda con lo que de verdad se sirvió (nada si falló).
+    gate?.saldar(served);
+  }
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { reportExport } from '@/lib/admin/telemetry';
 import { entitledPlan } from '@/lib/cuenta/servidor';
-import { cortarPorPlan } from '@/lib/descargas-plan';
+import { conTopeDePuerta, cortarPorPlan } from '@/lib/descargas-plan';
 import { descargaDeAbono } from '@/lib/descargas-plan-servidor';
 import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
 import { FREE_ROW_CAP, SERVICES_PATH, miles } from '@/lib/plans';
@@ -608,9 +608,7 @@ export async function GET(request: Request): Promise<Response> {
     const descarga = descargaDeAbono(subscriber);
     // Quien no tiene plan se lleva lo que le dejó la puerta (quinientas o lo que quede de su hora);
     // con un plan manda `plans.ts`, por la política de descargas.
-    const politica = subscriber
-      ? descarga.politica
-      : { ...descarga.politica, filasPorArchivo: freeCap, lugaresPorDescarga: freeCap };
+    const politica = conTopeDePuerta(descarga.politica, gate.tope);
     const cut = cortarPorPlan(everything, politica, {
       tipo: dataset === 'lugares' ? 'lugares' : 'filas',
     });
