@@ -19,6 +19,17 @@ import {
 } from '../cuenta/origen';
 import { parseOperators } from './operators-puro';
 
+/** El nombre de host (sin esquema, puerto ni ruta, en minúsculas) de un host o un origen; '' si no hay. */
+function hostnameOf(value: string | undefined): string {
+  const text = value?.split(',')[0]?.trim();
+  if (!text) return '';
+  try {
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//iu.test(text) ? text : `https://${text}`).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 export type ConfigLevel = 'error' | 'warn' | 'info';
 
 export interface ConfigFinding {
@@ -220,6 +231,22 @@ export function checkEnvironment(env: ConfigEnv, probes: ConfigProbes = {}): Con
       'info',
       `El origen sale de ${resolved.source} (${resolved.origin}); el nombre canónico es SITE_ORIGIN, que se lee al arrancar y no se congela en el build.`,
     );
+  }
+  // El origen de los enlaces de cliente NO puede ser el del portal: el
+  // middleware manda todo lo que no es del portal a /admin/login, así que el
+  // cliente que abre su enlace de activación o recuperación (o el /cuenta al que
+  // lo lleva el formulario) caería en el formulario de operadores.
+  if (resolved.source !== 'default' && resolved.source !== 'request') {
+    const siteHost = hostnameOf(resolved.origin);
+    const portalHost = hostnameOf(env.ADMIN_HOST);
+    const portalOriginHost = hostnameOf(env.ADMIN_PUBLIC_ORIGIN);
+    if (siteHost && (siteHost === portalHost || siteHost === portalOriginHost)) {
+      add(
+        'origin-is-portal',
+        'error',
+        `El origen de los enlaces (${resolved.source}) tiene el mismo host que el portal (ADMIN_HOST o ADMIN_PUBLIC_ORIGIN): los enlaces de cliente saldrían al portal y rebotarían al login de operadores. Fijar SITE_ORIGIN con la dirección pública del sitio, distinta de la del portal, y reiniciar.`,
+      );
+    }
   }
   if (has(env.ADMIN_HOST) && !has(env.ADMIN_PUBLIC_ORIGIN)) {
     add(

@@ -427,48 +427,119 @@ test('contadores: las identidades que no son direcciones no reciben presupuesto 
   }
 });
 
-test('contadores: un prefijo que intenta llenar el mapa no deja fuera a los clientes de otros prefijos', () => {
+test('contadores: 5.000 direcciones de un mismo /64 con límite 10 admiten EXACTAMENTE 10 y los demás /64 no se afectan (reloj falso)', () => {
   mock.timers.enable({ apis: ['Date'], now: 1_800_650_000_000 });
   try {
     // Medio mapa de otras redes, activas y con pocos pedidos.
     llenar('t-prefijo', 5_000, 3);
-    // Un atacante con un /64 IPv6 presenta 5.000 direcciones, una vez cada una.
+    const antes = tamanosDeContadores()['pedidos:t-prefijo'];
+    // Quien controla un /64 rota 5.000 direcciones, una vez cada una, con límite 10.
     let admitidas = 0;
     for (let i = 0; i < 5_000; i += 1) {
-      if (admit('t-prefijo', `2001:db8:abcd:12::${i.toString(16)}`, 3, HORA_MS).ok) admitidas += 1;
+      if (admit('t-prefijo-64', `2001:db8:abcd:12::${i.toString(16)}`, 10, HORA_MS).ok) admitidas += 1;
     }
-    // Obtiene su cuota de claves (256) y lo que deja el contador de su prefijo (16×3), nada más.
-    assert.equal(admitidas, CUOTA_POR_PREFIJO + ESCALA_PREFIJO * 3);
-    assert.ok(tamanosDeContadores()['pedidos:t-prefijo'] <= 5_000 + CUOTA_POR_PREFIJO + 1);
-    // Un cliente de otra red entra con su propio contador: tres pedidos sí, el cuarto no.
-    for (const otra of ['203.0.113.7', '2001:db8:9999:1::5']) {
-      for (let i = 0; i < 3; i += 1) assert.equal(admit('t-prefijo', otra, 3, HORA_MS).ok, true, `${otra} pedido ${i + 1}`);
-      assert.equal(admit('t-prefijo', otra, 3, HORA_MS).ok, false, `${otra} tope propio`);
+    assert.equal(admitidas, 10, 'el /64 es la identidad del cupo de ritmo');
+    // Y la memoria: UNA sola entrada para el /64, no 5.000.
+    assert.equal(tamanosDeContadores()['pedidos:t-prefijo-64'], 1);
+    // Con las direcciones escritas de otras formas del mismo /64 pasa lo mismo (mayúsculas, ceros, otra cola).
+    for (const igual of ['2001:DB8:abcd:0012:ffff:0:0:2', '2001:db8:abcd:12:1:2:3:4', '2001:db8:abcd:12::']) {
+      assert.equal(admit('t-prefijo-64', igual, 10, HORA_MS).ok, false, igual);
     }
-    // Una dirección del atacante que ya estaba en su límite sigue bloqueada, no se desaloja.
-    const fija = '2001:db8:abcd:99::1';
-    for (let i = 0; i < 3; i += 1) assert.equal(admit('t-prefijo', fija, 3, HORA_MS).ok, true);
-    for (let i = 0; i < 300; i += 1) admit('t-prefijo', `2001:db8:abcd:99::${(0x1000 + i).toString(16)}`, 3, HORA_MS);
-    assert.equal(admit('t-prefijo', fija, 3, HORA_MS).ok, false, 'la bloqueada sigue bloqueada');
+    // Otro /64 y una IPv4 no se afectan: cada uno tiene su cupo completo, y su propio tope.
+    for (const otra of ['2001:db8:abcd:13::1', '2001:db8:9999:1::5', '203.0.113.7', '203.0.113.8']) {
+      for (let i = 0; i < 10; i += 1) assert.equal(admit('t-prefijo-64', otra, 10, HORA_MS).ok, true, `${otra} pedido ${i + 1}`);
+      assert.equal(admit('t-prefijo-64', otra, 10, HORA_MS).ok, false, `${otra} tope propio`);
+    }
+    // Las IPv4 siguen por dirección: dos direcciones de un mismo /24 NO comparten cupo.
+    assert.equal(admit('t-prefijo-64', '203.0.113.9', 10, HORA_MS).ok, true);
+    // El contador del otro nombre, con 5.000 direcciones de otras redes, no se tocó.
+    assert.equal(tamanosDeContadores()['pedidos:t-prefijo'], antes);
   } finally {
     mock.timers.reset();
   }
 });
 
-test('contadores: al vencer las claves de un prefijo lleno, sus direcciones vuelven a tener contador propio (reloj falso)', () => {
+test('contadores de filas: un /64 comparte UN presupuesto de filas, también al rotar direcciones (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_800_655_000_000 });
+  try {
+    // Presupuesto de 100 filas por hora; quien rota 5.000 direcciones del /64 pide 10 cada vez.
+    let servidas = 0;
+    for (let i = 0; i < 5_000; i += 1) {
+      const ip = `2001:db8:abcd:12::${i.toString(16)}`;
+      const quedan = remaining('t-filas-64', ip, 100, HORA_MS);
+      const pide = Math.min(10, quedan);
+      if (pide <= 0) continue;
+      reserve('t-filas-64', ip, pide, HORA_MS).saldar(pide);
+      servidas += pide;
+    }
+    assert.equal(servidas, 100, 'el /64 entero se lleva un solo presupuesto');
+    assert.equal(tamanosDeContadores()['filas:t-filas-64'], 1);
+    // Otro /64 conserva el suyo entero.
+    assert.equal(remaining('t-filas-64', '2001:db8:abcd:13::1', 100, HORA_MS), 100);
+    // Y la espera la mide el mismo contador del /64, no una dirección «nueva».
+    assert.ok(waitFor('t-filas-64', '2001:db8:abcd:12::dead', 100, HORA_MS, 1) >= 1);
+    // Pasada la ventana el /64 recupera su presupuesto.
+    mock.timers.tick(HORA_MS + 1_000);
+    assert.equal(remaining('t-filas-64', '2001:db8:abcd:12::beef', 100, HORA_MS), 100);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: una LAN legítima detrás de un /64 comparte el cupo (costo documentado), la IPv4 mapeada cuenta como IPv4 (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_800_656_000_000 });
+  try {
+    // Tres equipos de la misma LAN IPv6 (mismo /64): el cupo de 3 es de todos juntos.
+    const equipos = ['2001:db8:5:5::10', '2001:db8:5:5::11', '2001:db8:5:5::12'];
+    for (const ip of equipos) assert.equal(admit('t-lan', ip, 3, HORA_MS).ok, true);
+    for (const ip of equipos) assert.equal(admit('t-lan', ip, 3, HORA_MS).ok, false);
+    // IPv4 mapeada en IPv6: se trata como la IPv4 (por dirección), no como un /64 del prefijo ::ffff:0:0.
+    assert.equal(admit('t-lan', '::ffff:203.0.113.20', 1, HORA_MS).ok, true);
+    assert.equal(admit('t-lan', '::ffff:203.0.113.21', 1, HORA_MS).ok, true);
+    assert.equal(admit('t-lan', '::ffff:203.0.113.20', 1, HORA_MS).ok, false);
+    // Las identidades que no son direcciones (hash de correo, 'sin-ip') no cambian de clave.
+    const hash = claveCompuesta('a@ejemplo.bo');
+    assert.equal(admit('t-lan', hash, 1, HORA_MS).ok, true);
+    assert.equal(admit('t-lan', hash, 1, HORA_MS).ok, false);
+    assert.equal(admit('t-lan', 'sin-ip', 1, HORA_MS).ok, true);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: con el mapa lleno, 5.000 direcciones de un /64 no desplazan a nadie ni se salen del cupo del /64 (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_800_657_000_000 });
+  try {
+    llenar('t-prefijo-lleno', MAX_CLAVES_POR_CONTADOR - 1, 3);
+    let admitidas = 0;
+    for (let i = 0; i < 5_000; i += 1) {
+      if (admit('t-prefijo-lleno', `2001:db8:abcd:12::${i.toString(16)}`, 3, HORA_MS).ok) admitidas += 1;
+    }
+    assert.equal(admitidas, 3);
+    assert.ok(tamanosDeContadores()['pedidos:t-prefijo-lleno'] <= MAX_CLAVES_POR_CONTADOR);
+    // Un cliente de otra red entra con su cupo completo.
+    for (let i = 0; i < 3; i += 1) assert.equal(admit('t-prefijo-lleno', '2001:db8:9999:1::5', 3, HORA_MS).ok, true);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: tras vencer la ventana, el /64 recupera su cupo y sigue siendo una sola entrada (reloj falso)', () => {
   mock.timers.enable({ apis: ['Date'], now: 1_800_660_000_000 });
   try {
-    for (let i = 0; i < CUOTA_POR_PREFIJO + 10; i += 1) admit('t-prefijo-vence', `2001:db8:1:2::${i.toString(16)}`, 3, HORA_MS);
+    for (let i = 0; i < 300; i += 1) admit('t-prefijo-vence', `2001:db8:1:2::${i.toString(16)}`, 3, HORA_MS);
     mock.timers.tick(HORA_MS + 1_000);
     const nueva = '2001:db8:1:2::ffff';
     for (let i = 0; i < 3; i += 1) assert.equal(admit('t-prefijo-vence', nueva, 3, HORA_MS).ok, true);
-    assert.equal(admit('t-prefijo-vence', nueva, 3, HORA_MS).ok, false, 'contador propio, no el del prefijo');
+    assert.equal(admit('t-prefijo-vence', nueva, 3, HORA_MS).ok, false);
+    assert.equal(tamanosDeContadores()['pedidos:t-prefijo-vence'], 1);
   } finally {
     mock.timers.reset();
   }
 });
 
 test('contadores: el prefijo de red agrupa IPv4 por /24 e IPv6 por /64 y no inventa prefijos', () => {
+  assert.ok(CUOTA_POR_PREFIJO >= 256, 'la cuota por prefijo no baja de los hosts de un /24 (nunca se activa con direcciones reales)');
   assert.equal(prefijoDe('203.0.113.7'), '4:203.0.113');
   assert.equal(prefijoDe('203.0.113.200'), '4:203.0.113');
   assert.equal(prefijoDe('::ffff:203.0.113.9'), '4:203.0.113');
@@ -926,6 +997,30 @@ test('contadores: con más claves llenas que las que mira una búsqueda, el curs
     for (let n = 0; n < 100; n += 1) if (!admit(N, `192.0.2.${n + 1}`, 3, HORA_MS).ok) rechazados += 1;
     assert.ok(rechazados <= 1, `rechazó ${rechazados} de 100 clientes nuevos`);
     for (const ip of llenas) assert.equal(admit(N, ip, 3, HORA_MS).ok, false);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: el cursor falla cerrado de forma APROXIMADA: con k llenas al frente, los primeros ceil(k/128) nuevos caen al desborde (medido, reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_801_150_000_000 });
+  try {
+    /** `k` llenas al frente (3 de 3), `bajo` con un pedido detrás, y 400 clientes nuevos con límite 3. */
+    const medir = (nombre, k, bajo) => {
+      for (let i = 0; i < k; i += 1) for (let j = 0; j < 3; j += 1) admit(nombre, dirDe(i), 3, HORA_MS);
+      for (let i = 0; i < bajo; i += 1) admit(nombre, dirDe(20_000 + i), 3, HORA_MS);
+      let admitidos = 0;
+      for (let n = 0; n < 400; n += 1) if (admit(nombre, dirDe(60_000 + n), 3, HORA_MS).ok) admitidos += 1;
+      return admitidos;
+    };
+    // 5.000 llenas al frente y 5.000 bajo detrás: hay miles de desalojables y aun así los primeros
+    // ceil(5000/128) = 40 nuevos caen al desborde (que admite 8 cubos × 3 = 24 pedidos): 15 rechazados, 385 admitidos.
+    assert.equal(medir('t-cursor-a', 5_000, 5_000), 385);
+    // 9.000 llenas al frente: 71 nuevos caen al desborde antes de dar la vuelta; 46 rechazados, 354 admitidos.
+    assert.equal(medir('t-cursor-b', 9_000, 1_000), 354);
+    // Con pocas llenas (300 al frente de un mapa casi lleno) la vuelta es corta (3 nuevos al desborde, que
+    // admite 24): los 400 entran.
+    assert.equal(medir('t-cursor-j', 300, 9_700), 400);
   } finally {
     mock.timers.reset();
   }

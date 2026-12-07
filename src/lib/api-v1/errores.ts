@@ -15,6 +15,7 @@ export const EXPOSED_HEADERS = [
   'X-Siguiente',
   'X-Tope-Lugares',
   'X-Lectura-Truncada',
+  'X-Aviso-Ciudad',
 ] as const;
 
 /** Permitir `GET` desde cualquier origen con la llave en `Authorization`. */

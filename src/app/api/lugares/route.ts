@@ -116,7 +116,10 @@ export async function GET(request: Request): Promise<Response> {
       const limit = todos ? (Number.isFinite(tope) ? tope : ALL_PLACES_CAP) : MAP_VIEW_CAP;
       const { places, total } = await readPlaces(cities, families, limit);
       if (todos) descarga.anotar('MAP');
-      return jsonResponse(request, { places, total }, { headers: { 'Cache-Control': 'private, max-age=600' } });
+      // «Todos» llega a 100.000 lugares y solo es de quien tiene plan: el navegador no lo guarda, para que
+      // quien cierre sesión en un equipo compartido no lo reciba de la caché. La vista del mapa (la misma
+      // que ve quien no tiene plan) sí se sostiene diez minutos.
+      return jsonResponse(request, { places, total }, { headers: { 'Cache-Control': todos ? 'private, no-store' : 'private, max-age=600' } });
     }
     // Reservado antes de esperar la base, en el mismo paso que la consulta del saldo.
     const tope = Math.min(MAP_VIEW_CAP, presupuesto);

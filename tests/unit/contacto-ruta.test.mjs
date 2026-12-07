@@ -151,6 +151,23 @@ test('ana@gmail.com. (punto final), a.na@gmail.com y ana+x@googlemail.com son UN
   assert.equal(alBuzon.length, 2, `dos acuses a un mismo buzón y el resto cortado: ${alBuzon.map((c) => c.para).join(', ')}`);
 });
 
+test('dos correos que comparten los primeros 64 caracteres son DOS buzones: cada uno conserva sus dos acuses', async () => {
+  // Largos a propósito: con el correo en claro como clave, `ip-limit` la recorta a 64 y los dos compartirían contador.
+  const prefijo = `persona@${'a'.repeat(56)}`; // 64 caracteres exactos
+  const uno = `${prefijo}.empresa-uno.bo`;
+  const otro = `${prefijo}.empresa-dos.bo`;
+  assert.equal(uno.slice(0, 64), otro.slice(0, 64));
+  assert.notEqual(uno, otro);
+  await pedir(uno);
+  await pedir(otro);
+  await pedir(uno);
+  await pedir(otro);
+  assert.equal(acusesA(uno).length, 2, 'el primer buzón recibe sus dos acuses');
+  assert.equal(acusesA(otro).length, 2, 'el segundo no comparte el contador del primero');
+  await pedir(uno);
+  assert.equal(acusesA(uno).length, 2, 'y el tercero del mismo buzón sí se corta');
+});
+
 test('el aviso al operador tiene tope por hora: pasado el tope sale UN resumen y los pedidos se siguen aceptando', async () => {
   const respuestas = [];
   for (let i = 0; i < 34; i += 1) respuestas.push(await pedir(`persona${i}@empresa.com.bo`));

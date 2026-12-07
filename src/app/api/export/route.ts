@@ -701,7 +701,7 @@ export async function GET(request: Request): Promise<Response> {
     });
     return new Response('No fue posible leer los datos.\n', {
       status: 503,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Export-Request': requestId },
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Export-Request': requestId, 'Cache-Control': 'no-store' },
     });
   } finally {
     // Lo reservado antes de leer se salda con lo que de verdad se sirvió.

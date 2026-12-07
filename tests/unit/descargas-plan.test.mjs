@@ -316,3 +316,69 @@ test('invalidar con una respuesta en vuelo: la de la sesión anterior se descart
   assert.equal((await primera).plan, 'gratis');
   assert.equal(almacen.leer(), 'gratis');
 });
+
+test('invalidar con un menú montado: se vuelve a preguntar solo y el menú recibe la etiqueta del plan nuevo', async () => {
+  const red = redFalsa([{ cuerpo: { plan: 'profesional' } }, { cuerpo: { plan: 'gratis' } }]);
+  const almacen = cliente.crearAlmacenDePlan(red.leer);
+  const vistos = [];
+  almacen.suscribir(() => vistos.push(etiquetaDeTope(almacen.politica())));
+  await almacen.obtener();
+  assert.match(vistos.at(-1), /completa/u, 'con la sesión de Profesional el menú lo dice');
+  almacen.invalidar(); // la persona salió; NADIE vuelve a montar un menú
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(red.pedidos.length, 2, 'preguntó sin que otro menú se montara');
+  assert.equal(almacen.leer(), 'gratis');
+  assert.match(vistos.at(-1), /hasta 500 filas · con plan, más/u);
+  assert.doesNotMatch(vistos.at(-1), /completa/u, 'ya no promete el archivo completo');
+});
+
+test('invalidar sin ningún menú montado no hace ninguna llamada: la próxima consulta pregunta', async () => {
+  const red = redFalsa([{ cuerpo: { plan: 'analista' } }, { cuerpo: { plan: 'gratis' } }]);
+  const almacen = cliente.crearAlmacenDePlan(red.leer);
+  await almacen.obtener();
+  almacen.invalidar();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(red.pedidos.length, 1, 'sin suscriptores no se gasta una llamada');
+  assert.equal((await almacen.obtener()).plan, 'gratis');
+  assert.equal(red.pedidos.length, 2);
+});
+
+test('JSON con varias tablas: se cuenta y se corta con el mismo criterio de plan que el CSV', () => {
+  const documento = {
+    study: { offers: filas(300), dealers: filas(300), sources: ['a', 'b'], observedAt: '2026-12-01', vacia: [] },
+    catalogOrigin: 'snapshot',
+  };
+  assert.equal(politica.contarFilasJson(documento), 600, 'los arreglos de textos y los vacíos no son filas');
+  assert.equal(politica.FILAS_JSON_SIN_PUERTA, FREE_ROW_CAP);
+  const gratis = politica.cortarJsonPorPlan(documento, politicaDeDescarga(null));
+  assert.equal(gratis.recortado, true);
+  assert.equal(gratis.total, 600);
+  assert.equal(gratis.servidas, 500);
+  assert.equal(gratis.documento.study.offers.length, 300, 'la primera tabla entra entera');
+  assert.equal(gratis.documento.study.dealers.length, 200, 'la segunda, hasta completar el tope');
+  assert.deepEqual(gratis.documento.study.sources, ['a', 'b'], 'lo que no es tabla pasa intacto');
+  assert.equal(gratis.documento.study.observedAt, '2026-12-01');
+  assert.match(gratis.nota, /Archivo recortado: 500 de 600 filas/u);
+  assert.equal(documento.study.dealers.length, 300, 'no muta el original');
+  const pago = politica.cortarJsonPorPlan(documento, politicaDeDescarga('analista'));
+  assert.equal(pago.recortado, false);
+  assert.equal(pago.nota, null);
+  assert.equal(pago.servidas, 600);
+});
+
+test('los datos reales de transporte caben bajo el tope: la página no cambia con la guarda de tamaño', async () => {
+  const { readFileSync } = await import('node:fs');
+  const leerDatos = (nombre) => JSON.parse(readFileSync(new URL(`../../src/data/${nombre}.json`, import.meta.url), 'utf8'));
+  const estudio = leerDatos('automotive-study');
+  const conjuntos = {
+    'estudio (study + catalogOrigin)': { study: estudio, catalogOrigin: 'snapshot' },
+    carburantes: leerDatos('fuel-prices'),
+    pasajes: leerDatos('passenger-fares'),
+    vehiculos: leerDatos('vehicle-prices'),
+  };
+  for (const [nombre, datos] of Object.entries(conjuntos)) {
+    const n = politica.contarFilasJson(datos);
+    assert.ok(n <= politica.FILAS_JSON_SIN_PUERTA, `${nombre}: ${n} filas pasan del tope sin puerta`);
+  }
+});

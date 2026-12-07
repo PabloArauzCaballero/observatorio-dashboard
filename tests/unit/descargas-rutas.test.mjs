@@ -3,8 +3,10 @@
  *
  * Alcance honesto: las rutas registradas cortan por plan el CSV (y, en
  * `/api/export` y noticias, el JSON). El JSON de `/api/transporte/estudio` y de
- * `/api/transporte/precios` sin `formato=csv` es la fuente interna de la página:
- * se sirve entero y sin puerta, y el menú ya no lo ofrece como descarga.
+ * `/api/transporte/precios` sin `formato=csv` es la fuente interna de la página
+ * (vista pública, el menú no la ofrece como descarga): se sirve entero y sin
+ * puerta mientras no pase de 500 filas, y pasado ese tamaño se corta por plan
+ * igual que el CSV (los dobles de 1.200 filas lo ejercen).
  *
  * Las rutas se EJECUTAN de verdad (con `helpers/cargar.mjs`: sin Next, sin base
  * y sin núcleo; el plan llega por el encabezado `x-plan` al doble de
@@ -186,6 +188,32 @@ test('el mapa de /api/lugares: sin plan lo limita la puerta de «todos»; con pl
   assert.equal((await profesional.json()).places.length, 5200);
 });
 
+test('«todos» del mapa es de quien tiene plan y el navegador no lo guarda; la vista normal sí', async () => {
+  const todos = await rutas.lugares.GET(pedir('/api/lugares?ciudad=Santa%20Cruz&todos=1', 'analista'));
+  assert.equal(todos.status, 200);
+  assert.match(todos.headers.get('cache-control'), /private/u);
+  assert.match(todos.headers.get('cache-control'), /no-store/u);
+  assert.doesNotMatch(todos.headers.get('cache-control'), /max-age/u, 'quien cierra sesión no lo recibe de la caché del equipo');
+  const vista = await rutas.lugares.GET(pedir('/api/lugares?ciudad=Santa%20Cruz', 'analista'));
+  assert.equal(vista.status, 200);
+  assert.equal(vista.headers.get('cache-control'), 'private, max-age=600');
+});
+
+test('/api/export cuando la lectura falla: 503 que ninguna caché guarda', async () => {
+  const series = await import('./helpers/dobles/series.mjs');
+  series.fallo.activo = true;
+  const silencio = console.error;
+  console.error = () => {};
+  try {
+    const respuesta = await rutas.export.GET(pedir('/api/export?dataset=series&format=csv', 'analista'));
+    assert.equal(respuesta.status, 503);
+    assert.equal(respuesta.headers.get('cache-control'), 'no-store');
+  } finally {
+    console.error = silencio;
+    series.fallo.activo = false;
+  }
+});
+
 test('con plan se anota el uso de la cuenta que pagó; sin plan no se anota nada', async () => {
   cuenta.usos.length = 0;
   await rutas.estudio.GET(pedir('/api/transporte/estudio?formato=csv', undefined));
@@ -248,9 +276,15 @@ CON_PUERTA.forEach(({ ruta, politica, url }, indice) => {
 
 test('la vista de la página de transporte, factores y noticias sigue libre: sin formato no hay puerta', async () => {
   const ip = '198.51.100.99';
-  for (let i = 0; i < 60; i += 1) {
-    const estudio = await rutas.estudio.GET(pedirDesde(ip, '/api/transporte/estudio', undefined));
-    assert.equal(estudio.status, 200);
+  const estudioDoble = await import('./helpers/dobles/estudio.mjs');
+  estudioDoble.tamano.ofertas = 72; // del tamaño del estudio real (menos de 500 filas)
+  try {
+    for (let i = 0; i < 60; i += 1) {
+      const estudio = await rutas.estudio.GET(pedirDesde(ip, '/api/transporte/estudio', undefined));
+      assert.equal(estudio.status, 200);
+    }
+  } finally {
+    estudioDoble.tamano.ofertas = 1200;
   }
 });
 
@@ -278,9 +312,7 @@ test('la etiqueta del menú coincide con lo que la ruta hace: lo que se rotula c
   const pedidos = [
     // [ruta, dirección, ¿recorta?]
     ['estudio', '/api/transporte/estudio?formato=csv&conjunto=offers', true],
-    ['estudio', '/api/transporte/estudio', false],
     ['precios', '/api/transporte/precios?conjunto=vehiculos&formato=csv', true],
-    ['precios', '/api/transporte/precios?conjunto=vehiculos', false],
     ['factores', '/api/exogenas/factores?series=SERIE_X&format=csv', true],
     ['noticias', '/api/noticias-empresas?formato=csv', true],
     ['noticias', '/api/noticias-empresas?formato=json', true],
@@ -299,12 +331,72 @@ test('la etiqueta del menú coincide con lo que la ruta hace: lo que se rotula c
   }
 });
 
-test('los JSON que el menú ya no ofrece siguen sirviendo la fuente de la página completa (no son descargas)', async () => {
+test('el JSON que la página lee, del tamaño de hoy (menos de 500 filas), se sirve entero, público y sin puerta', async () => {
   const { NextRequest } = await import('./helpers/dobles/next-server.mjs');
-  const estudio = await (await rutas.estudio.GET(pedir('/api/transporte/estudio', undefined))).json();
-  assert.equal(estudio.study.offers.length, 1200);
-  const precios = await (await rutas.precios.GET(pedir('/api/transporte/precios?conjunto=vehiculos', undefined, NextRequest))).json();
-  assert.equal(precios.count, 1200);
+  const estudioDoble = await import('./helpers/dobles/estudio.mjs');
+  const vehiculosDoble = await import('./helpers/dobles/vehiculos.mjs');
+  estudioDoble.tamano.ofertas = 72; // el estudio real: 72 ofertas, 259 filas en total
+  vehiculosDoble.tamano.filas = 36;
+  try {
+    cuenta.usos.length = 0;
+    // Más pedidos seguidos que cualquier tope por dirección: una vista libre no se agota.
+    for (let i = 0; i < 40; i += 1) {
+      const respuesta = await rutas.estudio.GET(pedir('/api/transporte/estudio', undefined));
+      assert.equal(respuesta.status, 200);
+      assert.equal(respuesta.headers.get('cache-control'), 'public, max-age=300');
+      assert.equal((await respuesta.json()).study.offers.length, 72);
+    }
+    const precios = await rutas.precios.GET(pedir('/api/transporte/precios?conjunto=vehiculos', undefined, NextRequest));
+    assert.equal(precios.headers.get('cache-control'), 'public, max-age=3600');
+    const cuerpo = await precios.json();
+    assert.equal(cuerpo.count, 36);
+    assert.equal(cuerpo.aviso, undefined);
+    // Con plan, lo mismo: la vista no depende de la cuenta ni anota consumo.
+    const conPlan = await rutas.estudio.GET(pedir('/api/transporte/estudio', 'analista'));
+    assert.equal(conPlan.headers.get('cache-control'), 'public, max-age=300');
+    assert.deepEqual(cuenta.usos, []);
+  } finally {
+    estudioDoble.tamano.ofertas = 1200;
+    vehiculosDoble.tamano.filas = 1200;
+  }
+});
+
+test('el JSON de transporte que pasa de 500 filas es un archivo: se corta por plan como el CSV y no se guarda en caché compartida', async () => {
+  const { NextRequest } = await import('./helpers/dobles/next-server.mjs');
+  const leer = async (llamar, plan) => {
+    const respuesta = await llamar(plan);
+    assert.equal(respuesta.status, 200, plan ?? 'sin plan');
+    assert.match(respuesta.headers.get('cache-control'), /private, no-store/u);
+    return respuesta.json();
+  };
+  // Estudio (1.200 ofertas en el doble): sin plan 500, con plan Analista las 1.200 sin aviso.
+  const estudio = (plan) => leer((p) => rutas.estudio.GET(pedir('/api/transporte/estudio', p)), plan);
+  const sin = await estudio(undefined);
+  assert.equal(sin.study.offers.length, 500);
+  assert.match(sin.aviso, /Archivo recortado: 500 de 1\.200 filas/u);
+  assert.equal(sin.study.observedAt, '2026-12-01', 'conserva la forma del documento');
+  const pago = await estudio('analista');
+  assert.equal(pago.study.offers.length, 1200);
+  assert.equal(pago.aviso, undefined);
+  // Precios (carburantes, 700 en el doble; vehículos, 1.200).
+  const precios = (conjunto, plan) => leer((p) => rutas.precios.GET(pedir(`/api/transporte/precios?conjunto=${conjunto}`, p, NextRequest)), plan);
+  const carburantes = await precios('carburantes', undefined);
+  assert.equal(carburantes.rows.length, 500);
+  assert.equal(carburantes.count, 500);
+  assert.equal(carburantes.total, 700);
+  assert.match(carburantes.aviso, /Archivo recortado: 500 de 700 filas/u);
+  assert.equal((await precios('carburantes', 'profesional')).rows.length, 700);
+  assert.equal((await precios('vehiculos', undefined)).rows.length, 500);
+  assert.equal((await precios('vehiculos', 'institucional')).rows.length, 1200);
+});
+
+test('el JSON de transporte cortado cuenta contra la puerta: cada pedido sin plan se lleva 500 filas del presupuesto de su dirección', async () => {
+  const direccion = '/api/transporte/estudio';
+  const respuestas = [];
+  const encabezados = { 'x-forwarded-for': '198.51.100.77' };
+  for (let i = 0; i < 60; i += 1) respuestas.push((await rutas.estudio.GET(new Request(`https://datosbolivia.test${direccion}`, { headers: encabezados }))).status);
+  assert.equal(respuestas[0], 200);
+  assert.ok(respuestas.includes(429), `la puerta nunca cerró: ${[...new Set(respuestas)].join(',')}`);
 });
 
 test('noticias JSON: depende del plan, así que el navegador no lo guarda; la vista de la página sí', async () => {

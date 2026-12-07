@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fuels from '@/data/fuel-prices.json';
 import fares from '@/data/passenger-fares.json';
-import { conTopeDePuerta, cortarPorPlan } from '@/lib/descargas-plan';
+import { celdaEntrecomillada } from '@/lib/csv-seguro';
+import { FILAS_JSON_SIN_PUERTA, conTopeDePuerta, cortarPorPlan } from '@/lib/descargas-plan';
 import { descargaDeAbono } from '@/lib/descargas-plan-servidor';
 import { puertaDeDescarga } from '@/lib/rodeo';
 import { RODEO } from '@/lib/rodeo-constantes';
@@ -11,7 +12,7 @@ import { readVehiclePrices } from '@/lib/vehicle-prices';
 export async function GET(request: NextRequest) {
   const dataset = request.nextUrl.searchParams.get('conjunto');
   // Solo la DESCARGA pasa por la puerta (sin plan, un tope por dirección); la vista de la página sigue libre.
-  const gate = request.nextUrl.searchParams.get('formato') === 'csv' ? await puertaDeDescarga(request, RODEO.transportePrecios) : null;
+  let gate = request.nextUrl.searchParams.get('formato') === 'csv' ? await puertaDeDescarga(request, RODEO.transportePrecios) : null;
   if (gate && !gate.ok) return gate.response;
   let served = 0;
   try {
@@ -30,11 +31,8 @@ export async function GET(request: NextRequest) {
     descarga.anotar();
     const records: Record<string, unknown>[] = note ? cut.filas.map(row => ({ ...row, aviso: note })) : cut.filas;
     const columns = Object.keys(records[0] ?? {});
-    const safe = (value: unknown) => {
-      const text = value == null ? '' : String(value);
-      const neutral = /^[=+@\-]/.test(text) ? `'${text}` : text;
-      return `"${neutral.replaceAll('"', '""')}"`;
-    };
+    // La neutralización de fórmulas es la del sitio (`lib/csv-seguro.ts`); aquí todo va entre comillas.
+    const safe = (value: unknown) => celdaEntrecomillada(value == null ? '' : String(value));
     const csv = '\uFEFF' + [columns.join(';'), ...records.map(row => columns.map(column => safe(row[column])).join(';'))].join('\r\n');
     return new Response(csv, {
       headers: {
@@ -45,8 +43,21 @@ export async function GET(request: NextRequest) {
       },
     });
   }
-  return NextResponse.json({ observedAt, dataset, count: rows.length, rows, ...(vehicleRead ? { catalogOrigin: vehicleRead.catalogOrigin } : {}) }, {
-    headers: { 'Cache-Control': 'public, max-age=3600' },
+  const origen = vehicleRead ? { catalogOrigin: vehicleRead.catalogOrigin } : {};
+  // El JSON es la FUENTE DE LA PÁGINA (vista pública, sin puerta) mientras quepa en el tope gratis;
+  // pasado ese tamaño ya es un archivo entero y se trata como el CSV: puerta por dirección y corte por plan.
+  if (rows.length <= FILAS_JSON_SIN_PUERTA) {
+    return NextResponse.json({ observedAt, dataset, count: rows.length, rows, ...origen }, { headers: { 'Cache-Control': 'public, max-age=3600' } });
+  }
+  const puertaJson = await puertaDeDescarga(request, RODEO.transportePrecios);
+  if (!puertaJson.ok) return puertaJson.response;
+  gate = puertaJson; // solo una puerta abierta se salda en el `finally`
+  const descarga = descargaDeAbono(puertaJson.suscriptor);
+  const cut = cortarPorPlan(rows as Record<string, unknown>[], conTopeDePuerta(descarga.politica, puertaJson.tope), { orden: 'cabeza' });
+  served = cut.filas.length;
+  descarga.anotar();
+  return NextResponse.json({ observedAt, dataset, count: cut.filas.length, total: cut.total, rows: cut.filas, ...(cut.nota ? { aviso: cut.nota } : {}), ...origen }, {
+    headers: { 'Cache-Control': 'private, no-store' },
   });
   } finally {
     // Lo reservado antes de leer se salda con lo que de verdad se sirvió (nada si falló).

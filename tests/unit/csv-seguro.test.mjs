@@ -11,12 +11,15 @@ import { test } from 'node:test';
 
 import './_api-v1-harness.mjs';
 
-const { celdaCsv, esNumeroPlano, textoSeguro } = await import('../../src/lib/csv-seguro.ts');
+const { celdaCsv, celdaEntrecomillada, esNumeroPlano, textoSeguro } = await import('../../src/lib/csv-seguro.ts');
 const { csvField, toCsv } = await import('../../src/lib/api-v1/contrato.ts');
 const { aCsv: aCsvDatos, campoCsv } = await import('../../src/lib/export/datos.ts');
 const { aCsv: aCsvAsistente, tabla } = await import('../../src/lib/asistente/tabla.ts');
 const { filasACsv } = await import('../../src/lib/export/filas-csv.ts');
 const { csvText } = await import('../../src/lib/csv.ts');
+const { abiCsv } = await import('../../src/lib/abi-news-query.ts');
+const { factorCsv } = await import('../../src/lib/exogenous-factor-query.ts');
+const { streetCsv } = await import('../../src/lib/street-analysis.ts');
 
 const BOM = '﻿';
 
@@ -65,6 +68,23 @@ const VIAS = {
   asistente: (v) => parse(aCsvAsistente(tabla('x', 't', ['h'], [[v]], 'f'), '2026-12-06'), ',')[1][0],
   '/api/export': (v) => parse(filasACsv([{ h: v }]), ',')[1][0],
   'navegador (downloadCsv)': (v) => parse(csvText(['h'], [[v]]), ';')[1][0],
+  // `/api/transporte/precios` y `/api/transporte/estudio` arman su CSV con esta celda (todo entre comillas, «;»).
+  'transporte (celdaEntrecomillada)': (v) => parse(`h\r\n${celdaEntrecomillada(v)}\r\n`, ';')[1][0],
+  // factorCsv: el nombre de la serie es la segunda columna.
+  factorCsv: (v) =>
+    parse(
+      factorCsv({ code: 'S', name: v, unit: 'u' }, [{ period: '2026-01', value: 1, status: 'OK' }], '2026-12-06T00:00:00Z'),
+      ',',
+    )[1][1],
+  // abiCsv: el titular es la tercera columna.
+  abiCsv: (v) =>
+    parse(
+      abiCsv([
+        { key: 'k', publicationDay: '2026-12-06', title: v, mentions: [], topics: [], edition: 'e', dateQuality: 'q', url: 'u', evidenceSha256: 's' },
+      ]),
+      ',',
+    )[1][2],
+  streetCsv: (v) => parse(streetCsv([{ h: v }]), ',')[1][0],
 };
 
 const HOSTILES = [
@@ -81,6 +101,21 @@ const HOSTILES = [
   '=HYPERLINK("http://x","y")',
   '- viñeta',
   '+591 7000000',
+  // Formas de ancho completo del signo (U+FF1D, U+FF0B, U+FF0D, U+FF20).
+  '＝1+1',
+  '＋cmd|calc',
+  '－cmd',
+  '＠SUM(A1)',
+  ' ＝1+1',
+  // Caracteres invisibles delante del signo: U+200B..U+200D, U+2060 y U+FEFF.
+  '​=1+1',
+  '‌+cmd|calc',
+  '‍-cmd',
+  '⁠@SUM(A1)',
+  '﻿=1+1',
+  '​‌‍⁠=1',
+  ' ​=1+1',
+  '​＝1+1',
 ];
 
 test('toda vía neutraliza lo que una planilla ejecutaría, con un apóstrofo delante', () => {
@@ -92,7 +127,11 @@ test('toda vía neutraliza lo que una planilla ejecutaría, con un apóstrofo de
 });
 
 test('toda vía deja el número legítimo y el texto común como están', () => {
-  const legit = ['-16.5', '-1e5', '0', '-0.001', '12', 'Av. 6 de Agosto', 'a=b', 'Ñuflo de Chávez', '2026-12-06'];
+  const legit = [
+    '-16.5', '-1e5', '0', '-0.001', '12', 'Av. 6 de Agosto', 'a=b', 'Ñuflo de Chávez', '2026-12-06',
+    // Ancho completo e invisibles que NO van delante de un signo no son fórmula.
+    'ＡＢＣ 123', 'a​=b', '​hola', 'x＝y',
+  ];
   for (const [via, cell] of Object.entries(VIAS)) {
     for (const text of legit) assert.equal(cell(text), text, `${via}: «${text}»`);
   }
@@ -118,6 +157,25 @@ test('un texto que es un número con coma decimal tampoco se toca en el CSV del 
   assert.equal(esNumeroPlano('-1+cmd|calc'), false);
   assert.equal(esNumeroPlano('+5'), false);
   assert.equal(esNumeroPlano('-.5'), false);
+  // Un invisible o un ancho completo delante lo vuelve texto, no número.
+  assert.equal(esNumeroPlano('​-5'), false);
+  assert.equal(esNumeroPlano('－5'), false);
+});
+
+test('los números legítimos no se tocan aunque la regla ahora vea invisibles y ancho completo', () => {
+  for (const text of ['-16.5', '-16,5', '-1e5', '-0.001', '0', '12', '2026-12-06', '1e-5'])
+    assert.equal(textoSeguro(text), text, text);
+  for (const n of [-16.5, 0, 12, -1e5, 1e-7]) assert.equal(textoSeguro(n), String(n));
+  for (const hostile of ['＝1', '​-5', '﻿=1', '－5']) assert.equal(textoSeguro(hostile), `'${hostile}`);
+});
+
+test('celdaEntrecomillada: siempre entre comillas, con comillas dobles duplicadas y fórmulas neutralizadas', () => {
+  assert.equal(celdaEntrecomillada('hola'), '"hola"');
+  assert.equal(celdaEntrecomillada(null), '""');
+  assert.equal(celdaEntrecomillada('di "sí"'), '"di ""sí"""');
+  assert.equal(celdaEntrecomillada('=1+1'), '"\'=1+1"');
+  assert.equal(celdaEntrecomillada('-16.5'), '"-16.5"');
+  assert.equal(celdaEntrecomillada('​=1+1'), '"\'​=1+1"');
 });
 
 test('los encabezados también se neutralizan en cada vía que los escribe', () => {
