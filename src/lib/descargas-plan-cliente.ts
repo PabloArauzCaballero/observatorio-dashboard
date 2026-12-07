@@ -28,7 +28,8 @@ export interface AlmacenDePlan {
   suscribir: (aviso: () => void) => () => void;
   /**
    * Olvida lo sabido: la sesión cambió (se ingresó o se salió) y el plan de antes ya no es el de
-   * quien mira. Una respuesta que estaba en vuelo se descarta; la próxima consulta vuelve a preguntar.
+   * quien mira. Una respuesta que estaba en vuelo se descarta; si hay menús suscritos se vuelve a
+   * preguntar de inmediato (y se les avisa al llegar), y si no, la próxima consulta lo hace.
    */
   invalidar: () => void;
   /** Cuántas llamadas hizo; para las pruebas. */
@@ -110,6 +111,9 @@ export function crearAlmacenDePlan(
     fallidoEn = 0;
     enCurso = null;
     for (const aviso of avisos) aviso();
+    // Un menú ya montado no volverá a pedir el plan por su cuenta (el gancho lo hace una vez, al montar):
+    // si hay alguien mirando, se pregunta ahora, y el aviso de la respuesta corrige la etiqueta.
+    if (avisos.size > 0) void obtener();
   };
 
   return {
