@@ -163,12 +163,15 @@ test('en test el enlace nunca apunta a producción si SITE_ORIGIN está fijada',
 
 /* ------------------- Enlaces fuera de producción: falla cerrado ------------------- */
 
-test('isProductionDeployment: NODE_ENV=production y sin etiqueta, o con etiqueta de producción', () => {
+test('isProductionDeployment: solo con NODE_ENV=production Y una etiqueta de producción EXPLÍCITA (falla cerrado)', () => {
   assert.equal(isProductionDeployment({}), false);
   assert.equal(isProductionDeployment({ NODE_ENV: 'development' }), false);
-  assert.equal(isProductionDeployment({ NODE_ENV: 'production' }), true);
-  assert.equal(isProductionDeployment({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: ' ' }), true);
-  for (const label of ['producción', 'produccion', 'Production', 'PROD']) {
+  assert.equal(isProductionDeployment({ NODE_ENV: 'development', ADMIN_ENVIRONMENT_LABEL: 'produccion' }), false);
+  // Etiqueta vacía = entorno DESCONOCIDO, no producción.
+  assert.equal(isProductionDeployment({ NODE_ENV: 'production' }), false);
+  assert.equal(isProductionDeployment({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: '' }), false);
+  assert.equal(isProductionDeployment({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: ' ' }), false);
+  for (const label of ['producción', 'produccion', 'Production', 'PROD', 'prd', ' prod ']) {
     assert.equal(isProductionDeployment({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: label }), true, label);
   }
   for (const label of ['test', 'dev', 'staging', 'por confirmar']) {
@@ -183,8 +186,14 @@ test('linkOriginProblem: solo el origen predeterminado fuera de producción es u
     linkOriginProblem(porOmision, { NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: 'test' }),
     /https:\/\/datosbolivia\.com/,
   );
-  // En producción el predeterminado ES el origen correcto.
-  assert.equal(linkOriginProblem(porOmision, { NODE_ENV: 'production' }), null);
+  // Producción DECLARADA: el predeterminado ES el origen correcto.
+  assert.equal(linkOriginProblem(porOmision, { NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: 'produccion' }), null);
+  // Producción sin declarar (etiqueta vacía o ausente) es desconocida: no se emite, y el texto dice qué fijar.
+  for (const env of [{ NODE_ENV: 'production' }, { NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: '' }]) {
+    const problema = linkOriginProblem(porOmision, env);
+    assert.match(problema, /SITE_ORIGIN=https:\/\/<dirección pública de este entorno>/);
+    assert.match(problema, /ADMIN_ENVIRONMENT_LABEL=produccion/);
+  }
   // Con variable válida, en cualquier entorno.
   const fijada = resolveSiteOrigin({ SITE_ORIGIN: 'https://test.datosbolivia.com' });
   assert.equal(linkOriginProblem(fijada, { NODE_ENV: 'development' }), null);
