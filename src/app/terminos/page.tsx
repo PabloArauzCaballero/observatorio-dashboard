@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Masthead } from '@/components/masthead';
 import { SiteFooter } from '@/components/site-footer';
+import { TERMS_VERSION } from '@/lib/cuenta/puro';
 import { FREE_ROW_CAP, miles } from '@/lib/plans';
 import { THEME_BOOT } from '@/lib/theme';
 import styles from '../servicios/servicios.module.css';
@@ -17,10 +18,11 @@ export const metadata: Metadata = {
  *
  * Borrador de trabajo, no un texto revisado por un abogado: el plan de
  * monetización (`docs/plan-monetizacion-2026-10-27.md`) pide esa revisión antes
- * de cobrar. La versión va en la cabecera porque, cuando lleguen las cuentas, la
- * aceptación se guarda con la versión aceptada.
+ * de cobrar. La versión va en la cabecera porque la aceptación se guarda con la
+ * versión aceptada al activar la cuenta; es la misma constante que lee esa
+ * pantalla (`TERMS_VERSION`) y se sube cada vez que cambia el texto.
  */
-const VERSION = '2026-10-27';
+const VERSION = TERMS_VERSION;
 
 export default function TerminosPage() {
   return (
@@ -65,6 +67,7 @@ export default function TerminosPage() {
           <h3>4. Planes y API</h3>
           <ul>
             <li>Cada plan da acceso y volumen según lo publicado en <Link href="/servicios">Planes y servicios</Link>.</li>
+            <li>El único medio de pago es Yape, en bolivianos y al precio publicado. El plan se activa cuando el equipo verifica el pago.</li>
             <li>Las llaves de API son personales de la cuenta y no deben compartirse ni publicarse.</li>
             <li>Los datos obtenidos con un plan pueden usarse dentro de la organización contratante y en sus informes, estudios y publicaciones, citando la fuente.</li>
             <li>

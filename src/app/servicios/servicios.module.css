@@ -450,7 +450,7 @@
   color: var(--ink-soft);
 }
 
-/* Cómo pagar: el QR, el monto exacto y la glosa; sin cajas, con filetes. */
+/* Cómo pagar: el QR, el monto exacto y el código de pedido; sin cajas, con filetes. */
 .pago {
   display: grid;
   gap: 1rem;
@@ -570,4 +570,135 @@
   font-family: var(--sans);
   font-size: var(--text-base);
   font-weight: 700;
+}
+
+/* Escalera de planes de pago: tres columnas, el recomendado con filete de acento y el institucional como tope. */
+.escalera {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+  gap: 2rem 1.75rem;
+  margin-bottom: 2rem;
+}
+
+.interruptor {
+  display: inline-flex;
+  margin-bottom: 1.5rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.interruptor button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: var(--control-h-md);
+  padding: 0 1rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.interruptor button + button {
+  border-left: 1px solid var(--rule-strong);
+}
+
+.interruptor button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.interruptor button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.interruptor button span {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.plan[data-ancla] {
+  border-top-width: 4px;
+}
+
+.recomendado,
+.cupoMaximo {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: var(--kicker-size);
+  letter-spacing: var(--kicker-track);
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.cupoMaximo {
+  color: var(--ink-soft);
+}
+
+.precioBloque {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.ahorro {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--accent-strong);
+}
+
+.paraQuien {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+
+.limites {
+  margin: 0;
+  padding: 0.75rem 0 0;
+  border-top: 1px solid var(--rule);
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.limites div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 0.75rem;
+  margin-bottom: 0.35rem;
+}
+
+.limites dt {
+  color: var(--ink-soft);
+}
+
+.limites dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Quien no paga: una franja de contraste debajo de la escalera, sin caja. */
+.sinPlan {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  margin-bottom: 3rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+}
+
+.notaTabla {
+  margin: 0.75rem 0 0;
+  font-family: var(--sans);
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
 }

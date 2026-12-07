@@ -1,15 +1,15 @@
 # Plan de monetización: Servicios, cuentas de cliente y API por niveles
 
-Fecha: 27-oct-2026. Estado: **propuesto, sin implementar**.
+Fecha: 27-oct-2026. Estado original: propuesto. **Actualizado el 6-dic-2026**: los precios (§2) son la tabla definitiva y el único medio de cobro es Yape (§1); la política para mover los precios está en [`politica-de-precios.md`](politica-de-precios.md). El resto del documento es el plan original y se implementó por fases.
 
 Datos Bolivia sigue siendo gratuito para leer. Lo que se cobra es el acceso completo a los
-datos (descargas sin tope, API, reportería) y el uso intensivo del chat.
+datos (descargas completas de la selección, sin el recorte de 500 filas; API; reportería) y el uso intensivo del chat.
 
 ## 1. Decisiones tomadas (no volver a derivarlas)
 
 | Tema | Decisión |
 |---|---|
-| Cobro | QR / transferencia en bolivianos; la cuenta se activa a mano en `/admin`. Sin pasarela (Stripe no acepta comercios bolivianos). |
+| Cobro | **Solo Yape**, en bolivianos (decisión del 6-dic-2026: no hay transferencia bancaria ni otro medio). El cliente paga con el QR de Yape, escribe el código de pedido en el mensaje del pago, y la cuenta se activa a mano en `/admin` cuando el equipo verifica el pago en su app Yape. Sin pasarela de pagos: ninguna acepta comercios bolivianos. El QR vence el 06-dic-2028 (ver `cobro-yape-qr.md`). |
 | Qué se controla | El mapa de lugares **y** el chat, más todas las descargas del tablero. |
 | Visitante sin cuenta | Descarga sin registrarse, con tope de **500 filas** por archivo y aviso «completo con un plan». |
 | Inicio de sesión del cliente | Correo + contraseña. La cuenta la crea el operador; el cliente fija su contraseña con un enlace de un solo uso. |
@@ -32,13 +32,15 @@ datos (descargas sin tope, API, reportería) y el uso intensivo del chat.
 
 | | **Gratis** | **Analista** | **Profesional** | **Institucional** |
 |---|---|---|---|---|
-| Precio mensual | Bs 0 | **Bs 350** | **Bs 1.400** | desde **Bs 5.000** (cotización) |
-| Precio anual (10 meses) | — | Bs 3.500 | Bs 14.000 | a convenir |
+| Precio mensual | Bs 0 | **Bs 150** | **Bs 500** | **Bs 1.500** (precio fijo) |
+| Precio anual (10 meses, 2 gratis) | — | Bs 1.500 | Bs 5.000 | Bs 15.000 |
+| Ahorro pagando el año | — | Bs 300 | Bs 1.000 | Bs 3.000 |
+| Equivalente mensual del anual | — | Bs 125 | ≈ Bs 417 | Bs 1.250 |
 | Usuarios | — | 1 | 3 | hasta 10 |
 | Llaves de API | — | 1 | 3 | 10 |
-| Consultas a la API por mes | — | 10.000 | 100.000 | 1.000.000 (o a medida) |
+| Consultas a la API por mes | — | 10.000 | 100.000 | 1.000.000 |
 | Consultas por minuto | — | 60 | 300 | 1.000 |
-| Descargas desde el tablero | 500 filas por archivo | completas | completas | completas |
+| Descargas desde el tablero | 500 filas por archivo | la selección completa | la selección completa | la selección completa |
 | Mapa de lugares | ver hasta 4.000; bajar 500 | bajar hasta 5.000 por descarga | completo, todas las ciudades | completo |
 | Histórico | el que muestra el tablero | completo | completo | completo |
 | Chat (preguntas por día) | 10 | 100 | 300 | 1.000 |
@@ -49,8 +51,11 @@ datos (descargas sin tope, API, reportería) y el uso intensivo del chat.
 | Soporte | — | correo | correo, 2 días hábiles | prioritario, con acuerdo de servicio |
 
 - Universidades y estudiantes: 50 % de descuento sobre Analista o Profesional (lo aplica el operador al activar).
-- Bs 350 son unos US$ 50 al tipo oficial: accesible para consultoras, ONG, medios y bancos bolivianos, y muy por debajo de los servicios internacionales de datos económicos.
-- Los cupos viven en un único archivo de planes (`src/lib/plans.ts`). Cambiar un precio o un cupo no exige tocar más código.
+- Los precios son la tabla definitiva del 6-dic-2026 (tope mensual Bs 1.500; el Institucional ya no es «desde» ni se cotiza). Antes eran Bs 350, 1.400 y «desde 5.000».
+- Los precios viven en una sola constante, `PRECIO_MENSUAL_BOB` de `src/lib/plans.ts`: el anual (10 meses), el ahorro, el equivalente mensual, la página de Servicios y su JSON-LD se calculan de ella. El núcleo (`subscription-billing.ts`) tiene su propia tabla de lista y debe coincidir; cómo cambiar un precio está en `politica-de-precios.md`.
+- «La selección completa» es lo que devuelve el filtro elegido, sin el recorte del plan gratis; algunos conjuntos (Prensa, Hechos relevantes) tienen un techo técnico propio y el archivo JSON lo declara como `truncado`. Las descargas con plan requieren la sesión de `/cuenta`.
+- Los cupos viven en el mismo archivo de planes. Cambiar un precio o un cupo no exige tocar más código de la página.
+- Con los precios nuevos hay reglas que conviene revisar con el usuario: el descuento del 50 % a universidades (Analista pasaría a Bs 75 por mes), el «acuerdo de servicio» del soporte Institucional a Bs 1.500 y los informes a pedido y volcados mensuales de ese plan, que siguen como «Próximamente».
 
 ## 3. Arquitectura
 
@@ -86,7 +91,7 @@ Navegador ──► Tablero (Next.js) ──► Núcleo (NestJS) ──► Postg
 ### Fase 1: Servicios y topes (sin cuentas todavía)
 
 1. **Botón «Servicios»** al lado de «Donar», con la misma presencia en la cabecera.
-2. **Página `/servicios`** (indexable): los cuatro planes, la comparación, preguntas frecuentes y cómo se paga (QR, activación en el día hábil).
+2. **Página `/servicios`** (indexable): los cuatro planes, la comparación, preguntas frecuentes y cómo se paga (QR de Yape, verificación del pago y activación en el día hábil).
 3. **Formulario de contacto** → `POST /api/servicios/contacto` → núcleo `service_inquiry`. Lleva protección contra bots: campo trampa, tiempo mínimo de llenado y 5 envíos por IP por hora.
 4. **WhatsApp y correo** desde variables (`SERVICIOS_WHATSAPP`, `SERVICIOS_CORREO`). Sin variable, el botón no aparece; nada queda en el código.
 5. **Topes sin cuenta**:
@@ -145,7 +150,7 @@ Verificación: un script de prueba recorre cada ruta con una llave de test, agot
 | Número de WhatsApp de ventas | 1 |
 | Correo de ventas | 1 |
 | Confirmar los precios y cupos de la sección 2 (o ajustarlos) | 1 |
-| El QR real del banco para cobrar (el de Donar sigue siendo de prueba) | 2 |
+| El QR de Yape para cobrar (el vigente vence el 06-dic-2028; el de Donar es otra cosa) | 2 |
 | Cuenta en Resend y los registros DNS de `datosbolivia.com` | 2 |
 | Revisión legal de los términos | antes de cobrar |
 | Cargar en Coolify los secretos nuevos (`SUBSCRIBER_SESSION_SECRET`, `RESEND_API_KEY`) | 2 |

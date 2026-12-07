@@ -1,35 +1,56 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Masthead } from '@/components/masthead';
-import { PagoBloque } from '@/components/pago-bloque';
+import { PlanesEscalera } from '@/components/planes-escalera';
 import { ServiciosForm } from '@/components/servicios-form';
 import { SiteFooter } from '@/components/site-footer';
 import {
   FREE_ROW_CAP,
+  MESES_PAGADOS_POR_ANIO,
   PLANS,
+  PRECIO_MENSUAL_BOB,
+  ahorroAnualBob,
   bolivianos,
   isInquiryPlan,
+  jsonLdParaScript,
   miles,
+  planesJsonLd,
+  precioAnualBob,
   type InquiryPlan,
   type Plan,
 } from '@/lib/plans';
 import { pagoConfigurado } from '@/lib/cobro';
-import { currentCustomer } from '@/lib/cuenta/servidor';
+import type { Periodo } from '@/lib/cobro-puro';
+import { currentCustomer, publicSiteOrigin } from '@/lib/cuenta/servidor';
 import { salesContacts } from '@/lib/servicios';
 import { THEME_BOOT } from '@/lib/theme';
 import styles from './servicios.module.css';
 
+const { analista, profesional, institucional } = PRECIO_MENSUAL_BOB;
+
 export const metadata: Metadata = {
   title: 'Planes y servicios',
-  description:
-    'Acceso completo a los datos de DatosBolivia.com: descargas sin tope, consultas por API e informes a medida. Planes mensuales y anuales en bolivianos.',
+  description: `Planes de DatosBolivia.com en bolivianos: Analista ${bolivianos(analista)}, Profesional ${bolivianos(profesional)} e Institucional ${bolivianos(institucional)} por mes, con descargas completas de la selección y consultas por API. Pago por Yape; el plan anual cuesta ${MESES_PAGADOS_POR_ANIO} meses.`,
   alternates: { canonical: '/servicios' },
 };
 
+const MESES_GRATIS = 12 - MESES_PAGADOS_POR_ANIO;
+
 /** Cada fila de la comparación: qué se mide y cómo se lee en cada plan. */
 const COMPARACION: ReadonlyArray<{ rotulo: string; valor: (plan: Plan) => string }> = [
+  {
+    rotulo: 'Precio por mes',
+    valor: (p) => (p.mensual === null ? '—' : bolivianos(p.mensual)),
+  },
+  {
+    rotulo: `Precio por año (${MESES_GRATIS} meses gratis)`,
+    valor: (p) => (p.anual === null ? '—' : bolivianos(p.anual)),
+  },
   { rotulo: 'Usuarios', valor: (p) => (p.code === 'gratis' ? '—' : miles(p.usuarios)) },
-  { rotulo: 'Filas por archivo en las exportaciones CSV y JSON', valor: (p) => (p.filasPorArchivo === null ? 'Sin tope' : miles(p.filasPorArchivo)) },
+  {
+    rotulo: 'Filas por archivo en las exportaciones CSV y JSON',
+    valor: (p) => (p.filasPorArchivo === null ? 'Selección completa' : miles(p.filasPorArchivo)),
+  },
   {
     rotulo: 'Lugares por descarga del mapa',
     valor: (p) => (p.lugaresPorDescarga === null ? 'Completo' : miles(p.lugaresPorDescarga)),
@@ -39,10 +60,14 @@ const COMPARACION: ReadonlyArray<{ rotulo: string; valor: (plan: Plan) => string
   { rotulo: 'Preguntas al asistente por día', valor: (p) => miles(p.chatPorDia) },
 ];
 
+/** «Bs 1.500, Bs 5.000 o Bs 15.000»: los tres precios anuales, calculados. */
+const ANUALES = [analista, profesional, institucional].map((m) => bolivianos(precioAnualBob(m)));
+const AHORROS = [analista, profesional, institucional].map((m) => bolivianos(ahorroAnualBob(m)));
+
 const PREGUNTAS: ReadonlyArray<{ pregunta: string; respuesta: string }> = [
   {
     pregunta: 'Qué sigue siendo gratuito',
-    respuesta: `Todo el tablero: cada página, gráfico y mapa, y las imágenes de los gráficos. Las descargas de datos llevan hasta ${miles(FREE_ROW_CAP)} filas por archivo y el asistente contesta 10 preguntas por día desde cada conexión.`,
+    respuesta: `Todo el tablero: cada página, gráfico y mapa, y las imágenes de los gráficos. Las descargas de datos llevan hasta ${miles(FREE_ROW_CAP)} filas por archivo, no hay API y el asistente contesta 10 preguntas por día desde cada conexión.`,
   },
   {
     pregunta: 'Cambian las cifras con un plan',
@@ -50,9 +75,13 @@ const PREGUNTAS: ReadonlyArray<{ pregunta: string; respuesta: string }> = [
       'No. Los planes dan acceso y volumen, no otra versión de los datos. Las fuentes, las fechas y el método son los mismos para todos y están en la sección Método.',
   },
   {
-    pregunta: 'Cómo se paga',
+    pregunta: 'Cómo pago',
     respuesta:
-      'En bolivianos, por código QR o transferencia bancaria. Al enviar el pedido se recibe un código de pedido (DB-XXXX-XXXX) que va como glosa del pago: sin él no se puede saber a qué pedido corresponde. El monto exacto, el QR y los datos del beneficiario están en «Cómo pagar», y la cuenta se activa el mismo día hábil en que se confirma el pago.',
+      'Solo por Yape, en bolivianos. Al tocar «Elegir plan» y enviar el formulario se crea el pedido y aparece «Cómo pagar»: el QR de Yape, el monto exacto del plan y el código de pedido (DB-XXXX-XXXX), que se escribe en el mensaje del pago para saber a qué pedido corresponde. Tras pagar, el equipo verifica el pago en su app Yape y activa el plan; se hace el mismo día hábil. Conviene guardar el número de operación del comprobante.',
+  },
+  {
+    pregunta: 'Cuánto cuesta pagar el año',
+    respuesta: `El año se paga en ${MESES_PAGADOS_POR_ANIO} meses: ${MESES_GRATIS} meses gratis. Analista ${ANUALES[0]} por año (ahorra ${AHORROS[0]}), Profesional ${ANUALES[1]} (ahorra ${AHORROS[1]}) e Institucional ${ANUALES[2]} (ahorra ${AHORROS[2]}). El precio de cada plan es fijo y en bolivianos.`,
   },
   {
     pregunta: 'Se emite factura',
@@ -65,7 +94,7 @@ const PREGUNTAS: ReadonlyArray<{ pregunta: string; respuesta: string }> = [
       'El cupo mensual es el de las consultas a la API. Al llegar al 80 % se envía un aviso por correo. Al llegar al 100 %, la API responde con el código 429 hasta el mes siguiente o hasta cambiar de plan. Las descargas, el mapa y el asistente no dependen de ese cupo: siguen con los topes del plan mientras esté vigente, y pasan a los topes gratuitos solo si el plan vence.',
   },
   {
-    pregunta: 'Hay prueba gratuita',
+    pregunta: 'Puedo probar',
     respuesta:
       'Sí: siete días de Analista o Profesional, a pedido. Hay que pedirla en el mensaje del formulario; la abre el equipo al contestar. Al terminar, la cuenta conserva el acceso completo cinco días más de gracia, así que el acceso dura hasta doce días en total antes de pasar a los topes gratuitos.',
   },
@@ -81,33 +110,14 @@ const PREGUNTAS: ReadonlyArray<{ pregunta: string; respuesta: string }> = [
   },
 ];
 
-function Precio({ plan }: { plan: Plan }) {
-  if (plan.mensual === 0) {
-    return (
-      <p className={styles.precio}>
-        <span className={styles.monto}>Bs 0</span>
-      </p>
-    );
-  }
-  return (
-    <p className={styles.precio}>
-      {plan.desde ? <span className={styles.desde}>desde </span> : null}
-      <span className={styles.monto}>{bolivianos(plan.mensual ?? 0)}</span>
-      <span className={styles.periodo}> por mes</span>
-      <span className={styles.anual}>
-        {plan.anual ? `o ${bolivianos(plan.anual)} por año (dos meses sin costo)` : 'precio anual a convenir'}
-      </span>
-    </p>
-  );
-}
-
 /**
  * Planes y servicios: lo que se paga, lo que no y cómo se pide.
  *
  * La página vende sin dejar de ser el sitio: la misma cabecera, la misma voz y
  * ninguna promesa que los datos no cumplan. Las cifras de cada plan salen de
  * `src/lib/plans.ts`, que es también lo que aplican las descargas y el chat, así
- * que lo que se anuncia aquí y lo que el sitio hace no pueden separarse.
+ * que lo que se anuncia aquí y lo que el sitio hace no pueden separarse. Los
+ * X
  */
 export default async function ServiciosPage({
   searchParams,
@@ -117,6 +127,7 @@ export default async function ServiciosPage({
   const parametros = await searchParams;
   const pedido = typeof parametros['plan'] === 'string' ? parametros['plan'] : '';
   const planInicial: InquiryPlan = isInquiryPlan(pedido) ? pedido : 'analista';
+  const periodo: Periodo = parametros['periodo'] === 'anual' ? 'ANNUAL' : 'MONTHLY';
   const { whatsapp, correo } = salesContacts();
   const cliente = await currentCustomer();
   const pago = pagoConfigurado();
@@ -127,6 +138,7 @@ export default async function ServiciosPage({
   return (
     <main>
       <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdParaScript(planesJsonLd(publicSiteOrigin())) }} />
       <a className="skip-link" href="#contenido">
         Ir al contenido principal
       </a>
@@ -138,44 +150,13 @@ export default async function ServiciosPage({
           <h2 className={styles.titulo}>Planes y servicios</h2>
           <p className={styles.entradilla}>
             El tablero es gratuito y lo seguirá siendo. Los planes son para quien necesita la
-            base completa: descargas sin tope, consultas por API e informes a medida, con las
-            mismas fuentes y fechas que el sitio publica.
+            base completa: descargas de la selección entera, sin el recorte de {miles(FREE_ROW_CAP)} filas, y
+            consultas por API, con las mismas fuentes y fechas que el sitio publica. Precios fijos
+            en bolivianos y pago por Yape.
           </p>
         </header>
 
-        <section className={styles.planes} aria-label="Planes">
-          {PLANS.map((plan) => (
-            <article key={plan.code} className={styles.plan} data-destacado={plan.code === 'profesional' ? '' : undefined}>
-              <h3 className={styles.nombre}>{plan.nombre}</h3>
-              <Precio plan={plan} />
-              <p className={styles.resumen}>{plan.resumen}</p>
-              <ul className={styles.incluye}>
-                {plan.incluye.map((linea) => (
-                  <li key={linea}>{linea}</li>
-                ))}
-              </ul>
-              {plan.proximamente.length > 0 ? (
-                <ul className={styles.proximamente} aria-label={`Próximamente en el plan ${plan.nombre}, todavía no incluido`}>
-                  {plan.proximamente.map((linea) => (
-                    <li key={linea}>
-                      <span className={styles.etiqueta}>Próximamente</span>
-                      {linea}
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-              {plan.code === 'gratis' ? (
-                <Link className={styles.secundario} href="/">
-                  Ir al tablero
-                </Link>
-              ) : (
-                <a className={styles.primario} href={`?plan=${plan.code}#contacto`}>
-                  {plan.code === 'institucional' ? 'Pedir una cotización' : 'Pedir este plan'}
-                </a>
-              )}
-            </article>
-          ))}
-        </section>
+        <PlanesEscalera planes={PLANS} periodoInicial={periodo} />
 
         <section className={styles.bloque} aria-labelledby="comparacion">
           <h2 id="comparacion" className={styles.subtitulo}>
@@ -205,38 +186,36 @@ export default async function ServiciosPage({
               </tbody>
             </table>
           </div>
+          <p className={styles.notaTabla}>
+            Las descargas con plan se hacen con la sesión de Mi cuenta iniciada. «Selección completa» es todo lo que
+            el filtro elegido devuelve, sin el recorte del plan gratis; algunos conjuntos (Prensa, Hechos relevantes)
+            tienen un techo técnico propio, y el archivo JSON lo declara como «truncado» cuando lo alcanza.
+          </p>
         </section>
 
-        <section className={styles.bloque} aria-labelledby="como">
+        <section className={styles.bloque} id="como-pagar" aria-labelledby="como">
           <h2 id="como" className={styles.subtitulo}>
-            Cómo se contrata
+            Cómo se contrata y cómo se paga
           </h2>
           <ol className={styles.pasos}>
             <li>
-              <strong>Pedido.</strong> Se envía el formulario de abajo, o se escribe por WhatsApp o
-              correo, con el plan o el informe que se necesita.
+              <strong>Elegir plan.</strong> Se toca «Elegir plan» en el plan y el periodo que corresponden y se envía el
+              formulario de abajo con nombre y correo. Se crea el pedido y el código (DB-XXXX-XXXX) aparece en pantalla:
+              guardarlo. Si el envío de correos está activo se manda además un acuse, pero no hay que esperarlo.
             </li>
             <li>
-              <strong>Propuesta.</strong> Al enviar el pedido aparece un código (DB-XXXX-XXXX), que
-              también se manda al correo; en un día hábil se responde con el detalle del plan. Se puede pedir
-              una prueba de siete días en el mensaje.
+              <strong>Pagar por Yape.</strong> Con el pedido aparece «Cómo pagar»: el QR de Yape, el monto exacto del plan
+              y el código de pedido, que se escribe en el mensaje del pago.
             </li>
             <li>
-              <strong>Pago.</strong> En bolivianos, por código QR o transferencia, con el código de
-              pedido en la glosa. El monto y los datos están en «Cómo pagar».
+              <strong>Verificación.</strong> Tras pagar, el equipo verifica el pago en su app Yape y activa el plan. Se hace
+              el mismo día hábil.
             </li>
             <li>
-              <strong>Activación.</strong> La cuenta se activa el mismo día hábil en que se
-              confirma el pago.
+              <strong>Prueba.</strong> Una prueba de siete días de Analista o Profesional se pide en el mensaje del pedido,
+              antes de pagar.
             </li>
           </ol>
-        </section>
-
-        <section className={styles.bloque} id="como-pagar" aria-labelledby="como-pagar-titulo">
-          <h2 id="como-pagar-titulo" className={styles.subtitulo}>
-            Cómo pagar
-          </h2>
-          <PagoBloque estado={pago} plan={planInicial === 'a-medida' ? 'analista' : planInicial} selector="plan-y-periodo" />
         </section>
 
         <section className={styles.bloque} id="contacto" aria-labelledby="contacto-titulo">
@@ -250,10 +229,14 @@ export default async function ServiciosPage({
             )}
           </p>
           <h2 id="contacto-titulo" className={styles.subtitulo}>
-            Pedir un plan o un informe
+            Elegir un plan o pedir un informe
           </h2>
+          <p className={styles.legal}>
+            Un informe o un estudio a medida se cotiza aparte: se elige esa opción en el formulario y el precio llega en
+            la propuesta.
+          </p>
           <div className={styles.contacto}>
-            <ServiciosForm planInicial={planInicial} pago={pago} />
+            <ServiciosForm planInicial={planInicial} periodoInicial={periodo} pago={pago} />
             {whatsapp || correo ? (
               <aside className={styles.directo} aria-label="Contacto directo">
                 <h3>Contacto directo</h3>
