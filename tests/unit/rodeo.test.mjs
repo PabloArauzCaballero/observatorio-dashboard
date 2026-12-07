@@ -47,6 +47,11 @@ const {
   tamanosDeContadores,
   MAX_CLAVES_POR_CONTADOR,
   MAX_LARGO_CLAVE,
+  CUOTA_POR_PREFIJO,
+  CUBOS_DE_DESBORDE,
+  ESCALA_DESBORDE,
+  ESCALA_PREFIJO,
+  prefijoDe,
 } = await import('../../src/lib/ip-limit.ts');
 const { puerta, puertaDeExport, reservarPresupuestoDelMapa } = await import('../../src/lib/rodeo.ts');
 const { entrar, esperaLegible, mensajeRodeo, notaRecorteAbierto, DIA_MS, HORA_MS } =
@@ -347,32 +352,92 @@ const llenar = (nombre, cuantas, maximo = 1) => {
   }
 };
 
-test('contadores: con el mapa lleno de direcciones en su límite, la bloqueada SIGUE bloqueada y las nuevas fallan cerrado', () => {
+test('contadores: con el mapa lleno de direcciones en su límite, la bloqueada SIGUE bloqueada y las nuevas caen en cubos de desborde acotados', () => {
   mock.timers.enable({ apis: ['Date'], now: 1_800_600_000_000 });
   try {
     // Diez mil direcciones activas, cada una en su límite (1 de 1): nadie se puede desalojar.
     llenar('t-lleno', MAX_CLAVES_POR_CONTADOR);
     assert.equal(admit('t-lleno', '172.16.0.0', 1, HORA_MS).ok, false, 'la bloqueada sigue bloqueada');
-    // Quien rota direcciones nuevas no obtiene un cupo entero cada vez: comparten uno solo.
-    const primera = admit('t-lleno', '203.0.113.201', 1, HORA_MS);
-    const segunda = admit('t-lleno', '203.0.113.202', 1, HORA_MS);
-    const tercera = admit('t-lleno', '203.0.113.203', 1, HORA_MS);
-    assert.equal(primera.ok, true);
-    assert.equal(segunda.ok, false);
-    assert.equal(tercera.ok, false);
-    assert.ok(segunda.retryAfter >= 1 && segunda.retryAfter <= 3_600);
-    // Y la memoria no pasó del tope (más la entrada de desborde).
-    assert.ok(tamanosDeContadores()['pedidos:t-lleno'] <= MAX_CLAVES_POR_CONTADOR + 1);
-    // Las bloqueadas siguen bloqueadas tras mil intentos de rotación.
-    for (let i = 0; i < 1_000; i += 1) admit('t-lleno', `198.18.${Math.floor(i / 250)}.${i % 250}`, 1, HORA_MS);
+    // Quien rota direcciones (cada una de un /24 distinto) no obtiene un cupo entero cada vez:
+    // van a los cubos de desborde, que son 64 y tienen un límite finito.
+    let admitidas = 0;
+    let rechazadas = 0;
+    for (let i = 0; i < 9_000; i += 1) {
+      const resultado = admit('t-lleno', `198.${18 + Math.floor(i / 250 / 250)}.${Math.floor(i / 250) % 250}.${i % 250}`, 1, HORA_MS);
+      if (resultado.ok) admitidas += 1;
+      else {
+        rechazadas += 1;
+        assert.ok(resultado.retryAfter >= 1 && resultado.retryAfter <= 3_600);
+      }
+    }
+    assert.ok(rechazadas > 0, 'falla cerrado: el desborde también se agota');
+    assert.ok(admitidas <= CUBOS_DE_DESBORDE * ESCALA_DESBORDE, `admitió ${admitidas}`);
+    // Reparto: usó muchos de los 64 cubos, no uno solo, y la memoria no pasó del tope más los cubos.
+    const cubos = tamanosDeContadores()['pedidos:t-lleno'] - MAX_CLAVES_POR_CONTADOR;
+    assert.ok(cubos > CUBOS_DE_DESBORDE / 2 && cubos <= CUBOS_DE_DESBORDE, `usó ${cubos} cubos`);
+    // Las bloqueadas siguen bloqueadas tras toda esa rotación.
     assert.equal(admit('t-lleno', '172.16.0.1', 1, HORA_MS).ok, false);
+    assert.equal(admit('t-lleno', '172.16.0.0', 1, HORA_MS).ok, false);
     // Al vencer la ventana se barren las vencidas y una dirección nueva vuelve a tener su cupo.
     mock.timers.tick(HORA_MS + 2_000);
     assert.equal(admit('t-lleno', '203.0.113.210', 1, HORA_MS).ok, true);
-    assert.equal(admit('t-lleno', '203.0.113.211', 1, HORA_MS).ok, true);
+    assert.equal(admit('t-lleno', '203.0.114.211', 1, HORA_MS).ok, true);
     assert.ok(tamanosDeContadores()['pedidos:t-lleno'] < MAX_CLAVES_POR_CONTADOR);
   } finally {
     mock.timers.reset();
+  }
+});
+
+test('contadores: un prefijo que intenta llenar el mapa no deja fuera a los clientes de otros prefijos', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_800_650_000_000 });
+  try {
+    // Medio mapa de otras redes, activas y con pocos pedidos.
+    llenar('t-prefijo', 5_000, 3);
+    // Un atacante con un /64 IPv6 presenta 5.000 direcciones, una vez cada una.
+    let admitidas = 0;
+    for (let i = 0; i < 5_000; i += 1) {
+      if (admit('t-prefijo', `2001:db8:abcd:12::${i.toString(16)}`, 3, HORA_MS).ok) admitidas += 1;
+    }
+    // Obtiene su cuota de claves (256) y lo que deja el contador de su prefijo (16×3), nada más.
+    assert.equal(admitidas, CUOTA_POR_PREFIJO + ESCALA_PREFIJO * 3);
+    assert.ok(tamanosDeContadores()['pedidos:t-prefijo'] <= 5_000 + CUOTA_POR_PREFIJO + 1);
+    // Un cliente de otra red entra con su propio contador: tres pedidos sí, el cuarto no.
+    for (const otra of ['203.0.113.7', '2001:db8:9999:1::5']) {
+      for (let i = 0; i < 3; i += 1) assert.equal(admit('t-prefijo', otra, 3, HORA_MS).ok, true, `${otra} pedido ${i + 1}`);
+      assert.equal(admit('t-prefijo', otra, 3, HORA_MS).ok, false, `${otra} tope propio`);
+    }
+    // Una dirección del atacante que ya estaba en su límite sigue bloqueada, no se desaloja.
+    const fija = '2001:db8:abcd:99::1';
+    for (let i = 0; i < 3; i += 1) assert.equal(admit('t-prefijo', fija, 3, HORA_MS).ok, true);
+    for (let i = 0; i < 300; i += 1) admit('t-prefijo', `2001:db8:abcd:99::${(0x1000 + i).toString(16)}`, 3, HORA_MS);
+    assert.equal(admit('t-prefijo', fija, 3, HORA_MS).ok, false, 'la bloqueada sigue bloqueada');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: al vencer las claves de un prefijo lleno, sus direcciones vuelven a tener contador propio (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_800_660_000_000 });
+  try {
+    for (let i = 0; i < CUOTA_POR_PREFIJO + 10; i += 1) admit('t-prefijo-vence', `2001:db8:1:2::${i.toString(16)}`, 3, HORA_MS);
+    mock.timers.tick(HORA_MS + 1_000);
+    const nueva = '2001:db8:1:2::ffff';
+    for (let i = 0; i < 3; i += 1) assert.equal(admit('t-prefijo-vence', nueva, 3, HORA_MS).ok, true);
+    assert.equal(admit('t-prefijo-vence', nueva, 3, HORA_MS).ok, false, 'contador propio, no el del prefijo');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: el prefijo de red agrupa IPv4 por /24 e IPv6 por /64 y no inventa prefijos', () => {
+  assert.equal(prefijoDe('203.0.113.7'), '4:203.0.113');
+  assert.equal(prefijoDe('203.0.113.200'), '4:203.0.113');
+  assert.equal(prefijoDe('::ffff:203.0.113.9'), '4:203.0.113');
+  assert.equal(prefijoDe('2001:db8:abcd:12::1'), prefijoDe('2001:DB8:abcd:0012:ffff:0:0:2'));
+  assert.notEqual(prefijoDe('2001:db8:abcd:12::1'), prefijoDe('2001:db8:abcd:13::1'));
+  assert.equal(prefijoDe('::1'), '6:0:0:0:0');
+  for (const noEs of ['sin-ip', 'correo@ejemplo.bo', '1.2.3', '1:2:3', 'zzzz::1', '~d:3', '1::2::3']) {
+    assert.equal(prefijoDe(noEs), null, noEs);
   }
 });
 
@@ -393,7 +458,7 @@ test('contadores: con el mapa lleno de direcciones con pocos pedidos, la navegac
   }
 });
 
-test('contadores de filas: con el mapa lleno de direcciones agotadas, las nuevas comparten un solo presupuesto', () => {
+test('contadores de filas: con el mapa lleno de direcciones agotadas, las nuevas caen en cubos de desborde con presupuesto acotado', () => {
   mock.timers.enable({ apis: ['Date'], now: 1_800_800_000_000 });
   try {
     for (let i = 0; i < MAX_CLAVES_POR_CONTADOR; i += 1) {
@@ -402,11 +467,13 @@ test('contadores de filas: con el mapa lleno de direcciones agotadas, las nuevas
       reserve('t-filas-lleno', ip, 10, HORA_MS).saldar(10);
     }
     assert.equal(remaining('t-filas-lleno', '172.20.0.0', 10, HORA_MS), 0, 'la agotada sigue agotada');
-    assert.equal(remaining('t-filas-lleno', '203.0.113.231', 10, HORA_MS), 10);
-    reserve('t-filas-lleno', '203.0.113.231', 10, HORA_MS).saldar(10);
-    // La siguiente dirección nueva ya no tiene presupuesto: el de desborde se agotó.
-    assert.equal(remaining('t-filas-lleno', '203.0.113.232', 10, HORA_MS), 0);
-    assert.ok(tamanosDeContadores()['filas:t-filas-lleno'] <= MAX_CLAVES_POR_CONTADOR + 1);
+    // Una dirección nueva tiene el presupuesto de su cubo (mayor que el individual, finito).
+    const nuevo = remaining('t-filas-lleno', '203.0.113.231', 10, HORA_MS);
+    assert.equal(nuevo, 10 * ESCALA_DESBORDE);
+    // Gastado el cubo, quien cae en él se queda sin nada: falla cerrado.
+    reserve('t-filas-lleno', '203.0.113.231', nuevo, HORA_MS).saldar(nuevo);
+    assert.equal(remaining('t-filas-lleno', '203.0.113.231', 10, HORA_MS), 0);
+    assert.ok(tamanosDeContadores()['filas:t-filas-lleno'] <= MAX_CLAVES_POR_CONTADOR + CUBOS_DE_DESBORDE);
   } finally {
     mock.timers.reset();
   }

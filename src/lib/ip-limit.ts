@@ -42,33 +42,66 @@ export interface Admission {
   deshacer?: () => void;
 }
 
-/**
- * Cuántas direcciones recuerda cada contador, como máximo, y qué pasa al llegar.
+/*
+ * DISEÑO DE LOS CONTADORES ACOTADOS
  *
- * Sin tope, quien presenta una dirección distinta en cada pedido hace crecer la
- * memoria del proceso sin límite. Con tope, una dirección NUEVA que llega con el
- * mapa lleno se atiende así, en este orden y sin recorrer el mapa entero por
- * pedido:
- *   1. se barren las entradas vencidas (a lo más una vez por segundo por contador);
- *   2. si sigue lleno, se desaloja la entrada más antigua que NO esté en su
- *      límite (mira hasta `BUSQUEDA_DE_VICTIMA` del principio): una dirección
- *      con pocos pedidos que dejó de pedir se olvida; una que está en su límite
- *      (o por encima) NUNCA se desaloja, porque soltarla le regalaría el cupo a
- *      quien rota direcciones para borrar su propio contador;
- *   3. si no hay a quién desalojar (el mapa está lleno de direcciones en su
- *      límite) FALLA CERRADO: la dirección nueva comparte un único contador de
- *      desborde, con el mismo límite que cualquiera. Así, mientras dure un
- *      ataque con diez mil direcciones activas, los visitantes nuevos de ese
- *      contador comparten un cupo, en vez de que cada uno obtenga uno entero.
+ * Problema. Cada contador (un nombre de cupo) recuerda las direcciones que
+ * pidieron. Sin tope, quien presenta una dirección distinta en cada pedido hace
+ * crecer la memoria del proceso sin límite; con un tope ingenuo (desalojar la
+ * más antigua) el atacante borra su propio contador bloqueado. El diseño busca
+ * que lo uno ni lo otro: memoria acotada Y que quien está bloqueado siga
+ * bloqueado, sin dejar fuera a los clientes de otras redes.
  *
- * El peor caso de memoria es `MAX_CLAVES_POR_CONTADOR` direcciones por contador,
- * cada una con a lo más tantos tiempos como su límite (un pedido rechazado no
- * anota nada); las claves de más de `MAX_LARGO_CLAVE` caracteres no son
- * direcciones y se recortan, así que ninguna clave pesa más que eso.
+ * Reglas, en el orden en que se aplican a una dirección NUEVA (las ya conocidas
+ * pasan directo, sin nada de esto):
+ *   1. Cuota por prefijo de red. Las claves se agrupan por /24 (IPv4) o /64
+ *      (IPv6) y cada prefijo puede tener a lo más `CUOTA_POR_PREFIJO` claves en
+ *      el contador. Un prefijo que intenta llenar el mapa se queda sin cuota él
+ *      solo: se liberan las vencidas de ese prefijo y, si sigue sin sitio, las
+ *      claves nuevas de ese prefijo usan el contador del prefijo (`~p:<prefijo>`,
+ *      con `ESCALA_PREFIJO` veces el límite de una dirección). No se desaloja a
+ *      nadie ni se toca otro prefijo: los clientes de otras redes entran con
+ *      normalidad, y quien rota direcciones dentro de su /64 no obtiene un cupo
+ *      nuevo por dirección.
+ *   2. Tope global (`MAX_CLAVES_POR_CONTADOR`). Con el mapa lleno se barren las
+ *      entradas vencidas (a lo más una vez por segundo por contador) y, si
+ *      sigue lleno, se desaloja la más antigua que NO esté en su límite (mira
+ *      hasta `BUSQUEDA_DE_VICTIMA` del principio). Las que están en su límite o
+ *      por encima NUNCA se desalojan.
+ *   3. Si no hay a quién desalojar, la clave va a uno de `CUBOS_DE_DESBORDE`
+ *      contadores de desborde, elegido por hash de la clave y con
+ *      `ESCALA_DESBORDE` veces el límite de una dirección. Es el último
+ *      recurso: reparte a los recién llegados en vez de apilarlos en un solo
+ *      cuello, y sigue acotando a quien rota claves (falla cerrado, no abierto).
+ *
+ * Memoria. A lo más `MAX_CLAVES_POR_CONTADOR` claves por contador más los
+ * contadores de prefijo y de desborde (<= 64 + MAX/CUOTA), cada una con a lo más
+ * tantos tiempos como su límite (un pedido rechazado no anota nada). Las claves
+ * se recortan a `MAX_LARGO_CLAVE` caracteres y las que empiezan por `~` se
+ * reescriben, para que nadie escriba el nombre de un contador de desborde.
+ *
+ * Desviación consciente respecto de «desalojar llenas del prefijo que pasa su
+ * cuota»: ninguna clave se desaloja por pasar la cuota de su prefijo, ni
+ * siquiera las que están en su límite. Rotar direcciones dentro de un /64 le
+ * regalaría el cupo que acaba de agotar; el contador del prefijo lo impide sin
+ * tocar a nadie más. Costo: más de `CUOTA_POR_PREFIJO` clientes activos en un
+ * mismo prefijo (una red enorme detrás de un /24 o un /64) comparten el
+ * contador del prefijo, con 16 veces el límite individual.
+ *
+ * Límites conocidos. (a) Un atacante con muchos prefijos distintos puede llenar
+ * el mapa de claves activas: los clientes nuevos entonces caen en los cubos de
+ * desborde (cupo compartido, mucho mayor que el individual) y los ya conocidos
+ * no se ven afectados. La mitigación real de eso es el proxy o el WAF, no este
+ * archivo. (b) La memoria vive en el proceso: un despliegue la pone a cero.
+ * (c) Con `X-Forwarded-For` falsificable (hasta que `clientIp` lo valide) el
+ * atacante elige sus prefijos; este diseño acota el daño, no lo evita.
  */
 export const MAX_CLAVES_POR_CONTADOR = 10_000;
 export const MAX_LARGO_CLAVE = 64;
-export const CLAVE_DE_DESBORDE = '~desborde';
+export const CUOTA_POR_PREFIJO = 256;
+export const CUBOS_DE_DESBORDE = 64;
+export const ESCALA_DESBORDE = 100;
+export const ESCALA_PREFIJO = 16;
 const BUSQUEDA_DE_VICTIMA = 128;
 const BARRIDO_MINIMO_MS = 1_000;
 
@@ -93,37 +126,133 @@ function armarBarrido(): void {
 
 type Estado = 'vencida' | 'bajo' | 'lleno';
 
-/** La clave como se guarda: nunca más larga que `MAX_LARGO_CLAVE`. */
-const acotada = (clave: string): string =>
-  clave.length > MAX_LARGO_CLAVE ? clave.slice(0, MAX_LARGO_CLAVE) : clave;
+/**
+ * El prefijo de red de una clave que es una dirección: /24 en IPv4, /64 en IPv6
+ * (también la IPv4 mapeada). `null` para lo que no es una dirección y para los
+ * contadores de desborde, que no cuentan para ninguna cuota.
+ */
+export function prefijoDe(clave: string): string | null {
+  if (clave.charCodeAt(0) === 126) return null;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/u.exec(clave);
+  if (v4) return `4:${v4[1]}.${v4[2]}.${v4[3]}`;
+  if (!clave.includes(':')) return null;
+  const mapeada = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/iu.exec(clave);
+  if (mapeada) return `4:${mapeada[1]}.${mapeada[2]}.${mapeada[3]}`;
+  const mitades = clave.toLowerCase().split('::');
+  if (mitades.length > 2) return null;
+  const grupos = (texto: string | undefined): string[] => (texto ? texto.split(':') : []);
+  const izquierda = grupos(mitades[0]);
+  const derecha = grupos(mitades[1]);
+  const total = izquierda.length + derecha.length;
+  if (mitades.length === 1 ? total !== 8 : total > 7) return null;
+  const completa = [...izquierda, ...Array<string>(8 - total).fill('0'), ...derecha];
+  if (!completa.every((grupo) => /^[0-9a-f]{1,4}$/u.test(grupo))) return null;
+  return `6:${completa
+    .slice(0, 4)
+    .map((grupo) => Number.parseInt(grupo, 16).toString(16))
+    .join(':')}`;
+}
 
 /**
- * Con qué clave se anota `clave` en `cupo`: ella misma, o el contador de desborde
- * si el mapa está lleno y no hay a quién desalojar. Ver el comentario de arriba.
+ * Un contador: el `Map` de claves más un índice de qué claves tiene cada prefijo
+ * de red, para poder acotar a un prefijo sin recorrer el mapa. Todo `set` y
+ * `delete` pasa por aquí, así que el índice no se desfasa.
+ */
+class Cupo<T> extends Map<string, T> {
+  private readonly porPrefijo = new Map<string, Set<string>>();
+
+  override set(clave: string, valor: T): this {
+    const prefijo = prefijoDe(clave);
+    if (prefijo) {
+      let claves = this.porPrefijo.get(prefijo);
+      if (!claves) {
+        claves = new Set();
+        this.porPrefijo.set(prefijo, claves);
+      }
+      claves.delete(clave);
+      claves.add(clave);
+    }
+    return super.set(clave, valor);
+  }
+
+  override delete(clave: string): boolean {
+    const prefijo = prefijoDe(clave);
+    if (prefijo) {
+      const claves = this.porPrefijo.get(prefijo);
+      if (claves) {
+        claves.delete(clave);
+        if (claves.size === 0) this.porPrefijo.delete(prefijo);
+      }
+    }
+    return super.delete(clave);
+  }
+
+  clavesDe(prefijo: string): ReadonlySet<string> | undefined {
+    return this.porPrefijo.get(prefijo);
+  }
+}
+
+/** La clave como se guarda: nunca más larga que `MAX_LARGO_CLAVE` ni con la forma de un contador interno. */
+function acotada(clave: string): string {
+  const corta = clave.length > MAX_LARGO_CLAVE ? clave.slice(0, MAX_LARGO_CLAVE) : clave;
+  return corta.charCodeAt(0) === 126 ? `_${corta.slice(1)}` : corta;
+}
+
+/** Un hash pequeño y estable (FNV-1a) para repartir las claves entre los cubos de desborde. */
+function hashDe(texto: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < texto.length; i += 1) {
+    h ^= texto.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+/**
+ * Con qué clave se anota `clave` en `cupo` y con qué escala de su límite: ella
+ * misma (escala 1), o un contador de prefijo o de desborde (escala mayor). Ver
+ * el comentario de diseño de arriba.
  */
 function resolver<T>(
-  cupo: Map<string, T>,
+  cupo: Cupo<T>,
   id: string,
   clave: string,
   ahora: number,
   estadoDe: (valor: T) => Estado,
-): string {
-  if (clave === CLAVE_DE_DESBORDE || cupo.has(clave) || cupo.size < MAX_CLAVES_POR_CONTADOR) return clave;
+): { clave: string; escala: number } {
+  if (cupo.has(clave)) return { clave, escala: 1 };
+  const prefijo = prefijoDe(clave);
+  if (prefijo) {
+    const delPrefijo = cupo.clavesDe(prefijo);
+    if (delPrefijo && delPrefijo.size >= CUOTA_POR_PREFIJO) {
+      // Primero se liberan las vencidas de este prefijo (a lo más `CUOTA_POR_PREFIJO` pasos).
+      for (const otra of [...delPrefijo]) {
+        if (estadoDe(cupo.get(otra) as T) === 'vencida') cupo.delete(otra);
+      }
+      // Sin cupo de claves, no se desaloja a nadie (ni siquiera a las inofensivas: quien
+      // rota direcciones dentro de su /64 se quedaría con un cupo nuevo en cada pedido):
+      // las claves nuevas de ESTE prefijo comparten el contador del prefijo.
+      if ((cupo.clavesDe(prefijo)?.size ?? 0) >= CUOTA_POR_PREFIJO) {
+        return { clave: `~p:${prefijo}`, escala: ESCALA_PREFIJO };
+      }
+    }
+  }
+  if (cupo.size < MAX_CLAVES_POR_CONTADOR) return { clave, escala: 1 };
   if (ahora - (ultimoBarrido.get(id) ?? 0) >= BARRIDO_MINIMO_MS) {
     ultimoBarrido.set(id, ahora);
     for (const [otra, valor] of cupo) if (estadoDe(valor) === 'vencida') cupo.delete(otra);
-    if (cupo.size < MAX_CLAVES_POR_CONTADOR) return clave;
+    if (cupo.size < MAX_CLAVES_POR_CONTADOR) return { clave, escala: 1 };
   }
   let vistas = 0;
   for (const [otra, valor] of cupo) {
     if (vistas++ >= BUSQUEDA_DE_VICTIMA) break;
-    if (otra === CLAVE_DE_DESBORDE) continue;
+    if (otra.charCodeAt(0) === 126) continue;
     if (estadoDe(valor) !== 'lleno') {
       cupo.delete(otra);
-      return clave;
+      return { clave, escala: 1 };
     }
   }
-  return CLAVE_DE_DESBORDE;
+  return { clave: `~d:${hashDe(clave) % CUBOS_DE_DESBORDE}`, escala: ESCALA_DESBORDE };
 }
 
 /** Deja `clave` como la más reciente de `cupo` (el `Map` conserva el orden de inserción). */
@@ -194,6 +323,16 @@ export function tamanosDeContadores(): Record<string, number> {
   return tamanos;
 }
 
+/** El `Cupo` de un contador de pedidos, creándolo si no existe. */
+function cupoDePedidos(nombre: string): Cupo<number[]> {
+  let cupo = ventanas.get(nombre) as Cupo<number[]> | undefined;
+  if (!cupo) {
+    cupo = new Cupo();
+    ventanas.set(nombre, cupo);
+  }
+  return cupo;
+}
+
 /**
  * Admite un pedido de `ip` en el cupo `nombre` si en los últimos `ventanaMs`
  * hubo menos de `maximo`. Un pedido rechazado no cuenta: quien insiste no
@@ -204,52 +343,61 @@ export function admit(nombre: string, ip: string, maximo: number, ventanaMs: num
   armarBarrido();
   ventanaDe.set(nombre, ventanaMs);
   maximoDe.set(nombre, maximo);
-  let cupo = ventanas.get(nombre);
-  if (!cupo) {
-    cupo = new Map();
-    ventanas.set(nombre, cupo);
-  }
-  const clave = resolver(cupo, `p:${nombre}`, acotada(ip), ahora, estadoDePedidos(ahora, ventanaMs, maximo));
+  const cupo = cupoDePedidos(nombre);
+  const { clave, escala } = resolver(
+    cupo,
+    `p:${nombre}`,
+    acotada(ip),
+    ahora,
+    estadoDePedidos(ahora, ventanaMs, maximo),
+  );
+  const tope = maximo * escala;
   const previos = cupo.get(clave) ?? [];
   const caducados = vencidos(previos, ahora, ventanaMs);
   const recientes = caducados ? previos.slice(caducados) : previos;
-  if (recientes.length >= maximo) {
+  if (recientes.length >= tope) {
     colocar(cupo, clave, recientes);
     return { ok: false, retryAfter: Math.max(1, Math.ceil((ventanaMs - (ahora - (recientes[0] ?? ahora))) / 1000)) };
   }
   recientes.push(ahora);
   colocar(cupo, clave, recientes);
-  const mapa = cupo;
   return {
     ok: true,
     retryAfter: 0,
     deshacer: () => {
-      const tiempos = mapa.get(clave);
+      const tiempos = cupo.get(clave);
       const donde = tiempos ? tiempos.lastIndexOf(ahora) : -1;
       if (tiempos && donde >= 0) tiempos.splice(donde, 1);
     },
   };
 }
 
-const gastos = new Map<string, Map<string, Array<{ t: number; n: number }>>>();
+const gastos = new Map<string, Cupo<Array<{ t: number; n: number }>>>();
 
 /**
- * Los gastos de `ip` que siguen dentro de la ventana, con la clave con que se
- * guardan, o `undefined` si no hay. No crea entradas: solo mira (y, con el mapa
- * lleno, puede desalojar una entrada inofensiva para dejar sitio; ver `resolver`).
+ * Los gastos de `ip` que siguen dentro de la ventana y la escala de su límite
+ * (1 salvo en un contador de prefijo o de desborde), o `undefined` si no hay.
+ * No crea entradas: solo mira (y, con un tope lleno, puede desalojar una entrada
+ * inofensiva para dejar sitio; ver `resolver`).
  */
 function gastosVigentes(nombre: string, ip: string, ventanaMs: number, ahora: number) {
   const cupo = gastos.get(nombre);
   if (!cupo) return undefined;
   const maximo = maximoDe.get(nombre) ?? Number.POSITIVE_INFINITY;
-  const clave = resolver(cupo, `g:${nombre}`, acotada(ip), ahora, estadoDeGastos(ahora, ventanaMs, maximo));
+  const { clave, escala } = resolver(
+    cupo,
+    `g:${nombre}`,
+    acotada(ip),
+    ahora,
+    estadoDeGastos(ahora, ventanaMs, maximo),
+  );
   const lista = cupo.get(clave);
-  if (!lista) return undefined;
+  if (!lista) return { vigentes: undefined, escala };
   const vigentes = lista.filter((g) => ahora - g.t < ventanaMs);
-  if (vigentes.length === lista.length) return lista;
+  if (vigentes.length === lista.length) return { vigentes: lista, escala };
   if (vigentes.length) cupo.set(clave, vigentes);
   else cupo.delete(clave);
-  return vigentes;
+  return { vigentes, escala };
 }
 
 /**
@@ -260,8 +408,9 @@ function gastosVigentes(nombre: string, ip: string, ventanaMs: number, ahora: nu
 export function remaining(nombre: string, ip: string, maximo: number, ventanaMs: number): number {
   maximoDe.set(nombre, maximo);
   ventanaDe.set(nombre, ventanaMs);
-  const vigentes = gastosVigentes(nombre, ip, ventanaMs, Date.now()) ?? [];
-  return Math.max(0, maximo - vigentes.reduce((suma, g) => suma + g.n, 0));
+  const visto = gastosVigentes(nombre, ip, ventanaMs, Date.now());
+  const gastado = (visto?.vigentes ?? []).reduce((suma, g) => suma + g.n, 0);
+  return Math.max(0, maximo * (visto?.escala ?? 1) - gastado);
 }
 
 /**
@@ -279,8 +428,9 @@ export function waitFor(
   necesita: number,
 ): number {
   const ahora = Date.now();
-  const vigentes = gastosVigentes(nombre, ip, ventanaMs, ahora) ?? [];
-  let libre = maximo - vigentes.reduce((suma, g) => suma + g.n, 0);
+  const visto = gastosVigentes(nombre, ip, ventanaMs, ahora);
+  const vigentes = visto?.vigentes ?? [];
+  let libre = maximo * (visto?.escala ?? 1) - vigentes.reduce((suma, g) => suma + g.n, 0);
   let espera = 0;
   for (const gasto of vigentes) {
     if (libre >= Math.max(1, necesita)) break;
@@ -310,11 +460,17 @@ export function reserve(
   ventanaDe.set(nombre, ventanaMs);
   let cupo = gastos.get(nombre);
   if (!cupo) {
-    cupo = new Map();
+    cupo = new Cupo();
     gastos.set(nombre, cupo);
   }
   const maximo = maximoDe.get(nombre) ?? Number.POSITIVE_INFINITY;
-  const clave = resolver(cupo, `g:${nombre}`, acotada(ip), ahora, estadoDeGastos(ahora, ventanaMs, maximo));
+  const { clave } = resolver(
+    cupo,
+    `g:${nombre}`,
+    acotada(ip),
+    ahora,
+    estadoDeGastos(ahora, ventanaMs, maximo),
+  );
   const gasto = { t: ahora, n: Math.max(0, cantidad) };
   const vigentes = (cupo.get(clave) ?? []).filter((g) => ahora - g.t < ventanaMs);
   vigentes.push(gasto);
