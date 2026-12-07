@@ -172,9 +172,22 @@ Yape no avisa al sitio. Tras pagar el QR con el código de pedido (`DB-XXXX-XXXX
 | Pieza | Dónde | Notas |
 |---|---|---|
 | Aviso del cliente | `POST /api/servicios/reclamo` (y `GET ?codigo=` para el estado) | Mismo origen obligatorio; 5 avisos al día por dirección, por cuenta y por pedido (`ip-limit`); el prefijo de red (`origin`) lo calcula el servidor con `clientIp()`, nunca el cuerpo |
-| Correspondencia código/pedido | `reclamo-red.ts` | El núcleo solo valida la forma del código: el tablero lee `operations.service_inquiry` (solo `service_inquiry_id` y `plan_code`) con `DASHBOARD_DATABASE_URL` y exige `orderCode(id) === código`. **Esa conexión necesita `SELECT` sobre esa tabla**; sin él el aviso da 503 y lo deja en el registro con el código de PostgreSQL |
-| Correo al operador | `SERVICIOS_CORREO_OPERADOR` + Resend | Un aviso por reclamo hasta 3 al día por origen y 20 en total; pasado el tope, UN resumen a los 15 min con `newSince` y `counts.OPEN` del núcleo. Enlace a `/admin/clientes?reclamo=<id>` con `ADMIN_PUBLIC_ORIGIN` (o `ADMIN_HOST`, o `SITE_ORIGIN`); sin origen seguro el correo sale sin enlace. Sin la variable, la cola del portal sigue y `/admin/health` lo señala |
+| Correspondencia código/pedido | `reclamo-red.ts` | El núcleo solo valida la forma del código: el tablero lee `operations.service_inquiry` con `DASHBOARD_DATABASE_URL` y exige `orderCode(id) === código`. Ver «Prerrequisito de base» abajo |
+| Correo al operador | `SERVICIOS_CORREO_OPERADOR` + Resend | Un aviso por reclamo hasta 3 al día por origen y 20 en total; pasado el tope, UN resumen a los 15 min con el conteo de este proceso (el total de la cola se ve en el portal; el sitio no firma el rol de operador, SEG-03). Enlace a `/admin/clientes?reclamo=<id>` con `ADMIN_PUBLIC_ORIGIN` (o `ADMIN_HOST`, o `SITE_ORIGIN`); sin origen seguro el correo sale sin enlace. Sin la variable, la cola del portal sigue y `/admin/health` lo señala |
 | Correo al cliente | Portal, al verificar o rechazar | «Pago recibido» con plan y vigencia; el rechazo lleva el motivo del operador. Solo al correo de la cuenta (o del pedido); la respuesta del portal dice si salió |
 
 El comprobante en imagen **no se admite** (decisión del núcleo): el número de operación basta y no se guarda ningún archivo.
+
+**Prerrequisito de base (verificar en vivo antes de fusionar).** La conexión `DASHBOARD_DATABASE_URL` debe poder leer dos tablas. Con `backend_reader` ya tiene `SELECT` sobre `operations.service_inquiry`; si el tablero conecta con otro rol, el mínimo propuesto, solo de las columnas usadas, es:
+
+```sql
+GRANT SELECT (service_inquiry_id, plan_code, created_at, full_name, email, organization)
+  ON operations.service_inquiry TO <rol_del_tablero>;
+GRANT SELECT (subscriber_account_id, service_inquiry_id)
+  ON operations.subscriber_account TO <rol_del_tablero>;
+```
+
+Sin esos permisos el aviso falla CERRADO: `POST /api/servicios/reclamo` responde **503 `ORDER_LOOKUP_FAILED`** («No se pudo comprobar el pedido en este momento…») y el registro dice `[reclamo] no se pudo leer operations.service_inquiry <código de PostgreSQL>` (o `…subscriber_account`; 42501 es «permission denied»). El `GET` contesta `{ claim: null }`. El `GRANT` lo da el usuario o quien administre la base; este código no lo ejecuta.
+
+**Una sola compuerta de acceso.** El `POST` y el `GET` usan la misma decisión (`decidirAcceso`): un pedido con cuenta solo lo ve o lo reclama la sesión de esa cuenta; para cualquier otro, el `GET` contesta `{ claim: null }`, idéntico a un código inexistente. Al anónimo nunca se le devuelve el motivo del rechazo (llega por correo y se ve en Mi cuenta). La consulta se limita por dirección (120/h) y por código (30/h).
 

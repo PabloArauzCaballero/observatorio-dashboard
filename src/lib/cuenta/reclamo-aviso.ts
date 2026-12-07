@@ -13,8 +13,9 @@ import type { ReclamoNuevo } from './reclamo-servicio';
  * El correo al operador por cada «Ya pagué» nuevo, sin que pueda inundar su
  * bandeja. Hasta el tope diario (por origen y en total) cada reclamo manda su
  * aviso; pasado el tope, los demás se juntan y sale UN solo resumen con lo que
- * llegó desde el último aviso (`newSince`) y lo que espera en total
- * (`counts.OPEN`), que el núcleo cuenta.
+ * llegó en este proceso desde el último correo. El total de la cola se ve en el
+ * portal: el rol de sitio no puede pedirle al núcleo `newSince` ni `counts`, que
+ * son del operador, y el sitio no firma ningún otro rol (SEG-03).
  *
  * Dos límites que hay que conocer. Los contadores viven en la memoria de este
  * proceso (un reinicio los pone en cero: a lo sumo se repite un día de topes).
@@ -39,8 +40,6 @@ export interface AvisadorDeps {
   enlaceCola(): string | null;
   /** Nombre y correo del pedido (sin cuenta), para el aviso; `null` si no se pudo leer. */
   datosDelPedido(serviceInquiryId: string): Promise<{ nombre: string; correo: string; organizacion: string | null } | null>;
-  /** `newSince` y `counts.OPEN` del núcleo desde un instante, o `null` si no se pudo preguntar. */
-  conteo(desdeIso: string): Promise<{ nuevos: number; abiertos: number } | null>;
   programar(accion: () => void, ms: number): void;
   topes?: { porOrigen?: number; totales?: number; demoraMs?: number };
 }
@@ -74,12 +73,10 @@ export function crearAvisador(deps: AvisadorDeps) {
     estado.pendiente = false;
     const buzon = deps.buzon();
     if (!buzon || estado.sinAvisar === 0) return false;
-    const ahora = deps.ahora();
-    const desde = new Date(estado.ultimoMs ?? ahora - 24 * 3_600_000).toISOString();
-    const contado = await deps.conteo(desde).catch(() => null);
+    // Solo el conteo de este proceso: el total de la cola vive en el portal, que es la fuente de verdad.
     const correo = resumenReclamosOperador({
-      nuevos: contado?.nuevos ?? estado.sinAvisar,
-      abiertos: contado?.abiertos ?? null,
+      nuevos: estado.sinAvisar,
+      abiertos: null,
       enlace: deps.enlaceCola(),
     });
     const { sent } = await deps.enviar({ to: buzon, ...correo });
