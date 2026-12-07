@@ -92,3 +92,36 @@ test('todo lo que el compose declara con valor por omisión de cobro coincide co
   assert.equal(DEFAULT_QR_URL, '/cobro/yape-qr-tarjeta.png');
   assert.ok(compose.includes(`:-${DEFAULT_QR_URL}}`));
 });
+
+/* ---- Lo decidido en la revisión de la fase 3 (texto: fija lo que se escribió, no lo que haga Coolify) ---- */
+
+test('SITE_ORIGIN es obligatoria en todos los despliegues y la guía lista el orden de las variables', () => {
+  for (const [nombre, texto] of [['guía', guia], ['.env.example', ejemplo], ['compose', compose]]) {
+    assert.match(texto, /OBLIGATORIA/iu, nombre);
+    assert.match(texto, /ADMIN_ENVIRONMENT_LABEL=produccion/u, nombre);
+  }
+  assert.match(guia, /Orden de despliegue de variables/u);
+  assert.match(guia, /antes\*\* que el código/u);
+  // Ya no se dice que una etiqueta vacía es producción.
+  assert.doesNotMatch(guia, /vacía o «producción» (es|=) producción/u);
+  assert.doesNotMatch(ejemplo, /vacia o\s*#?\s*«produccion» = produccion/u);
+});
+
+test('la guía declara la dependencia del mes de La Paz con el núcleo (DIN-06)', () => {
+  assert.match(guia, /requiere el núcleo con DIN-06 desplegado/u);
+});
+
+test('.env.example genera el digest de ADMIN_OPERATORS por stdin, sin la clave como argumento', () => {
+  assert.match(ejemplo, /read -rs CLAVE; printf %s "\$CLAVE" \| node -e/u);
+  assert.doesNotMatch(ejemplo, /process\.argv\[1\]/u);
+});
+
+test('la tarea de avisos de la guía usa 127.0.0.1, como el HEALTHCHECK del compose', () => {
+  assert.match(guia, /fetch\('http:\/\/127\.0\.0\.1:3000\/api\/servicios\/avisos'/u);
+  assert.match(compose, /fetch\('http:\/\/127\.0\.0\.1:3000\/api\/version'/u);
+});
+
+test('el plan de monetización ya no habla de transferencia ni de QR del banco', () => {
+  assert.doesNotMatch(plan, /QR \/ transferencia|QR real del banco/u);
+  assert.match(plan, /\*\*Solo Yape\*\*/u);
+});

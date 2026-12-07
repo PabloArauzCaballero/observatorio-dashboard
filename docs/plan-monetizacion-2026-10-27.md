@@ -9,7 +9,7 @@ datos (descargas sin tope, API, reportería) y el uso intensivo del chat.
 
 | Tema | Decisión |
 |---|---|
-| Cobro | QR / transferencia en bolivianos; la cuenta se activa a mano en `/admin`. Sin pasarela (Stripe no acepta comercios bolivianos). |
+| Cobro | **Solo Yape**, en bolivianos (decisión del 6-dic-2026: no hay transferencia bancaria ni otro medio). El cliente paga con el QR de Yape, escribe el código de pedido en el mensaje del pago, y la cuenta se activa a mano en `/admin` cuando el equipo verifica el pago en su app Yape. Sin pasarela de pagos: ninguna acepta comercios bolivianos. El QR vence el 06-dic-2028 (ver `cobro-yape-qr.md`). |
 | Qué se controla | El mapa de lugares **y** el chat, más todas las descargas del tablero. |
 | Visitante sin cuenta | Descarga sin registrarse, con tope de **500 filas** por archivo y aviso «completo con un plan». |
 | Inicio de sesión del cliente | Correo + contraseña. La cuenta la crea el operador; el cliente fija su contraseña con un enlace de un solo uso. |
@@ -145,7 +145,7 @@ Verificación: un script de prueba recorre cada ruta con una llave de test, agot
 | Número de WhatsApp de ventas | 1 |
 | Correo de ventas | 1 |
 | Confirmar los precios y cupos de la sección 2 (o ajustarlos) | 1 |
-| El QR real del banco para cobrar (el de Donar sigue siendo de prueba) | 2 |
+| El QR de Yape para cobrar (el vigente vence el 06-dic-2028; el de Donar es otra cosa) | 2 |
 | Cuenta en Resend y los registros DNS de `datosbolivia.com` | 2 |
 | Revisión legal de los términos | antes de cobrar |
 | Cargar en Coolify los secretos nuevos (`CUENTA_SESSION_SECRET`, `RESEND_API_KEY`) | 2 |
