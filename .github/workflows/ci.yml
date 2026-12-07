@@ -1,8 +1,9 @@
 name: dashboard-quality
 
 # Este repositorio no tenia comprobaciones: los PR entraban sin que nada corriera
-# antes. Este flujo es el piso minimo y no construye Next (`next build` pesa y lo
-# valida el despliegue en Coolify): pruebas unitarias puras, tipos y lint.
+# antes. Este flujo es el piso minimo: pruebas unitarias puras, tipos, lint y
+# `next build` (job `build`, con las dos versiones de Node en uso), que corre en
+# la nube porque en la PC pesa demasiado.
 #
 # Corre en los PR hacia dev, test y main, y en cada push a dev y test (la rama
 # desplegable); asi un cambio que ya entro tambien queda comprobado.
@@ -19,9 +20,12 @@ permissions:
 
 # Solo se cancelan corridas viejas de un PR. En push a dev/test NO: si dos PR se
 # fusionan seguidos, cancelar la primera borraria el veredicto de un commit que
-# ya se desplego.
+# ya se desplego. Ademas, en push el grupo es POR SHA: con un grupo por rama,
+# GitHub cancela las corridas PENDIENTES del mismo grupo aunque
+# cancel-in-progress sea false, y tres pushes seguidos dejarian sin veredicto al
+# commit del medio.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
