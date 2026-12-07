@@ -23,7 +23,8 @@ export function GET(request: Request): Promise<Response> {
         estado: account.effectiveStatus,
         pagado_hasta: account.paidUntil,
         cupo_mensual: plan.apiPorMes,
-        usadas: used,
+        // Nunca más usadas que el cupo: el núcleo sigue contando los pedidos rechazados.
+        usadas: Math.min(used, plan.apiPorMes),
         restantes: Math.max(0, plan.apiPorMes - used),
         reinicio: nextQuotaReset(now).toISOString().slice(0, 10),
         por_minuto: plan.apiPorMinuto,

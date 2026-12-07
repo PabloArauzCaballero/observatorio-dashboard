@@ -712,6 +712,9 @@ test('las rutas validan en dos pasos: parseQuery (sintaxis, síncrono) y resoluc
     const file = read(`src/app/api/v1/${route}/route.ts`);
     assert.match(file, /const parseQuery = \(params: URLSearchParams\)/u, route);
     assert.doesNotMatch(file, /parseQuery = async/u, route);
+    // `serve` (#25) corre la sintaxis ANTES de `authorize`: parseQuery es su `validate`, y produce no la repite.
+    assert.match(file, /\}, parseQuery\);/u, `${route}: serve debe recibir parseQuery como validate`);
+    assert.doesNotMatch(file, /= parseQuery\(params\)/u, `${route}: produce no vuelve a validar la sintaxis`);
     // La resolución es asíncrona y usa el catálogo: nunca en parseQuery.
     const syntax = file.slice(file.indexOf('const parseQuery'), file.indexOf('export function GET'));
     assert.doesNotMatch(syntax, /catalogIndex|await/u, `${route}: parseQuery no puede esperar catálogos`);

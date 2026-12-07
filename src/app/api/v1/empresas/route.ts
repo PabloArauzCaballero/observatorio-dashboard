@@ -23,7 +23,7 @@ import { readBusinessDirectoryForExport } from '@/lib/business-directory';
  * catálogo es asíncrona y va dentro de `produce`, ya autorizada: ese 400 SÍ
  * cuenta una consulta mientras `verify` del núcleo sume antes de leer (ver
  * `docs` de la API), y `validate` no puede volverse asíncrono sin reescribir
- * `serve`. Al rebasar sobre #25: `serve(request, 'empresas', produce, parseQuery)`.
+ * `serve`. `parseQuery` se pasa como `validate` de `serve`: `serve(request, 'empresas', produce, parseQuery)`.
  */
 
 export const runtime = 'nodejs';
@@ -47,8 +47,7 @@ const parseQuery = (params: URLSearchParams): EmpresasQuery => {
 };
 
 export function GET(request: Request): Promise<Response> {
-  return serve(request, 'empresas', async ({ params, offset, pageSize }) => {
-    const query = parseQuery(params);
+  return serve(request, 'empresas', async ({ offset, pageSize, query }) => {
     // Sin filtro no se lee el catálogo (`resolveOneFilter` sale antes).
     const known = async (
       name: string,
@@ -87,5 +86,5 @@ export function GET(request: Request): Promise<Response> {
       fuente: `${meta.publisher} (${meta.sourceUrl}). ${meta.note}`,
       actualizado: toIsoInstant(meta.cutDate),
     };
-  });
+  }, parseQuery);
 }

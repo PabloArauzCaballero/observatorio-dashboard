@@ -28,7 +28,7 @@ import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
  * resolución contra el catálogo es asíncrona y va dentro de `produce`, ya
  * autorizada: ese 400 SÍ cuenta una consulta mientras `verify` del núcleo sume
  * antes de leer, y `validate` no puede volverse asíncrono sin reescribir
- * `serve`. Al rebasar sobre #25: `serve(request, 'lugares', produce, parseQuery)`.
+ * `serve`. `parseQuery` se pasa como `validate` de `serve`: `serve(request, 'lugares', produce, parseQuery)`.
  *
  * La lectura misma tiene un techo (`EXPORT_PLACE_LIMIT`, sesenta mil lugares).
  * Si una consulta lo pasa y el plan no la recortó antes, toda página lleva
@@ -64,8 +64,7 @@ const parseQuery = (params: URLSearchParams): LugaresQuery => {
 };
 
 export function GET(request: Request): Promise<Response> {
-  return serve(request, 'lugares', async ({ caller, params, offset, pageSize }) => {
-    const query = parseQuery(params);
+  return serve(request, 'lugares', async ({ caller, offset, pageSize, query }) => {
     // La ciudad es obligatoria, así que su catálogo siempre se lee (también da la grafía canónica
     // de cada fila); el de familias solo si se pidió alguna.
     const cityIndex = await catalogIndex('ciudades');
@@ -122,5 +121,5 @@ export function GET(request: Request): Promise<Response> {
         ...(read.truncated && !capped ? { 'X-Lectura-Truncada': String(EXPORT_PLACE_LIMIT) } : {}),
       },
     };
-  });
+  }, parseQuery);
 }
