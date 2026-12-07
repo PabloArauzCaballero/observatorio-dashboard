@@ -15,7 +15,7 @@ import { currentSession } from '@/lib/admin/session';
 import { ADMIN_STATUS_WORDS, isLocked, listAccounts, statusTone, type AdminAccount } from '@/lib/cuenta/admin';
 import { USAGE_KINDS, USAGE_WORDS, isUuid, type UsageRow } from '@/lib/cuenta/puro';
 import { leerReclamo, listarReclamos, pedidosPorId } from '@/lib/cuenta/reclamo-admin';
-import { ordenarCola } from '@/lib/cuenta/reclamo-puro';
+import { ordenarCola, periodoDelEnlace } from '@/lib/cuenta/reclamo-puro';
 import { readAccount } from '@/lib/cuenta/servidor';
 import { orderCode } from '@/lib/cobro-puro';
 import { PLANS } from '@/lib/plans';
@@ -227,6 +227,7 @@ export default async function ClientsPage({
           </p>
         ) : null}
         <NewClientForm
+          key={`${inquiryId}|${pick('periodo')}`}
           csrf={session.csrf}
           prefill={
             inquiry
@@ -235,6 +236,7 @@ export default async function ClientsPage({
                   fullName: inquiry.fullName,
                   organization: inquiry.organization ?? '',
                   planCode: inquiry.planCode,
+                  billingPeriod: periodoDelEnlace(pick('periodo')),
                   inquiryId: inquiry.serviceInquiryId,
                 }
               : null

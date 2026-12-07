@@ -181,7 +181,7 @@ export function NewClientForm({
   prefill,
 }: {
   csrf: string;
-  prefill: { email: string; fullName: string; organization: string; planCode: string; inquiryId: string } | null;
+  prefill: { email: string; fullName: string; organization: string; planCode: string; billingPeriod: 'MONTHLY' | 'ANNUAL'; inquiryId: string } | null;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -243,7 +243,7 @@ export function NewClientForm({
         </label>
         <label>
           Periodo
-          <select name="billingPeriod" defaultValue="MONTHLY">
+          <select name="billingPeriod" defaultValue={prefill?.billingPeriod ?? 'MONTHLY'}>
             <option value="MONTHLY">Mensual</option>
             <option value="ANNUAL">Anual</option>
           </select>

@@ -10,6 +10,7 @@ import { StateBadge } from '@/components/admin/state-badge';
 import { bs, coberturaSugerida, formatAmount } from '@/lib/cobro-puro';
 import { REASON_MAX, REASON_MIN, type LedgerItem } from '@/lib/cuenta/admin-puro';
 import {
+  enlaceAbrirCuenta,
   etiquetaDelAviso,
   fechaHoraLarga,
   marcasDeReclamo,
@@ -267,7 +268,7 @@ function ClaimItem({
                   ? 'Se preseleccionó la cuenta que lleva el correo del pedido: confirmar que es la correcta.'
                   : 'Ninguna cuenta de esta página lleva el correo del pedido.'}{' '}
                 {reclamo.serviceInquiryId ? (
-                  <Link href={`/admin/clientes?pedido=${reclamo.serviceInquiryId}#nueva-cuenta`}>Abrir la cuenta de este pedido</Link>
+                  <Link href={enlaceAbrirCuenta(reclamo.serviceInquiryId, reclamo.billingPeriod)}>Abrir la cuenta de este pedido</Link>
                 ) : null}
               </p>
             </div>

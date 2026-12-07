@@ -295,6 +295,11 @@ test('el número de operación pide al menos 6 letras o cifras tras normalizar, 
   assert.match(operationProblem(' 1-2 3 4 5 ') ?? '', /al menos 6/u, 'los separadores no cuentan');
   assert.equal(operationProblem('123456'), null);
   assert.equal(operationProblem('ABC-123 456'), null);
+  // La misma regla estricta que el núcleo (`referenceProblem`): ASCII, 3 distintos y una cifra; antes solo medía el largo.
+  assert.match(operationProblem('ABCDEF') ?? '', /al menos una cifra/u);
+  assert.match(operationProblem('000000') ?? '', /repite casi las mismas/u);
+  assert.match(operationProblem('AB12É456') ?? '', /letras de la a a la z/u);
+  assert.equal(operationProblem('１２３４５６'), null, 'el ancho completo se normaliza como en el núcleo');
   assert.equal(cleanReference('  a   b  '), 'a b');
   assert.equal(cleanReference('x'.repeat(300)).length, 200);
 });

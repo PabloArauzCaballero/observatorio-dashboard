@@ -79,6 +79,8 @@ export function crearIndiceDePedidos(opciones: OpcionesDelIndice): IndiceDePedid
   let ultimoCreado: Date | null = null;
   let cargadoEn: number | null = null;
   let leidoEn = 0;
+  /** Si el último intento de lectura falló: con la base caída hay que esperar `refrescoMs` entre intentos. */
+  let falloUltimo = false;
   let enVuelo: Promise<boolean> | null = null;
   let completas = 0;
   let incrementales = 0;
@@ -118,8 +120,13 @@ export function crearIndiceDePedidos(opciones: OpcionesDelIndice): IndiceDePedid
         incrementales += 1;
       }
       leidoEn = ahora;
+      falloUltimo = false;
       return true;
     } catch {
+      // Una lectura fallida también cuenta como intento: con la base caída, un código desconocido
+      // espera `refrescoMs` antes de provocar otra lectura (si no, cada consulta reintentaría sin espera).
+      leidoEn = ahora;
+      falloUltimo = true;
       return false;
     }
   };
@@ -139,10 +146,14 @@ export function crearIndiceDePedidos(opciones: OpcionesDelIndice): IndiceDePedid
       const buscado = normalizarCodigo(codigo);
       if (buscado === null) return { ok: true, valor: null };
       const vencido = cargadoEn !== null && opciones.ahora() - cargadoEn >= reconstruirMs;
-      if (cargadoEn === null || vencido) {
+      // Tras un intento fallido no se vuelve a leer hasta pasado `refrescoMs`; mientras tanto, sin carga no hay respuesta.
+      const enEspera = falloUltimo && opciones.ahora() - leidoEn < refrescoMs;
+      if ((cargadoEn === null || vencido) && !enEspera) {
         const hecho = await refrescar();
         // Sin carga y sin nada que mostrar no se puede decir «no existe».
         if (!hecho && cargadoEn === null) return { ok: false };
+      } else if (cargadoEn === null) {
+        return { ok: false };
       }
       const hallado = porCodigo.get(buscado);
       if (hallado) return { ok: true, valor: hallado };
@@ -151,6 +162,9 @@ export function crearIndiceDePedidos(opciones: OpcionesDelIndice): IndiceDePedid
         if (!(await refrescar())) return { ok: false };
         const ahoraHallado = porCodigo.get(buscado);
         if (ahoraHallado) return { ok: true, valor: ahoraHallado };
+      } else if (falloUltimo) {
+        // La última lectura falló hace poco: no se sabe si el pedido existe, no se dice que no (falla cerrado).
+        return { ok: false };
       }
       return { ok: true, valor: null };
     },
