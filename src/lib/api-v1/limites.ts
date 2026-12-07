@@ -20,6 +20,12 @@ export const API_V1_LIMITS = {
    */
   concurrentPerKey: 1,
   /**
+   * Pedidos pesados simultáneos de una misma CUENTA, con todas sus llaves. Sin
+   * él, una cuenta con tres llaves ocupaba los tres lugares globales y dejaba
+   * sin servicio a las demás. Dos de tres: una cuenta nunca agota el global.
+   */
+  concurrentPerAccount: 2,
+  /**
    * Pedidos pesados simultáneos de toda la API, en este proceso. Es un tope de
    * PEDIDOS, no de conexiones: una ruta puede abrir varias consultas a la vez
    * (prensa, aduana y series hacen un `Promise.all` de 2; un pedido llega a
@@ -30,11 +36,13 @@ export const API_V1_LIMITS = {
   /**
    * Consultas con ámbito de la API que corren a la vez en todo el proceso, esto
    * es, conexiones del pool de diez que la API tiene ocupadas como máximo. Con
-   * cuatro, el sitio conserva seis aun con la API al tope. Una consulta que no
+   * cuatro de pedidos y tres de lecturas compartidas (4 + 3 = 7), el sitio
+   * conserva al menos tres aun con la API al tope. Una consulta que no
    * encuentra lugar espera hasta `poolAcquireMs` y, si no lo consigue, el
    * pedido es un 503 (`ScopeBusy`). Cubre las lecturas que corren dentro del
    * ámbito del pedido; las lecturas compartidas (`held`, `remembered`) se
-   * construyen fuera de él con el pool del sitio y no cuentan aquí.
+   * construyen fuera de él, con sus propios topes (`SHARED_READ_LIMITS`, en
+   * db-scope.ts: hasta 3 conexiones más), y no cuentan aquí.
    */
   concurrentQueries: 4,
   /**
@@ -88,7 +96,7 @@ export const API_V1_LIMITS = {
   exhaustedKeyMs: 30_000,
 } as const;
 
-export type GateScope = 'key' | 'global';
+export type GateScope = 'key' | 'account' | 'global';
 
 export type GateAdmission =
   { ok: true; release: () => void } | { ok: false; scope: GateScope; retryAfter: number };
@@ -102,10 +110,12 @@ export type GateAdmission =
  */
 export class ConcurrencyGate {
   private readonly perKey: number;
+  private readonly perAccount: number;
   private readonly global: number;
   private readonly retryAfterKey: number;
   private readonly retryAfterGlobal: number;
   private readonly byKey = new Map<string, number>();
+  private readonly byAccount = new Map<string, number>();
   private running = 0;
 
   constructor(
@@ -113,22 +123,29 @@ export class ConcurrencyGate {
     global: number = API_V1_LIMITS.concurrentGlobal,
     retryAfterKey: number = API_V1_LIMITS.retryAfterPerKeyS,
     retryAfterGlobal: number = API_V1_LIMITS.retryAfterGlobalS,
+    perAccount: number = API_V1_LIMITS.concurrentPerAccount,
   ) {
     this.perKey = perKey;
+    this.perAccount = perAccount;
     this.global = global;
     this.retryAfterKey = retryAfterKey;
     this.retryAfterGlobal = retryAfterGlobal;
   }
 
-  tryAcquire(key: string): GateAdmission {
-    // Primero la llave: si ella misma está al tope, no es culpa del servidor.
+  /** `account`: la cuenta de la llave, si se conoce; sin ella solo cuentan la llave y el total. */
+  tryAcquire(key: string, account?: string): GateAdmission {
+    // Primero la llave y la cuenta: si ellas mismas están al tope, no es culpa del servidor.
     if ((this.byKey.get(key) ?? 0) >= this.perKey) {
       return { ok: false, scope: 'key', retryAfter: this.retryAfterKey };
+    }
+    if (account !== undefined && (this.byAccount.get(account) ?? 0) >= this.perAccount) {
+      return { ok: false, scope: 'account', retryAfter: this.retryAfterKey };
     }
     if (this.running >= this.global) {
       return { ok: false, scope: 'global', retryAfter: this.retryAfterGlobal };
     }
     this.byKey.set(key, (this.byKey.get(key) ?? 0) + 1);
+    if (account !== undefined) this.byAccount.set(account, (this.byAccount.get(account) ?? 0) + 1);
     this.running += 1;
     let released = false;
     return {
@@ -140,6 +157,11 @@ export class ConcurrencyGate {
         const left = (this.byKey.get(key) ?? 1) - 1;
         if (left > 0) this.byKey.set(key, left);
         else this.byKey.delete(key);
+        if (account !== undefined) {
+          const rest = (this.byAccount.get(account) ?? 1) - 1;
+          if (rest > 0) this.byAccount.set(account, rest);
+          else this.byAccount.delete(account);
+        }
       },
     };
   }
@@ -152,6 +174,11 @@ export class ConcurrencyGate {
   /** Pedidos corriendo ahora mismo con esta llave. */
   inFlightFor(key: string): number {
     return this.byKey.get(key) ?? 0;
+  }
+
+  /** Pedidos corriendo ahora mismo con todas las llaves de esta cuenta. */
+  inFlightForAccount(account: string): number {
+    return this.byAccount.get(account) ?? 0;
   }
 }
 
@@ -169,6 +196,12 @@ export function gateRefusal(
   const tail = counted
     ? 'esta primera consulta de la llave sí se contó, porque el núcleo la sumó al verificarla.'
     : 'esta no se contó.';
+  if (scope === 'account') {
+    return {
+      status: 429,
+      error: `Esta cuenta ya tiene ${API_V1_LIMITS.concurrentPerAccount} consultas en curso entre todas sus llaves. Conviene esperar a que termine una antes de pedir otra; ${tail}`,
+    };
+  }
   return scope === 'key'
     ? {
         status: 429,

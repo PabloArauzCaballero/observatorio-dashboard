@@ -11,6 +11,7 @@
  * ráfaga real: que el tope aguante carga de verdad se prueba en un despliegue.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, before, test } from 'node:test';
 
@@ -50,6 +51,7 @@ const { held } = await import('../../src/lib/hold.ts');
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const lf = (text) => text.replace(/\r\n/gu, '\n');
+const sha = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /* ------------------------------------------------------------------- arnés */
@@ -1229,8 +1231,332 @@ test('la renovación de una lectura vencida tampoco hereda el ámbito del pedido
   assert.equal(seen[1]?.signal, undefined);
 });
 
-test('la memoria de trade-records también se construye con `sharedRead` (cableado sobre el fuente)', () => {
-  assert.match(lf(source('src/lib/trade-records.ts')), /const value = sharedRead\(build\);/u);
+/* ---------------------------- F3-25: lecturas compartidas anidadas y orden de publicación */
+
+const { readTradeCodes, readTradeViews, searchProducts } = await import('../../src/lib/trade-records.ts');
+const { parseQuery } = await import('../../src/lib/trade-records-query.ts');
+const { SharedReadFailed, sharedReadNow } = await import('../../src/lib/db-scope.ts');
+
+const sharedState = () => globalThis.__sharedReadState;
+
+/** Un pool de mentira para `trade-records`: anota con qué ámbito y con cuántos lugares corre cada consulta. */
+const tradeCalls = [];
+globalThis.observatoryPool = {
+  async query(sql) {
+    const state = sharedState();
+    tradeCalls.push({
+      sql: String(sql),
+      shared: currentScope()?.shared === true,
+      builds: state?.builds.busy ?? 0,
+      reserved: state?.reserved.busy ?? 0,
+    });
+    await sleep(2);
+    return { rows: [] };
+  },
+};
+
+/** Ocupa los dos lugares de construcción compartida con dos cuentas; devuelve cómo soltarlos. */
+async function hogBuilds(prefix) {
+  let release;
+  const gateOpen = new Promise((resolve) => (release = resolve));
+  const hogs = ['a', 'b'].map((who) =>
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: `${prefix}-${who}` }, () =>
+      held(`${prefix}-${who}`, async () => {
+        await gateOpen;
+        return who;
+      }),
+    ),
+  );
+  await sleep(5);
+  return async () => {
+    release();
+    await Promise.all(hogs);
+  };
+}
+
+test('una lectura compartida que arranca dentro de otra (views -> codes) no pide otro lugar', async () => {
+  tradeCalls.length = 0;
+  const views = await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'aduana-1' }, () =>
+    readTradeViews(parseQuery(new URLSearchParams({ flow: 'X', from: '2019' })), [
+      { name: 'v', by: 'country', limit: 5 },
+    ]),
+  );
+  assert.ok(views.v, 'la vista salió');
+  const codes = tradeCalls.filter((call) => /trade_code/u.test(call.sql));
+  assert.ok(codes.length > 0, '`codes` se construyó dentro de la petición fría');
+  for (const call of tradeCalls) {
+    assert.equal(call.shared, true, 'todo corre en el ámbito compartido');
+    assert.equal(call.builds, 1, 'un solo lugar de construcción ocupado, no dos');
+    assert.equal(call.reserved, 0);
+  }
+  assert.equal(sharedState().builds.busy, 0);
+  assert.equal(sharedState().owners.size, 0);
+});
+
+test('dos cuentas con peticiones frías de aduana a la vez no se rechazan entre sí (anidado)', async () => {
+  const peticion = (who, from) =>
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: who }, async () => {
+      try {
+        return await readTradeViews(parseQuery(new URLSearchParams({ flow: 'M', from })), [
+          { name: 'v', by: 'chapter', limit: 5 },
+        ]);
+      } catch (error) {
+        return error;
+      }
+    });
+  const [a, b] = await Promise.all([peticion('aduana-a', '2001'), peticion('aduana-b', '2002')]);
+  assert.ok(!(a instanceof Error), `cuenta A: ${a}`);
+  assert.ok(!(b instanceof Error), `cuenta B: ${b}`);
+  assert.equal(sharedState().builds.busy, 0);
+});
+
+test('anidada: la lectura interna corre en el ámbito de la externa y no toma lugar, aunque los lugares estén tomados', async () => {
+  let innerScope;
+  const outer = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'anidada' }, () =>
+    held('externa-n', async () => {
+      const own = currentScope();
+      const inner = await held('interna-n', async () => {
+        innerScope = currentScope();
+        return 'dentro';
+      });
+      assert.equal(innerScope, own, 'el mismo ámbito compartido');
+      assert.equal(sharedState().builds.busy, 1);
+      return inner;
+    }),
+  );
+  assert.equal(await outer, 'dentro');
+  assert.equal(innerScope.shared, true);
+});
+
+test('el lugar se pide ANTES de publicar: un visitante reanudado entre microtareas no recibe el ScopeBusy ajeno (held)', async () => {
+  const free = await hogBuilds('micro-held');
+  let visitor;
+  const apiRead = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'micro-h-c' }, () => {
+    // El visitante del sitio se reanuda en la microtarea que sigue al `held` de la API (fuera de su ámbito).
+    outsideScope(() => queueMicrotask(() => (visitor = held('micro-clave', async () => 'del sitio'))));
+    return held('micro-clave', async () => 'de la API');
+  });
+  await assert.rejects(apiRead, ScopeBusy);
+  assert.equal(await visitor, 'del sitio', 'el visitante construyó lo suyo: no había entrada publicada con el rechazo');
+  await free();
+});
+
+test('el lugar se pide ANTES de publicar: un visitante reanudado entre microtareas no recibe el ScopeBusy ajeno (remembered)', async () => {
+  const free = await hogBuilds('micro-rem');
+  let visitor;
+  const apiRead = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'micro-r-c' }, () => {
+    outsideScope(() => queueMicrotask(() => (visitor = searchProducts('microtarea'))));
+    return searchProducts('microtarea');
+  });
+  await assert.rejects(apiRead, ScopeBusy);
+  assert.deepEqual(await visitor, [], 'el visitante leyó con el pool del sitio');
+  await free();
+});
+
+test('sharedReadNow lanza el ScopeBusy de forma sincrónica y no deja nada anotado', async () => {
+  const free = await hogBuilds('sinc');
+  await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'sinc-c' }, async () => {
+    let ran = false;
+    assert.throws(
+      () =>
+        sharedReadNow(async () => {
+          ran = true;
+        }),
+      ScopeBusy,
+    );
+    assert.equal(ran, false, 'la construcción ni empezó');
+  });
+  assert.ok(!sharedState().owners.has('sinc-c'), 'la cuenta rechazada no queda anotada');
+  await free();
+});
+
+test('un lugar reservado para claves fijas: con los dos lugares tomados por otras cuentas, `codes` aún entra; una clave escogida, no', async () => {
+  const free = await hogBuilds('reserva');
+  const fija = await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'reserva-c' }, () =>
+    sharedRead(async () => 'codes', { reserved: true }),
+  );
+  assert.equal(fija, 'codes');
+  await assert.rejects(
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'reserva-d' }, () =>
+      sharedRead(async () => 'escogida'),
+    ),
+    ScopeBusy,
+  );
+  // Y con el reservado también tomado, la fija tampoco entra.
+  let release;
+  const open = new Promise((resolve) => (release = resolve));
+  const holding = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'reserva-e' }, () =>
+    sharedRead(() => open, { reserved: true }),
+  );
+  await sleep(5);
+  await assert.rejects(
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'reserva-f' }, () =>
+      sharedRead(async () => 'otra fija', { reserved: true }),
+    ),
+    ScopeBusy,
+  );
+  release();
+  await holding;
+  await free();
+});
+
+test('un ScopeBusy tardío (la base saturada DENTRO de una lectura admitida) llega como SharedReadFailed, no como el rechazo de admisión', async () => {
+  const lectura = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'tardio' }, () =>
+    held('tardia', async () => {
+      throw new ScopeBusy();
+    }),
+  );
+  await assert.rejects(lectura, (error) => error instanceof SharedReadFailed && !(error instanceof ScopeBusy));
+  // Y `serve` la contesta como un 503 de servicio ocupado.
+  fakeCore();
+  const { response } = await run(async () => {
+    await sharedRead(async () => {
+      throw new ScopeBusy();
+    });
+    return okPage;
+  }, { core: false });
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('retry-after'), String(API_V1_LIMITS.retryAfterGlobalS));
+  assert.equal(gate().inFlight, 0);
+});
+
+test('abortar entre el BEGIN y el envío de la consulta: la consulta no se envía y la conexión se destruye', async () => {
+  const controller = new AbortController();
+  const { pool, log, releases } = fakePool({
+    onQuery: () => {
+      throw new Error('no debía llegar');
+    },
+  });
+  const original = pool.connect;
+  pool.connect = async () => {
+    const client = await original();
+    const query = client.query.bind(client);
+    client.query = async (...args) => {
+      const result = await query(...args);
+      if (typeof args[0] === 'string' && args[0].startsWith('BEGIN')) controller.abort();
+      return result;
+    };
+    return client;
+  };
+  await assert.rejects(scopedQuery(pool, scope({ signal: controller.signal }), ['SELECT 1']), ScopeAborted);
+  assert.ok(!log.includes('SELECT 1'), 'la consulta no se envió');
+  assert.deepEqual(releases, [true]);
+});
+
+/* ------------------------------------------------------- concurrencia por cuenta */
+
+test('el tope por cuenta: una cuenta con tres llaves no ocupa los tres lugares globales', () => {
+  const lanes = new ConcurrencyGate();
+  const uno = lanes.tryAcquire('llave-1', 'cuenta-x');
+  const dos = lanes.tryAcquire('llave-2', 'cuenta-x');
+  const tres = lanes.tryAcquire('llave-3', 'cuenta-x');
+  assert.equal(uno.ok && dos.ok, true);
+  assert.equal(tres.ok, false);
+  assert.equal(tres.scope, 'account');
+  assert.equal(API_V1_LIMITS.concurrentPerAccount, 2);
+  // Queda un lugar global para otra cuenta.
+  const otra = lanes.tryAcquire('llave-4', 'cuenta-y');
+  assert.equal(otra.ok, true);
+  assert.equal(lanes.inFlightForAccount('cuenta-x'), 2);
+  // Soltar (dos veces es inocuo) devuelve el lugar de la cuenta.
+  uno.release();
+  uno.release();
+  assert.equal(lanes.inFlightForAccount('cuenta-x'), 1);
+  assert.equal(lanes.tryAcquire('llave-3', 'cuenta-x').ok, true);
+});
+
+test('el rechazo por cuenta es 429 y dice si se contó', () => {
+  const sin = gateRefusal('account');
+  assert.equal(sin.status, 429);
+  assert.match(sin.error, /cuenta/u);
+  assert.match(sin.error, /no se contó/u);
+  assert.match(gateRefusal('account', true).error, /sí se contó/u);
+});
+
+test('serve: con llaves reconocidas, la tercera llave de una cuenta recibe 429 sin llegar al núcleo; otra cuenta pasa', async () => {
+  const cuenta = account({ subscriberAccountId: `cuenta-tres-llaves-${counter}` });
+  const otra = account({ subscriberAccountId: `cuenta-otra-${counter}` });
+  const quien = [caller(), caller(), caller()];
+  const ajena = caller();
+  const core = fakeCore((_path, _session, init) => ({
+    ok: true,
+    body: { data: { account: init.body.keyHash === sha(ajena.key) ? otra : cuenta, used: 1 } },
+  }));
+  // Se reconocen las cuatro llaves (cada una hace su primera consulta completa).
+  for (const who of [...quien, ajena]) {
+    assert.equal((await serve(requestOf(who), 'prueba', async () => okPage)).status, 200);
+  }
+  const llamadasAntes = core.calls;
+  const abiertas = [];
+  const retenidas = [];
+  for (const who of quien.slice(0, 2)) {
+    const lectura = new Promise((resolve) => retenidas.push(resolve));
+    abiertas.push(serve(requestOf(who), 'prueba', () => lectura.then(() => okPage)));
+  }
+  await sleep(10);
+  const tercera = await serve(requestOf(quien[2]), 'prueba', async () => okPage);
+  assert.equal(tercera.status, 429);
+  assert.match((await tercera.json()).error, /cuenta/u);
+  assert.equal(core.calls, llamadasAntes + 2, 'la tercera no llegó al núcleo (llave recordada: no se contó)');
+  const ajenaRespuesta = await serve(requestOf(ajena), 'prueba', async () => okPage);
+  assert.equal(ajenaRespuesta.status, 200, 'otra cuenta tiene su lugar global');
+  retenidas.forEach((resolve) => resolve());
+  for (const respuesta of await Promise.all(abiertas)) assert.equal(respuesta.status, 200);
+  assert.equal(gate().inFlight, 0);
+});
+
+/* ------------------------------------------ serve: ramas que faltaban cubrir */
+
+test('serve: el cliente ya se había ido cuando termina la autorización: 499, `produce` no corre y el lugar vuelve (llave no recordada, sí cuenta)', async () => {
+  const core = fakeCore();
+  const controller = new AbortController();
+  controller.abort();
+  let produced = false;
+  const response = await serve(
+    requestOf(caller(), '/api/v1/prueba', { signal: controller.signal }),
+    'prueba',
+    async () => {
+      produced = true;
+      return okPage;
+    },
+  );
+  assert.equal(response.status, 499);
+  assert.equal(produced, false);
+  assert.equal(core.calls, 1, 'la llave no se recordaba: el núcleo ya la había contado');
+  assert.equal(gate().inFlight, 0);
+  assert.equal(slots().busy, 0);
+});
+
+test('serve: si `produce` rechaza con una lectura hermana todavía viva, el pedido responde y el lugar vuelve', async () => {
+  fakeCore();
+  let sister;
+  let finish;
+  const { response } = await run(async () => {
+    sister = new Promise((resolve) => (finish = resolve));
+    // Una lectura rechaza al instante y la otra sigue: `Promise.all` rechaza con la primera.
+    await Promise.all([Promise.reject(new Error('falló la primera')), sister]);
+    return okPage;
+  });
+  assert.equal(response.status, 503);
+  assert.equal(gate().inFlight, 0, 'el lugar vuelve cuando `produce` se asienta, aunque la hermana viva');
+  finish();
+  await sleep(5);
+  assert.equal(gate().inFlight, 0);
+});
+
+test('serveObject: autoriza sin ocupar lugar de concurrencia y responde el objeto con los encabezados de cupo', async () => {
+  fakeCore();
+  const { serveObject } = await import('../../src/lib/api-v1/responder.ts');
+  const response = await serveObject(requestOf(caller(), '/api/v1/uso'), 'uso', (who) => ({
+    plan: who.plan.code,
+  }));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).plan, PLAN.code);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.ok(response.headers.get('x-cupo-limite'));
+  assert.equal(gate().inFlight, 0);
+  // Sin llave, el mismo 401 que el resto.
+  assert.equal((await serveObject(requestOf({ ip: '203.0.113.201' }), 'uso', () => ({}))).status, 401);
 });
 
 /* --------------------------------------------------------------- PROXY_SALTOS */
