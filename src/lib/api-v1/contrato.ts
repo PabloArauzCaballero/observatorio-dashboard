@@ -89,6 +89,8 @@ export function burstPerMinute(
 export interface RememberedPlan {
   planCode: string;
   used: number;
+  /** La cuenta de la llave, para el tope de pedidos pesados por cuenta. */
+  accountId?: string;
 }
 
 /**
@@ -132,7 +134,11 @@ export class PlanMemory {
       this.entries.delete(keyHash);
       return undefined;
     }
-    return { planCode: entry.planCode, used: entry.used };
+    return {
+      planCode: entry.planCode,
+      used: entry.used,
+      ...(entry.accountId !== undefined ? { accountId: entry.accountId } : {}),
+    };
   }
 
   /** Olvida una llave: la que el núcleo ya no acepta no se recuerda ni un minuto más. */
@@ -357,6 +363,12 @@ const LA_PAZ_BEHIND_UTC_H = 4;
  * y las 04:00 UTC del día 1 el núcleo todavía está en el mes anterior, y un
  * reinicio a medianoche UTC le diría a una llave agotada que espere ~30 días
  * (`Retry-After`) cuando faltan horas. Bolivia no tiene horario de verano.
+ *
+ * DEPENDENCIA CON EL NÚCLEO: esto solo es cierto si el núcleo desplegado cuenta
+ * el mes en La Paz. El núcleo publicado (`CURRENT_MONTH` en UTC) lo hará con la
+ * parte desplegable de #153 (DIN-06): se despliega el núcleo ANTES que el
+ * tablero. Con el tablero adelantado, entre las 00:00 y las 04:00 UTC del
+ * último día del mes el `Retry-After` sale hasta 4 h más largo que el real.
  */
 export function nextQuotaReset(now: Date): Date {
   // El mes vigente se lee con el reloj de La Paz: un instante restado cuatro horas.
