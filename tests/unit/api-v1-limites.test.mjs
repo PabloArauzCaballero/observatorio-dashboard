@@ -704,6 +704,7 @@ test('serve: la consulta corre con el tope de tiempo y los lugares de la API', a
   assert.equal(inside.timeoutMs, API_V1_LIMITS.queryTimeoutMs);
   assert.equal(inside.acquireMs, API_V1_LIMITS.poolAcquireMs);
   assert.ok(inside.slots instanceof QuerySlots);
+  assert.equal(inside.owner, 'cuenta-1', 'la cuenta de la llave, para limitar sus lecturas compartidas');
   assert.equal(inside.closed, true, 'el ámbito se cerró al terminar');
 });
 
@@ -1056,14 +1057,16 @@ test('una lectura compartida pedida por el sitio (sin ámbito) corre sin ámbito
   assert.equal(seen, undefined);
 });
 
-test('las lecturas compartidas con claves que escoge el cliente no escapan del tope: a lo sumo dos a la vez y con statement_timeout', async () => {
+test('las lecturas compartidas con claves que escoge el cliente: a lo sumo dos construcciones a la vez, el resto se rechaza al instante', async () => {
   let open = 0;
-  let peak = 0;
+  let peakConnections = 0;
+  let building = 0;
+  let peakBuilds = 0;
   const log = [];
   const pool = {
     async connect() {
       open += 1;
-      peak = Math.max(peak, open);
+      peakConnections = Math.max(peakConnections, open);
       return {
         processID: 1,
         async query(sql) {
@@ -1081,17 +1084,113 @@ test('las lecturas compartidas con claves que escoge el cliente no escapan del t
       return { rows: [] };
     },
   };
-  // Diez pedidos de la API, cada uno con una clave distinta (como `views:*` o `search:*`).
+  // Diez cuentas distintas, cada una con una clave distinta (como `views:*` o `search:*`).
   const reads = Array.from({ length: 10 }, (_unused, n) =>
-    runInScope({ timeoutMs: 10_000, acquireMs: 5_000 }, () =>
-      held(`escogida-${n}`, () => scopedQuery(pool, currentScope(), [`SELECT ${n}`])),
-    ),
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: `cuenta-${n}` }, async () => {
+      try {
+        return await held(`escogida-${n}`, async () => {
+          building += 1;
+          peakBuilds = Math.max(peakBuilds, building);
+          try {
+            // Cada construcción abre tres consultas a la vez.
+            await Promise.all([1, 2, 3].map((q) => scopedQuery(pool, currentScope(), [`SELECT ${n}.${q}`])));
+            return 'ok';
+          } finally {
+            building -= 1;
+          }
+        });
+      } catch (error) {
+        return error;
+      }
+    }),
   );
-  await Promise.all(reads);
-  assert.equal(SHARED_READ_LIMITS.slots, 2);
-  assert.equal(peak, 2, 'nunca más de dos construcciones compartidas a la vez');
+  const results = await Promise.all(reads);
+  assert.equal(SHARED_READ_LIMITS.builds, 2);
+  assert.equal(peakBuilds, 2, 'nunca más de dos construcciones compartidas a la vez');
+  assert.equal(results.filter((r) => r === 'ok').length, 2);
+  assert.equal(results.filter((r) => r instanceof ScopeBusy).length, 8, 'las demás se rechazan sin hacer cola');
+  assert.ok(peakConnections <= SHARED_READ_LIMITS.queries, `conexiones: ${peakConnections}`);
   assert.equal(open, 0);
   assert.ok(log.some((sql) => sql.includes(`statement_timeout = ${SHARED_READ_LIMITS.timeoutMs}`)));
+});
+
+test('una cuenta no puede tener dos construcciones compartidas a la vez: no ocupa los lugares de las demás', async () => {
+  let release;
+  const gateOpen = new Promise((resolve) => (release = resolve));
+  const first = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'cuenta-sola' }, () =>
+    held('propia-1', async () => {
+      await gateOpen;
+      return 'uno';
+    }),
+  );
+  await sleep(5);
+  const second = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'cuenta-sola' }, () =>
+    held('propia-2', async () => 'dos'),
+  );
+  await assert.rejects(second, ScopeBusy);
+  // Otra cuenta sí tiene lugar.
+  const other = await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'otra-cuenta' }, () =>
+    held('propia-3', async () => 'tres'),
+  );
+  assert.equal(other, 'tres');
+  release();
+  assert.equal(await first, 'uno');
+  // Terminada la primera, la cuenta vuelve a poder.
+  assert.equal(
+    await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'cuenta-sola' }, () =>
+      held('propia-4', async () => 'cuatro'),
+    ),
+    'cuatro',
+  );
+});
+
+test('con los lugares compartidos saturados por la API, una lectura de clave fija del sitio sigue completándose', async () => {
+  let release;
+  const gateOpen = new Promise((resolve) => (release = resolve));
+  const hogs = ['a', 'b'].map((who) =>
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: `saturador-${who}` }, () =>
+      held(`saturadora-${who}`, async () => {
+        await gateOpen;
+        return who;
+      }),
+    ),
+  );
+  await sleep(5);
+  // Los dos lugares están tomados: una tercera construcción de la API se rechaza…
+  await assert.rejects(
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'saturador-c' }, () =>
+      held('saturadora-c', async () => 'c'),
+    ),
+    ScopeBusy,
+  );
+  // …pero el sitio (sin ámbito) no usa esos lugares: su lectura se completa.
+  assert.equal(await held('fija-del-sitio', async () => 'sitio'), 'sitio');
+  release();
+  await Promise.all(hogs);
+});
+
+test('un ScopeBusy no queda guardado en la lectura compartida: la siguiente construcción corre', async () => {
+  let release;
+  const gateOpen = new Promise((resolve) => (release = resolve));
+  const hogs = ['d', 'e'].map((who) =>
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: `ocupa-${who}` }, () =>
+      held(`ocupa-${who}`, async () => {
+        await gateOpen;
+        return who;
+      }),
+    ),
+  );
+  await sleep(5);
+  await assert.rejects(
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'rechazada' }, () =>
+      held('no-guardada', async () => 'de la API'),
+    ),
+    ScopeBusy,
+  );
+  // El sitio pide la misma clave: no encuentra una promesa rechazada, construye la suya.
+  assert.equal(await held('no-guardada', async () => 'del sitio'), 'del sitio');
+  release();
+  await Promise.all(hogs);
 });
 
 test('sharedRead sin ámbito no usa los lugares compartidos y con ámbito sí', async () => {

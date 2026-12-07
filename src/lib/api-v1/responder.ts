@@ -191,6 +191,7 @@ export async function serve<Q = undefined>(
           acquireMs: API_V1_LIMITS.poolAcquireMs,
           signal,
           slots: querySlots,
+          owner: caller.account.subscriberAccountId,
         },
         () => produce({ caller, params, offset, pageSize, query }),
       );
