@@ -151,13 +151,17 @@ export function cortarPorPlan<T>(
 
 /**
  * «hasta 500 filas · con plan, más» sin plan; «hasta 5.000 lugares (tu plan
- * Analista)» o «sin tope de filas (tu plan Profesional)» con él.
+ * Analista)» o «completa, hasta el techo del conjunto (tu plan Profesional)»
+ * con él. «Completa» es sin el recorte del plan, no sin límite: cada conjunto
+ * conserva su techo técnico (prensa 60.000, hechos relevantes 5.000, factores
+ * 20.000 puntos, noticias 10.000, mapa 60.000 en el archivo y 100.000 en la
+ * vista del mapa), y por eso el texto no promete «sin tope».
  */
 export function etiquetaDeTope(politica: PoliticaDeDescarga, tipo: TipoDeTope = 'filas'): string {
   const unidad = tipo === 'lugares' ? 'lugares' : 'filas';
   const tope = tipo === 'lugares' ? politica.lugaresPorDescarga : politica.filasPorArchivo;
   if (!politica.conPlan) return `hasta ${miles(tope ?? FREE_ROW_CAP)} ${unidad} · con plan, más`;
-  if (tope === null) return `sin tope de ${unidad} (tu plan ${politica.nombre})`;
+  if (tope === null) return `completa, hasta el techo del conjunto (tu plan ${politica.nombre})`;
   return `hasta ${miles(tope)} ${unidad} (tu plan ${politica.nombre})`;
 }
 
@@ -217,6 +221,31 @@ export function mensajeDeRechazo(estado: number, cuerpo: unknown, reintentoSegun
 }
 
 /**
+ * Cuándo una ruta recorta lo que entrega. Una ruta que solo recorta el CSV
+ * (`estudio`, `precios`, `factores`) sirve su JSON completo y sin puerta: ese
+ * JSON es la fuente interna de la página, no una descarga, y el menú no debe
+ * ofrecerlo como si el plan lo gobernara.
+ */
+export type CorteDeRuta =
+  /** Recorta siempre (el libro Excel del directorio, el mapa). */
+  | 'siempre'
+  /** Recorta solo si el parámetro vale uno de esos formatos; `porDefecto` es el que se asume sin él. */
+  | { parametro: string; formatos: readonly string[]; porDefecto?: string };
+
+/**
+ * El nombre del archivo tal como lo dijo el servidor, ya sin el escape de URL. Un `%` suelto
+ * (un nombre que no estaba escapado) hace lanzar a `decodeURIComponent`: en ese caso se queda
+ * el nombre tal cual, en vez de perder la descarga ya hecha.
+ */
+export function nombreLegible(nombre: string): string {
+  try {
+    return decodeURIComponent(nombre);
+  } catch {
+    return nombre;
+  }
+}
+
+/**
  * Las rutas del servidor que entregan un archivo de filas y, por eso, obedecen
  * esta política. Es la lista que el guardián de `tests/unit/descargas-plan`
  * contrasta con `src/app/api`: una ruta nueva que genere CSV, Excel o un
@@ -231,31 +260,67 @@ export const RUTAS_DE_DESCARGA: ReadonlyArray<{
   archivo: string;
   /** Si el pedido puede ser de lugares (otro tope que el de filas). */
   lugares?: boolean;
+  /** En qué pedidos la ruta recorta de verdad; lo que no recorta no lleva la etiqueta del plan. */
+  corta: CorteDeRuta;
 }> = [
-  { ruta: '/api/export', archivo: 'src/app/api/export/route.ts', lugares: true },
-  { ruta: '/api/lugares', archivo: 'src/app/api/lugares/route.ts', lugares: true },
-  { ruta: '/api/tejido-empresarial/excel', archivo: 'src/app/api/tejido-empresarial/excel/route.ts' },
-  { ruta: '/api/exogenas/factores', archivo: 'src/app/api/exogenas/factores/route.ts' },
-  { ruta: '/api/noticias-empresas', archivo: 'src/app/api/noticias-empresas/route.ts' },
-  { ruta: '/api/transporte/estudio', archivo: 'src/app/api/transporte/estudio/route.ts' },
-  { ruta: '/api/transporte/precios', archivo: 'src/app/api/transporte/precios/route.ts' },
+  {
+    ruta: '/api/export',
+    archivo: 'src/app/api/export/route.ts',
+    lugares: true,
+    corta: { parametro: 'format', formatos: ['csv', 'json'], porDefecto: 'csv' },
+  },
+  { ruta: '/api/lugares', archivo: 'src/app/api/lugares/route.ts', lugares: true, corta: 'siempre' },
+  { ruta: '/api/tejido-empresarial/excel', archivo: 'src/app/api/tejido-empresarial/excel/route.ts', corta: 'siempre' },
+  {
+    ruta: '/api/exogenas/factores',
+    archivo: 'src/app/api/exogenas/factores/route.ts',
+    corta: { parametro: 'format', formatos: ['csv'] },
+  },
+  {
+    ruta: '/api/noticias-empresas',
+    archivo: 'src/app/api/noticias-empresas/route.ts',
+    corta: { parametro: 'formato', formatos: ['csv', 'json'] },
+  },
+  {
+    ruta: '/api/transporte/estudio',
+    archivo: 'src/app/api/transporte/estudio/route.ts',
+    corta: { parametro: 'formato', formatos: ['csv'] },
+  },
+  {
+    ruta: '/api/transporte/precios',
+    archivo: 'src/app/api/transporte/precios/route.ts',
+    corta: { parametro: 'formato', formatos: ['csv'] },
+  },
 ];
 
 /**
+ * Si un pedido a una ruta registrada recorta de verdad: depende del formato que
+ * pide, no solo de la dirección. Un enlace que la ruta sirve completo y sin
+ * puerta (el JSON del estudio o de los precios de transporte) no es una descarga
+ * gobernada por el plan, y decir «hasta 500 filas» de él sería falso.
+ */
+export function rutaRecortaPedido(corta: CorteDeRuta, parametros: URLSearchParams): boolean {
+  if (corta === 'siempre') return true;
+  const pedido = parametros.get(corta.parametro) ?? corta.porDefecto ?? '';
+  return corta.formatos.includes(pedido);
+}
+
+/**
  * Lo que dice junto a una descarga del servidor (`extraDownloads`) sobre el
- * tope de su plan; vacío si la dirección no es de una ruta de filas conocida.
+ * tope de su plan; vacío si la dirección no es de una ruta de filas conocida o
+ * si ese pedido (por su formato) la ruta no lo recorta.
  */
 export function etiquetaDeRuta(politica: PoliticaDeDescarga, href: string): string {
   let camino = '';
-  let consulta = '';
+  let parametros: URLSearchParams;
   try {
     const url = new URL(href, 'https://datosbolivia.invalid');
     camino = url.pathname;
-    consulta = url.searchParams.get('dataset') ?? '';
+    parametros = url.searchParams;
   } catch {
     return '';
   }
   const ruta = RUTAS_DE_DESCARGA.find((candidata) => candidata.ruta === camino);
-  if (!ruta) return '';
-  return etiquetaDeTope(politica, ruta.lugares && consulta === 'lugares' ? 'lugares' : 'filas');
+  if (!ruta || !rutaRecortaPedido(ruta.corta, parametros)) return '';
+  return etiquetaDeTope(politica, ruta.lugares && parametros.get('dataset') === 'lugares' ? 'lugares' : 'filas');
 }

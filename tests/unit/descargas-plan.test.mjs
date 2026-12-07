@@ -23,6 +23,9 @@ const {
   notaDeRecorte,
   planDeLaRespuesta,
   mensajeDeRechazo,
+  nombreLegible,
+  rutaRecortaPedido,
+  RUTAS_DE_DESCARGA,
 } = politica;
 
 const filas = (n) => Array.from({ length: n }, (_, i) => ({ id: i }));
@@ -49,7 +52,7 @@ test('sin plan, con null, undefined o un código que no existe: el tope gratis d
   }
 });
 
-test('Analista, Profesional e Institucional: sin tope de filas; el mapa, 5.000 y luego completo', () => {
+test('Analista, Profesional e Institucional: sin tope de filas del plan; el mapa, 5.000 y luego completo', () => {
   assert.equal(topeDe(politicaDeDescarga('analista')), Number.POSITIVE_INFINITY);
   assert.equal(topeDe(politicaDeDescarga('profesional')), Number.POSITIVE_INFINITY);
   assert.equal(topeDe(politicaDeDescarga('institucional')), Number.POSITIVE_INFINITY);
@@ -118,13 +121,18 @@ test('notaDeRecorte sin plan es la misma frase que ya llevaban los archivos', ()
   assert.equal(notaDeRecorte(politicaDeDescarga(null), 1200), plans.freeCutNote(1200));
 });
 
-test('el texto del menú por plan: «hasta N filas (tu plan X)» y, sin plan, «hasta 500 filas · con plan, más»', () => {
+test('el texto del menú por plan: «hasta N filas (tu plan X)», «completa, hasta el techo del conjunto» y, sin plan, «hasta 500 filas · con plan, más»', () => {
   assert.equal(etiquetaDeTope(politicaDeDescarga(null)), 'hasta 500 filas · con plan, más');
-  assert.equal(etiquetaDeTope(politicaDeDescarga('analista')), 'sin tope de filas (tu plan Analista)');
+  assert.equal(etiquetaDeTope(politicaDeDescarga('analista')), 'completa, hasta el techo del conjunto (tu plan Analista)');
   assert.equal(etiquetaDeTope(politicaDeDescarga('analista'), 'lugares'), 'hasta 5.000 lugares (tu plan Analista)');
-  assert.equal(etiquetaDeTope(politicaDeDescarga('profesional')), 'sin tope de filas (tu plan Profesional)');
+  assert.equal(etiquetaDeTope(politicaDeDescarga('profesional')), 'completa, hasta el techo del conjunto (tu plan Profesional)');
   assert.equal(textoDeFormato(politicaDeDescarga(null), 'csv'), 'CSV · hasta 500 filas · con plan, más');
-  assert.equal(textoDeFormato(politicaDeDescarga('institucional'), 'xlsx'), 'XLSX · sin tope de filas (tu plan Institucional)');
+  assert.equal(
+    textoDeFormato(politicaDeDescarga('institucional'), 'xlsx'),
+    'XLSX · completa, hasta el techo del conjunto (tu plan Institucional)',
+  );
+  // Ningún plan con la selección completa dice «sin tope»: cada conjunto tiene su techo.
+  for (const plan of PLANS) assert.doesNotMatch(etiquetaDeTope(politicaDeDescarga(plan.code)), /sin tope/u, plan.code);
   // Las imágenes no se cuentan en filas y no dicen que dependan del plan.
   assert.equal(textoDeFormato(politicaDeDescarga(null), 'png'), 'PNG · incluida en todos los planes');
   assert.equal(textoDeFormato(politicaDeDescarga('analista'), 'svg'), 'SVG · incluida en todos los planes');
@@ -133,18 +141,54 @@ test('el texto del menú por plan: «hasta N filas (tu plan X)» y, sin plan, «
 test('cada plan de plans.ts tiene su texto y ninguno afirma más de lo que declara', () => {
   for (const plan of PLANS) {
     const texto = etiquetaDeTope(politicaDeDescarga(plan.code));
-    if (plan.filasPorArchivo === null) assert.match(texto, /^sin tope de filas/u, plan.code);
+    if (plan.filasPorArchivo === null) assert.match(texto, /^completa, hasta el techo del conjunto/u, plan.code);
     else assert.match(texto, new RegExp(`^hasta ${plans.miles(plan.filasPorArchivo)} filas`, 'u'), plan.code);
   }
 });
 
 test('etiquetaDeRuta solo habla de las rutas de filas conocidas, y el mapa usa su tope', () => {
   const analista = politicaDeDescarga('analista');
-  assert.equal(etiquetaDeRuta(analista, '/api/export?dataset=series&format=csv'), 'sin tope de filas (tu plan Analista)');
+  const completa = 'completa, hasta el techo del conjunto (tu plan Analista)';
+  assert.equal(etiquetaDeRuta(analista, '/api/export?dataset=series&format=csv'), completa);
   assert.equal(etiquetaDeRuta(analista, '/api/export?dataset=lugares&format=csv'), 'hasta 5.000 lugares (tu plan Analista)');
-  assert.equal(etiquetaDeRuta(analista, '/api/tejido-empresarial/excel?departamento=LP'), 'sin tope de filas (tu plan Analista)');
+  assert.equal(etiquetaDeRuta(analista, '/api/tejido-empresarial/excel?departamento=LP'), completa);
   assert.equal(etiquetaDeRuta(analista, '/otra/cosa.csv'), '');
   assert.equal(etiquetaDeRuta(analista, 'esto no es una dirección %%%'), '');
+});
+
+test('etiquetaDeRuta mira el formato: un enlace que la ruta no recorta no lleva la etiqueta del plan', () => {
+  for (const politicaDelLector of [politicaDeDescarga(null), politicaDeDescarga('analista')]) {
+    // Lo que la ruta sirve completo y sin puerta (la fuente interna de la página) no dice «hasta 500 filas».
+    assert.equal(etiquetaDeRuta(politicaDelLector, '/api/transporte/precios?conjunto=vehiculos'), '');
+    assert.equal(etiquetaDeRuta(politicaDelLector, '/api/transporte/estudio'), '');
+    assert.equal(etiquetaDeRuta(politicaDelLector, '/api/exogenas/factores?series=X'), '');
+    assert.equal(etiquetaDeRuta(politicaDelLector, '/api/transporte/precios?conjunto=vehiculos&formato=json'), '');
+    // Lo que sí recorta la lleva.
+    assert.notEqual(etiquetaDeRuta(politicaDelLector, '/api/transporte/precios?conjunto=vehiculos&formato=csv'), '');
+    assert.notEqual(etiquetaDeRuta(politicaDelLector, '/api/transporte/estudio?formato=csv&conjunto=offers'), '');
+    assert.notEqual(etiquetaDeRuta(politicaDelLector, '/api/exogenas/factores?series=X&format=csv'), '');
+  }
+  const gratis = politicaDeDescarga(null);
+  // /api/export sin `format` es CSV (el valor por defecto de la ruta) y recorta; noticias recorta CSV y JSON.
+  assert.equal(etiquetaDeRuta(gratis, '/api/export?dataset=series'), 'hasta 500 filas · con plan, más');
+  assert.equal(etiquetaDeRuta(gratis, '/api/export?dataset=series&format=json'), 'hasta 500 filas · con plan, más');
+  assert.equal(etiquetaDeRuta(gratis, '/api/noticias-empresas?formato=json'), 'hasta 500 filas · con plan, más');
+  assert.equal(etiquetaDeRuta(gratis, '/api/noticias-empresas'), '', 'la vista de la página no es una descarga');
+  assert.equal(rutaRecortaPedido('siempre', new URLSearchParams('')), true);
+  assert.equal(rutaRecortaPedido({ parametro: 'formato', formatos: ['csv'] }, new URLSearchParams('formato=csv')), true);
+  assert.equal(rutaRecortaPedido({ parametro: 'formato', formatos: ['csv'] }, new URLSearchParams('')), false);
+});
+
+test('toda ruta registrada declara en qué pedidos recorta', () => {
+  for (const ruta of RUTAS_DE_DESCARGA) {
+    assert.ok(ruta.corta === 'siempre' || (ruta.corta.parametro && ruta.corta.formatos.length > 0), ruta.ruta);
+  }
+});
+
+test('nombreLegible: desescapa el nombre del archivo y no lanza con un % suelto', () => {
+  assert.equal(nombreLegible('informe%20anual.csv'), 'informe anual.csv');
+  assert.equal(nombreLegible('100%-oferta.csv'), '100%-oferta.csv');
+  assert.equal(nombreLegible('%E0%A4%A.csv'), '%E0%A4%A.csv');
 });
 
 test('planDeLaRespuesta: lo desconocido es gratis', () => {
@@ -230,4 +274,45 @@ test('una respuesta no ok (500) cuenta como fallo, y lo sabido vence a los cinco
   ahora += 5 * 60_000;
   assert.equal((await almacen.obtener()).plan, 'gratis', 'a los cinco minutos se vuelve a preguntar');
   assert.equal(red.pedidos.length, 3);
+});
+
+test('invalidar: tras ingresar o salir se olvida el plan de antes y se vuelve a preguntar', async () => {
+  const ahora = 9_000_000;
+  const red = redFalsa([{ cuerpo: { plan: 'profesional' } }, { cuerpo: { plan: 'gratis' } }]);
+  const almacen = cliente.crearAlmacenDePlan(red.leer, () => ahora);
+  assert.equal((await almacen.obtener()).plan, 'profesional');
+  assert.equal(red.pedidos.length, 1);
+  // Sin invalidar, dentro de los cinco minutos se sigue con lo sabido (comportamiento anterior).
+  assert.equal((await almacen.obtener()).plan, 'profesional');
+  assert.equal(red.pedidos.length, 1);
+  let avisos = 0;
+  almacen.suscribir(() => (avisos += 1));
+  almacen.invalidar();
+  assert.equal(almacen.leer(), null, 'ya no se afirma el plan de la sesión anterior');
+  assert.equal(almacen.politica().plan, 'gratis');
+  assert.equal(avisos, 1, 'los menús montados se enteran');
+  assert.equal((await almacen.obtener()).plan, 'gratis', 'la sesión nueva es otra');
+  assert.equal(red.pedidos.length, 2, 'dentro de la ventana de cinco minutos, pero se preguntó de nuevo');
+});
+
+test('invalidar con una respuesta en vuelo: la de la sesión anterior se descarta', async () => {
+  const resolvedores = [];
+  const pedidos = [];
+  const leer = (direccion) => {
+    pedidos.push(direccion);
+    return new Promise((resolver) => resolvedores.push(resolver));
+  };
+  const almacen = cliente.crearAlmacenDePlan(leer);
+  const primera = almacen.obtener();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(pedidos.length, 1);
+  almacen.invalidar(); // la persona salió mientras la respuesta venía
+  resolvedores[0]({ ok: true, json: async () => ({ plan: 'profesional' }) });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(pedidos.length, 2, 'se volvió a preguntar');
+  assert.equal(almacen.leer(), null, 'lo que llegó de la sesión anterior no se guardó');
+  resolvedores[1]({ ok: true, json: async () => ({ plan: 'gratis' }) });
+  assert.equal((await primera).plan, 'gratis');
+  assert.equal(almacen.leer(), 'gratis');
 });
