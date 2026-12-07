@@ -34,6 +34,12 @@ import { linkOriginProblem, normalizeOrigin, resolveSiteOrigin, type OriginPolic
 
 export type EstadoReclamo = 'OPEN' | 'VERIFIED' | 'REJECTED';
 
+/** Los planes con precio de lista fijo: los únicos cuyo pago se avisa con «Ya pagué» (el núcleo los exige). */
+export const PLANES_DE_PAGO = ['analista', 'profesional', 'institucional'] as const;
+
+/** ¿Este plan tiene un pago que avisar? Un informe a medida no: el monto llega en la propuesta (422 PLAN_NOT_PRICED). */
+export const planAdmiteAviso = (plan: string): boolean => (PLANES_DE_PAGO as readonly string[]).includes(plan);
+
 /** El reclamo como lo devuelve el núcleo al sitio: sin correo ni datos de otros. */
 export interface ReclamoPublico {
   claimId: string;
@@ -349,6 +355,20 @@ export function reclamoRefusal(fallo: CoreFailure): Refusal {
   return { status: 503, code: 'CORE_UNAVAILABLE', message: 'No se pudo registrar el aviso en este momento. Volver a intentar en unos minutos.' };
 }
 
+/**
+ * El campo que el núcleo marcó en un 400 de validación (`details.issues[0].path[0]`), con el nombre
+ * que usa el formulario del tablero; `null` si no se sabe cuál fue. Los campos que el cliente no
+ * escribe (plan, origen, cuenta) no se señalan: no hay nada que corregir en pantalla.
+ */
+export function campoDelRechazo400(fallo: CoreFailure): string | null {
+  const incidencias = fallo.details?.['issues'];
+  const primera: unknown = Array.isArray(incidencias) ? incidencias[0] : null;
+  const ruta = primera && typeof primera === 'object' ? (primera as { path?: unknown }).path : null;
+  const campo = Array.isArray(ruta) ? ruta[0] : null;
+  const delNucleo = new Map([['operationNumber', 'operationNumber'], ['paidAt', 'paidAt'], ['orderCode', 'codigo'], ['billingPeriod', 'billingPeriod']]);
+  return typeof campo === 'string' ? (delNucleo.get(campo) ?? null) : null;
+}
+
 /* -------------------------------------------- rechazos del núcleo al operador */
 
 /**
@@ -482,15 +502,20 @@ export function motivoDeRechazo(crudo: unknown): RechazoLeido {
 
 /* ----------------------------------------- estado visible para el cliente */
 
+/**
+ * `previo` es el reclamo VERIFICADO desde el que se abrió el formulario («Avisar
+ * otro pago», la renovación del mes siguiente): si el cliente cancela, vuelve a
+ * ver «Pago verificado» y no un «Ya pagué» en blanco. Solo está cuando existe.
+ */
 export type EstadoDelAviso =
   | { tipo: 'cargando' }
   | { tipo: 'libre' }
-  | { tipo: 'formulario' }
-  | { tipo: 'enviando' }
+  | { tipo: 'formulario'; previo?: ReclamoPublico }
+  | { tipo: 'enviando'; previo?: ReclamoPublico }
   | { tipo: 'verificacion'; reclamo: ReclamoPublico }
   | { tipo: 'verificado'; reclamo: ReclamoPublico }
   | { tipo: 'rechazado'; reclamo: ReclamoPublico }
-  | { tipo: 'error'; mensaje: string; campo: string | null; codigo: string | null };
+  | { tipo: 'error'; mensaje: string; campo: string | null; codigo: string | null; previo?: ReclamoPublico };
 
 export type EventoDelAviso =
   | { tipo: 'consultado'; reclamo: ReclamoPublico | null }
@@ -510,12 +535,17 @@ export function estadoDelReclamo(reclamo: ReclamoPublico | null): EstadoDelAviso
   return { tipo: 'rechazado', reclamo };
 }
 
+/** Lo que se pone en un estado que puede llevar el reclamo verificado de origen. */
+const conPrevio = <T extends EstadoDelAviso>(estado: T, previo: ReclamoPublico | undefined): T => (previo ? { ...estado, previo } : estado);
+
 /**
  * Las transiciones de la pantalla «Ya pagué», en un solo lugar para probarlas.
  * Reglas: nunca se activa nada desde aquí (ningún estado dice «plan activo» sin
- * que el núcleo lo haya verificado); un aviso abierto no se puede abrir otra
- * vez (el formulario no aparece); un rechazo permite avisar de nuevo (el núcleo
- * libera el pedido); un 409 de «ya abierto» lleva a «Pago en verificación».
+ * que el núcleo lo haya verificado); un aviso ABIERTO no se puede abrir otra
+ * vez (el formulario no aparece y el núcleo admite uno solo por pedido); un
+ * rechazo y un pago verificado liberan el pedido, así que ambos permiten avisar
+ * de nuevo (la renovación del mes siguiente usa el mismo código de la cuenta);
+ * un 409 de «ya abierto» lleva a «Pago en verificación».
  */
 export function siguienteEstado(estado: EstadoDelAviso, evento: EventoDelAviso): EstadoDelAviso {
   switch (evento.tipo) {
@@ -525,25 +555,44 @@ export function siguienteEstado(estado: EstadoDelAviso, evento: EventoDelAviso):
       // Sin saber si ya hay un aviso, se deja avisar: el núcleo rechaza un segundo abierto con 409.
       return estado.tipo === 'cargando' ? { tipo: 'libre' } : estado;
     case 'abrir':
-      return estado.tipo === 'libre' || estado.tipo === 'rechazado' || estado.tipo === 'error' ? { tipo: 'formulario' } : estado;
+      if (estado.tipo === 'verificado') return { tipo: 'formulario', previo: estado.reclamo };
+      if (estado.tipo === 'error') return conPrevio({ tipo: 'formulario' }, estado.previo);
+      return estado.tipo === 'libre' || estado.tipo === 'rechazado' ? { tipo: 'formulario' } : estado;
     case 'cancelar':
-      return estado.tipo === 'formulario' || estado.tipo === 'error' ? { tipo: 'libre' } : estado;
+      if (estado.tipo !== 'formulario' && estado.tipo !== 'error') return estado;
+      return estado.previo ? estadoDelReclamo(estado.previo) : { tipo: 'libre' };
     case 'enviar':
-      return estado.tipo === 'formulario' || estado.tipo === 'error' ? { tipo: 'enviando' } : estado;
+      return estado.tipo === 'formulario' || estado.tipo === 'error' ? conPrevio({ tipo: 'enviando' }, estado.previo) : estado;
     case 'creado':
       return estado.tipo === 'enviando' ? { tipo: 'verificacion', reclamo: evento.reclamo } : estado;
     case 'ya-abierto':
       if (estado.tipo !== 'enviando') return estado;
       return evento.reclamo && evento.reclamo.status === 'OPEN'
         ? { tipo: 'verificacion', reclamo: evento.reclamo }
-        : { tipo: 'error', mensaje: MENSAJE_YA_ABIERTO, campo: null, codigo: 'CLAIM_ALREADY_OPEN' };
+        : conPrevio({ tipo: 'error', mensaje: MENSAJE_YA_ABIERTO, campo: null, codigo: 'CLAIM_ALREADY_OPEN' }, estado.previo);
     case 'fallo':
       return estado.tipo === 'enviando'
-        ? { tipo: 'error', mensaje: evento.mensaje, campo: evento.campo, codigo: evento.codigo }
+        ? conPrevio({ tipo: 'error', mensaje: evento.mensaje, campo: evento.campo, codigo: evento.codigo }, estado.previo)
         : estado;
     default:
       return estado;
   }
+}
+
+/**
+ * Lo que dice la pantalla de un pago verificado. «Verificado» es que el equipo
+ * vio el pago en su app Yape; que el plan quede habilitado depende de la cuenta,
+ * y eso solo se afirma si se conoce su estado (en Mi cuenta): una cuenta
+ * suspendida o cancelada no se reactiva sola al verificar el pago.
+ */
+export function textoDePagoVerificado(reclamo: Pick<ReclamoPublico, 'resolvedAt'>, estadoDeCuenta?: string | null): string {
+  const cuando = reclamo.resolvedAt ? ` el ${fechaHoraLarga(reclamo.resolvedAt)}` : '';
+  const base = `El equipo verificó el pago${cuando}.`;
+  if (estadoDeCuenta === 'SUSPENDED' || estadoDeCuenta === 'CANCELLED') {
+    return `${base} Pero la cuenta está ${estadoDeCuenta === 'SUSPENDED' ? 'suspendida' : 'cancelada'}: el plan todavía NO está habilitado. El equipo la revisa y te contacta; también puedes escribirnos.`;
+  }
+  if (estadoDeCuenta === 'ACTIVE' || estadoDeCuenta === 'TRIAL' || estadoDeCuenta === 'GRACE') return `${base} El plan queda habilitado en Mi cuenta.`;
+  return `${base} El estado del plan se ve en Mi cuenta.`;
 }
 
 /** La etiqueta con que el cliente ve el estado de su aviso. */
@@ -747,6 +796,60 @@ export interface PagoRecibidoEntrada {
   vigenteHasta: string | null;
   /** `https://…/cuenta`, o `null` si este entorno no puede dar un origen seguro. */
   enlaceCuenta: string | null;
+}
+
+/** El `notice` con que el núcleo avisa que el pago se registró pero la cuenta SUSPENDED/CANCELLED no se reactivó. */
+export const AVISO_CUENTA_SIN_REACTIVAR = 'ACCOUNT_NOT_REACTIVATED';
+
+export interface AvisoDeVerificacion {
+  code?: string;
+  status?: string;
+}
+
+/** ¿El pago quedó registrado sin que el plan se habilitara? Lo dice el núcleo, no se deduce aquí. */
+export const cuentaSinReactivar = (aviso: AvisoDeVerificacion | null | undefined): boolean => aviso?.code === AVISO_CUENTA_SIN_REACTIVAR;
+
+/** Cómo se dice al operador que el correo al cliente salió o no (y qué hacer). */
+export const PALABRAS_DEL_CORREO: Record<string, string> = {
+  enviado: 'Se mandó el correo de aviso al cliente.',
+  'no-salio': 'El correo al cliente NO salió: avisarle a mano.',
+  'sin-correo-configurado': 'Este despliegue no manda correos: avisar al cliente a mano.',
+  'sin-destinatario': 'No hay un correo del cliente a quien avisar: avisarle a mano.',
+};
+
+/**
+ * Lo que lee el operador al verificar. Con la cuenta SUSPENDED o CANCELLED el pago
+ * queda registrado pero el plan NO se reactivó: no se dice «plan activado», se dice
+ * qué hacer (reactivarla en «Plan y estado», como en el flujo de «Registrar pago»).
+ */
+export function mensajeDeVerificacion(entrada: {
+  codigo: string;
+  vigenteHasta: string | null;
+  vigenteHastaTexto: string | null;
+  aviso: AvisoDeVerificacion | null | undefined;
+  correo: string | undefined;
+}): string {
+  const correo = PALABRAS_DEL_CORREO[entrada.correo ?? ''] ?? '';
+  if (cuentaSinReactivar(entrada.aviso)) {
+    const estado = entrada.aviso?.status ? ` (${entrada.aviso.status})` : '';
+    return `Pago verificado (${entrada.codigo}), pero la cuenta sigue suspendida o cancelada${estado}: el plan NO se reactivó. Reactivarla en «Plan y estado» si corresponde. ${correo}`.trim();
+  }
+  const hasta = entrada.vigenteHastaTexto ? `La cuenta queda vigente hasta el ${entrada.vigenteHastaTexto}. ` : '';
+  return `Pago verificado y plan activado (${entrada.codigo}). ${hasta}${correo}`.trim();
+}
+
+/**
+ * «Pago recibido» SIN reactivación: el pago se verificó y consta, pero la cuenta
+ * está suspendida o cancelada y el plan no se habilitó. Es el correo neutro que
+ * sale en lugar de «Ya puedes entrar»: confirma que se recibió el pago y dice que
+ * el equipo se comunicará. No promete acceso, vigencia ni enlace a Mi cuenta.
+ */
+export function pagoRecibidoSinPlanCorreo(entrada: { codigo: string; planNombre: string }): Correo {
+  return armar(`DatosBolivia.com: pago recibido (${entrada.codigo})`, [
+    `Recibimos y verificamos tu pago por Yape del pedido ${entrada.codigo} (plan ${unaLinea(entrada.planNombre, 80)}).`,
+    'Tu cuenta necesita una revisión del equipo antes de volver a habilitarse: todavía no está activa. Nos comunicaremos contigo; también puedes responder a este correo.',
+    'DatosBolivia.com',
+  ]);
 }
 
 /**

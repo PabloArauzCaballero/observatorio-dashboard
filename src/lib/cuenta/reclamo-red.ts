@@ -8,7 +8,8 @@ import { PLANS } from '../plans';
 import { sendMail } from './correo';
 import { crearAvisador, type AvisadorDeps } from './reclamo-aviso';
 import { entornoDeEnlaces } from './reclamo-admin';
-import { enlaceAlPortal, enlaceDeReclamo, pedidoDeCodigo, type ReclamoPublico } from './reclamo-puro';
+import { enlaceAlPortal, enlaceDeReclamo, type ReclamoPublico } from './reclamo-puro';
+import { crearIndiceDePedidos, type FilaDePedido, type IndiceDePedidos } from './reclamo-indice';
 import type { Busqueda, PedidoHallado, ReclamoDeps } from './reclamo-servicio';
 import { subscriptionsIdentity } from './servidor';
 
@@ -21,41 +22,64 @@ import { subscriptionsIdentity } from './servidor';
 const SITE_CLAIMS = '/api/v1/site/subscriptions/claims';
 /** Los pedidos más viejos que esto no se reclaman: un pago de hace más de un año no es un «Ya pagué». */
 const VENTANA_DE_PEDIDOS_DIAS = 400;
-const LIMITE_DE_PEDIDOS = 50_000;
 
 const codigoDeError = (error: unknown): string => String((error as { code?: unknown })?.code ?? 'desconocido');
 
-type FilaDePedido = { id: string; plan_code: string };
+type FilaLeida = { id: string; plan_code: string; created_at: Date };
 
 /**
- * El pedido que tiene ese código. El código sale de una función fija del
- * identificador (`orderCode`) y no se puede invertir, así que se leen los
- * identificadores recientes y se comparan: son cientos, no millones. Solo se
- * leen el identificador y el plan; ningún dato personal. Necesita que la cadena
+ * Lee de `operations.service_inquiry` solo el identificador, el plan y la fecha
+ * (ningún dato personal): la ventana completa para la primera carga, o los
+ * pedidos posteriores a un instante para ponerse al día. Necesita que la cadena
  * de solo lectura del tablero (`DASHBOARD_DATABASE_URL`) pueda hacer SELECT en
- * `operations.service_inquiry`; si no puede, devuelve `ok: false` (503 para el
- * cliente) y lo deja en el registro con el código del error de PostgreSQL.
+ * esa tabla; si no puede, la excepción llega al índice, que contesta `ok: false`
+ * (503 para el cliente) y lo deja en el registro con el código de PostgreSQL.
  */
-export async function buscarPedidoEnBase(codigo: string): Promise<Busqueda<PedidoHallado | null>> {
+async function leerPedidos({ desde, limite }: { desde: Date | null; limite: number }): Promise<FilaDePedido[]> {
   try {
-    const leido = await pool().query<FilaDePedido>(
-      `SELECT service_inquiry_id::text AS id, plan_code
-         FROM operations.service_inquiry
-        WHERE created_at > now() - make_interval(days => $1::integer)
-        ORDER BY created_at DESC
-        LIMIT $2::integer`,
-      [VENTANA_DE_PEDIDOS_DIAS, LIMITE_DE_PEDIDOS],
-    );
-    const hallado = pedidoDeCodigo(
-      codigo,
-      leido.rows.map((fila) => ({ serviceInquiryId: fila.id, planCode: fila.plan_code })),
-    );
-    return { ok: true, valor: hallado };
+    const leido =
+      desde === null
+        ? await pool().query<FilaLeida>(
+            `SELECT service_inquiry_id::text AS id, plan_code, created_at
+               FROM operations.service_inquiry
+              WHERE created_at > now() - make_interval(days => $1::integer)
+              ORDER BY created_at DESC
+              LIMIT $2::integer`,
+            [VENTANA_DE_PEDIDOS_DIAS, limite],
+          )
+        : await pool().query<FilaLeida>(
+            `SELECT service_inquiry_id::text AS id, plan_code, created_at
+               FROM operations.service_inquiry
+              WHERE created_at >= $1::timestamptz
+              ORDER BY created_at ASC
+              LIMIT $2::integer`,
+            [desde.toISOString(), limite],
+          );
+    return leido.rows.map((fila) => ({ id: fila.id, planCode: fila.plan_code, creadoEn: new Date(fila.created_at) }));
   } catch (error) {
     console.error('[reclamo] no se pudo leer operations.service_inquiry', codigoDeError(error));
-    return { ok: false };
+    throw error;
   }
 }
+
+const CLAVE_DEL_INDICE = Symbol.for('observatorio.reclamos.indice');
+
+/** El índice del proceso: sobrevive a que Next cargue este módulo más de una vez, y lo comparten todas las consultas. */
+export function indiceDelProceso(): IndiceDePedidos {
+  const sitio = globalThis as unknown as Record<symbol, IndiceDePedidos | undefined>;
+  let actual = sitio[CLAVE_DEL_INDICE];
+  if (!actual) {
+    actual = crearIndiceDePedidos({ leer: leerPedidos, ahora: () => Date.now() });
+    sitio[CLAVE_DEL_INDICE] = actual;
+  }
+  return actual;
+}
+
+/**
+ * El pedido que tiene ese código, desde el índice compartido (ver `reclamo-indice.ts`):
+ * una lectura de la tabla por proceso y ventana, no una por consulta.
+ */
+export const buscarPedidoEnBase = (codigo: string): Promise<Busqueda<PedidoHallado | null>> => indiceDelProceso().buscar(codigo);
 
 type FilaDeCuenta = { id: string };
 

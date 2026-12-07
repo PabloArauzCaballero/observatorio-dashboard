@@ -4,6 +4,7 @@ import { useId, useState, type ReactNode } from 'react';
 import { PLANS } from '@/lib/plans';
 import { bs, copiarTexto, montoExacto, precioDeLista, type PagoEstado, type Periodo } from '@/lib/cobro-puro';
 import { YaPague } from '@/components/ya-pague';
+import { planAdmiteAviso } from '@/lib/cuenta/reclamo-puro';
 import styles from '@/app/servicios/servicios.module.css';
 
 const PLANES_DE_PAGO = PLANS.filter((plan) => plan.code !== 'gratis');
@@ -21,6 +22,8 @@ export interface PagoBloqueProps {
   codigoRotulo?: string;
   /** Dónde se obtiene el código cuando todavía no existe. */
   codigoPendiente?: string;
+  /** El estado de la cuenta (solo en Mi cuenta): el aviso verificado no afirma «plan habilitado» sin él. */
+  estadoDeCuenta?: string | null;
 }
 
 /** Copia con `navigator.clipboard` si existe (no en http) y, si no, con un campo temporal. */
@@ -63,6 +66,7 @@ export function PagoBloque({
   codigo,
   codigoRotulo = 'Código de pedido',
   codigoPendiente = 'Aparece al enviar el pedido, en el formulario de más abajo.',
+  estadoDeCuenta,
 }: PagoBloqueProps) {
   const id = useId();
   const [plan, setPlan] = useState(planInicial);
@@ -275,8 +279,8 @@ export function PagoBloque({
           activa el plan el mismo día hábil: el aviso no activa nada por sí solo.
         </li>
       </ol>
-      {/* Solo con código de pedido: sin él no hay a qué pedido atar el aviso. */}
-      {codigo ? <YaPague codigo={codigo} plan={plan} periodo={periodo} /> : null}
+      {/* Solo con código de pedido (sin él no hay a qué atar el aviso) y con plan de precio fijo (a medida da 422). */}
+      {codigo && planAdmiteAviso(plan) ? <YaPague codigo={codigo} plan={plan} periodo={periodo} estadoDeCuenta={estadoDeCuenta} /> : null}
     </div>
   );
 }

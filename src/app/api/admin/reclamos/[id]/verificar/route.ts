@@ -17,6 +17,11 @@ export const dynamic = 'force-dynamic';
  * Al terminar bien se olvida la memoria de la cuenta (el plan se ve al instante
  * en /cuenta) y se manda «pago recibido» al correo de la cuenta; la respuesta
  * dice si ese correo salió, para que el operador avise a mano si no.
+ *
+ * Si el núcleo avisa `notice: ACCOUNT_NOT_REACTIVATED` (cuenta SUSPENDED o
+ * CANCELLED: el pago consta pero el plan NO se reactivó), el aviso viaja tal cual
+ * en la respuesta, para que el operador lo lea, y al cliente le sale el correo
+ * neutro (sin «Ya puedes entrar»).
  */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {
   const session = await operatorFor(request);

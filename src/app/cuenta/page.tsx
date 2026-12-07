@@ -262,6 +262,7 @@ export default async function CuentaPage() {
                   selector="ninguno"
                   codigo={orderCode(cuenta.subscriberAccountId)}
                   codigoRotulo="Código de la cuenta"
+                  estadoDeCuenta={cuenta.effectiveStatus}
                 />
               </section>
             ) : null}

@@ -4,8 +4,10 @@ import type { Periodo } from '../cobro-puro';
 import {
   cuerpoDelReclamo,
   esCodigoDeCuenta,
+  campoDelRechazo400,
   normalizarCodigo,
   origenCanonico,
+  planAdmiteAviso,
   reclamoRefusal,
   validarFecha,
   validarOperacion,
@@ -34,8 +36,6 @@ export const CONSULTAS_POR_HORA = 120;
 const HORA_MS = 3_600_000;
 /** Y por código: el código de un pedido sin cuenta es un secreto débil, no se adivina a golpes. */
 export const CONSULTAS_POR_CODIGO_POR_HORA = 30;
-
-const PLANES_DE_PAGO = ['analista', 'profesional', 'institucional'] as const;
 
 export interface PedidoHallado {
   serviceInquiryId: string;
@@ -166,7 +166,7 @@ export async function radicarReclamo(entrada: EntradaDeReclamo, deps: ReclamoDep
     planCode = propia.planCode;
     periodo = propia.billingPeriod;
   } else {
-    if (!(PLANES_DE_PAGO as readonly string[]).includes(acceso.pedido.planCode)) {
+    if (!planAdmiteAviso(acceso.pedido.planCode)) {
       return error(422, 'PLAN_NOT_PRICED', 'Ese pedido es de un informe a medida: el monto llega en la propuesta y el aviso de pago se hace con ella.', { field: 'codigo' });
     }
     if (periodoPedido === null) {
@@ -199,9 +199,9 @@ export async function radicarReclamo(entrada: EntradaDeReclamo, deps: ReclamoDep
       return error(409, rechazo.code, rechazo.message, { body: { claim } });
     }
     console.error('[reclamo] el núcleo rechazó el aviso', resultado.status, resultado.code);
-    return error(rechazo.status, rechazo.code, rechazo.message, {
-      ...(rechazo.status === 400 ? { field: 'operationNumber' } : {}),
-    });
+    // El campo lo dice el núcleo (`details.issues`); si no lo dice no se marca ninguno, en vez de culpar siempre al número.
+    const campo = rechazo.status === 400 ? campoDelRechazo400(resultado) : null;
+    return error(rechazo.status, rechazo.code, rechazo.message, campo ? { field: campo } : {});
   }
 
   const claim = resultado.body.data?.claim;
