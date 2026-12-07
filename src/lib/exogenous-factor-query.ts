@@ -1,3 +1,4 @@
+import { textoSeguro } from '@/lib/csv-seguro';
 import type { FactorFamily, FactorObservation, FactorSeries } from './exogenous-factor-types';
 
 export class FactorQueryError extends Error {}
@@ -164,7 +165,8 @@ export function factorCsv(
 ): string {
   const escape = (input: unknown, numeric = false): string => {
     const value = input == null ? '' : String(input);
-    const safe = !numeric && /^[\s]*[=+@-]/.test(value) ? `'${value}` : value;
+    // `numeric` lo afirma quien llama (una columna de números); el resto, por la regla del sitio.
+    const safe = numeric ? value : textoSeguro(value);
     return `"${safe.replace(/"/g, '""')}"`;
   };
   const fields = [
