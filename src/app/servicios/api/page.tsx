@@ -209,7 +209,7 @@ const ERRORES: ReadonlyArray<{ codigo: string; cuando: string; que: string }> = 
   },
   {
     codigo: '503',
-    cuando: 'El servicio de cuentas no respondió; el servicio atiende ya el máximo de consultas pesadas o no hay conexión libre a la base; o la consulta pasó de 25 segundos. Con la llave ya reconocida, el rechazo por «servicio ocupado» no cuenta cupo. Si el servicio de cuentas ya había verificado la llave, el 503 de base ocupada o de plazo agotado SÍ cuenta: la consulta se suma al verificar la llave, antes de leer.',
+    cuando: 'El servicio de cuentas no respondió; el servicio atiende ya el máximo de consultas pesadas o no hay conexión libre a la base; o la consulta pasó de 25 segundos. También sale cuando una misma cuenta, con una o con varias llaves, pide a la vez dos consultas frías distintas de aduana o de búsqueda (se atiende una por cuenta y la segunda recibe este 503; reintentar tras Retry-After funciona porque la primera ya dejó su lectura guardada). Con la llave ya reconocida, el rechazo por «servicio ocupado» no cuenta cupo. Si el servicio de cuentas ya había verificado la llave, el 503 de base ocupada o de plazo agotado SÍ cuenta: la consulta se suma al verificar la llave, antes de leer.',
     que: 'Reintentar tras Retry-After. Una consulta que pasa del plazo conviene acotarla con filtros o pedirla en páginas más chicas.',
   },
 ];

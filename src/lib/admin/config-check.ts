@@ -19,15 +19,37 @@ import {
 } from '../cuenta/origen';
 import { parseOperators } from './operators-puro';
 
-/** El nombre de host (sin esquema, puerto ni ruta, en minúsculas) de un host o un origen; '' si no hay. */
-function hostnameOf(value: string | undefined): string {
+/**
+ * El nombre de host y el puerto de un host o un origen. Con esquema, el puerto es
+ * el escrito o el de omisión del esquema (80/443); sin esquema (`ADMIN_HOST`) es
+ * el escrito, o `null` si no hay: sin puerto el portal vale para cualquiera, igual
+ * que en el middleware, que compara el host de la petición sin su puerto.
+ */
+function authorityOf(value: string | undefined): { host: string; port: number | null } | null {
   const text = value?.split(',')[0]?.trim();
-  if (!text) return '';
+  if (!text) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//iu.test(text);
   try {
-    return new URL(/^[a-z][a-z0-9+.-]*:\/\//iu.test(text) ? text : `https://${text}`).hostname.toLowerCase();
+    const url = new URL(withScheme ? text : `https://${text}`);
+    const host = url.hostname.toLowerCase();
+    if (!host) return null;
+    if (withScheme) {
+      return { host, port: url.port ? Number(url.port) : url.protocol === 'http:' ? 80 : 443 };
+    }
+    const written = text.split('/')[0]?.match(/:(\d+)$/u);
+    return { host, port: written ? Number(written[1]) : null };
   } catch {
-    return '';
+    return null;
   }
+}
+
+/** Mismo host y, si los dos dicen puerto, mismo puerto (la misma IP con puertos distintos son dos servicios). */
+function sameAuthority(
+  a: { host: string; port: number | null } | null,
+  b: { host: string; port: number | null } | null,
+): boolean {
+  if (!a || !b || a.host !== b.host) return false;
+  return a.port === null || b.port === null || a.port === b.port;
 }
 
 export type ConfigLevel = 'error' | 'warn' | 'info';
@@ -237,14 +259,12 @@ export function checkEnvironment(env: ConfigEnv, probes: ConfigProbes = {}): Con
   // cliente que abre su enlace de activación o recuperación (o el /cuenta al que
   // lo lleva el formulario) caería en el formulario de operadores.
   if (resolved.source !== 'default' && resolved.source !== 'request') {
-    const siteHost = hostnameOf(resolved.origin);
-    const portalHost = hostnameOf(env.ADMIN_HOST);
-    const portalOriginHost = hostnameOf(env.ADMIN_PUBLIC_ORIGIN);
-    if (siteHost && (siteHost === portalHost || siteHost === portalOriginHost)) {
+    const site = authorityOf(resolved.origin);
+    if (sameAuthority(site, authorityOf(env.ADMIN_HOST)) || sameAuthority(site, authorityOf(env.ADMIN_PUBLIC_ORIGIN))) {
       add(
         'origin-is-portal',
         'error',
-        `El origen de los enlaces (${resolved.source}) tiene el mismo host que el portal (ADMIN_HOST o ADMIN_PUBLIC_ORIGIN): los enlaces de cliente saldrían al portal y rebotarían al login de operadores. Fijar SITE_ORIGIN con la dirección pública del sitio, distinta de la del portal, y reiniciar.`,
+        `El origen de los enlaces (${resolved.source}) tiene el mismo host y puerto que el portal (ADMIN_HOST o ADMIN_PUBLIC_ORIGIN): los enlaces de cliente saldrían al portal y rebotarían al login de operadores. Fijar SITE_ORIGIN con la dirección pública del sitio, distinta de la del portal, y reiniciar.`,
       );
     }
   }
