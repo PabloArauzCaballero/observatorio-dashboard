@@ -1,4 +1,5 @@
 import { admit, clientIp } from '@/lib/ip-limit';
+import { purposeFromBody } from '@/lib/cuenta/admin-puro';
 import { TERMS_VERSION, isActivationToken, passwordProblem } from '@/lib/cuenta/puro';
 import {
   accountsAreConfigured,
@@ -25,7 +26,8 @@ const QUINCE_MINUTOS = 15 * 60 * 1000;
  * versión de los términos aceptada. Sirve igual para activar una cuenta nueva,
  * para el acceso de un miembro y para recuperar la contraseña: el núcleo sabe
  * para qué se emitió el enlace, y al usarlo cierra las demás sesiones y quita
- * el bloqueo por intentos fallidos.
+ * el bloqueo por intentos fallidos. Si el enlace dice su propósito (`uso`, que
+ * la página manda como `proposito`), el núcleo rechaza un token de otro tipo.
  *
  * La sesión queda abierta solo cuando la respuesta dice de quién era el enlace
  * (`member`, nulo para la titular). Si no lo dice, abrirla a nombre de la
@@ -40,7 +42,7 @@ export async function POST(request: Request): Promise<Response> {
     return refuse(503, 'NOT_CONFIGURED', 'Las cuentas no están disponibles en este momento.');
   }
 
-  const body = await readJson<{ token: unknown; password: unknown; terminos: unknown }>(request);
+  const body = await readJson<{ token: unknown; password: unknown; terminos: unknown; proposito: unknown }>(request);
   const token = body?.token;
   if (!isActivationToken(token)) return refuse(400, 'INVALID_TOKEN', 'El enlace no es válido o ya venció.');
   const problema = passwordProblem(body?.password);
@@ -49,7 +51,8 @@ export async function POST(request: Request): Promise<Response> {
     return refuse(400, 'TERMS_REQUIRED', 'Hace falta aceptar los términos de uso.', { field: 'terminos' });
   }
 
-  const result = await activateAccount(token, String(body.password), TERMS_VERSION);
+  // El propósito que dice el enlace; sin él (un enlace anterior) el núcleo acepta cualquiera.
+  const result = await activateAccount(token, String(body.password), TERMS_VERSION, purposeFromBody(body.proposito) ?? undefined);
   if (!result.ok) {
     if (result.status >= 400 && result.status < 500) {
       return refuse(400, 'INVALID_TOKEN', 'El enlace no es válido, ya se usó o venció.');

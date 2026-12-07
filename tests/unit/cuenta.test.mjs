@@ -258,7 +258,7 @@ test('el consumo se lee contra el cupo del plan', () => {
   assert.equal(api.quotaText, 'de 10.000 al mes');
   assert.equal(usedShare(api.used, api.monthlyQuota), 0.25);
   assert.equal(lineas[1].used, 0);
-  assert.equal(lineas[1].quotaText, 'sin tope de filas por archivo');
+  assert.equal(lineas[1].quotaText, 'la selección completa, sin el recorte del plan gratis');
   assert.equal(lineas[2].quotaText, 'hasta 100 por día');
   assert.equal(lineas[3].quotaText, 'hasta 5.000 lugares por descarga');
   assert.equal(usageLines([], planFor(PLANS, 'profesional'))[3].quotaText, 'mapa completo');

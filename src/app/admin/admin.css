@@ -1717,3 +1717,39 @@ a.pg-stat:hover {
   gap: 0.5rem;
   min-width: 22rem;
 }
+
+/* Registro de pago: la ayuda bajo los campos y las alertas que se confirman. */
+.admin-cliente-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
+
+.admin-cliente-hint button {
+  min-height: 1.5rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.admin-cliente-form .admin-cliente-alerta {
+  grid-column: 1 / -1;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--state-warn);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--state-warn) 8%, var(--panel));
+}
+
+/* Avisos de cobro sobre «Clientes» y «Pedidos»: configuración incompleta y pedidos por contestar. */
+.admin-aviso-cobro {
+  margin: 0 0 var(--s2);
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--state-warn);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--state-warn) 8%, var(--panel));
+}

@@ -20,7 +20,7 @@ export const CUENTA_COOKIE = 'obs_cuenta';
 export const CUENTA_TTL_SECONDS = 8 * 60 * 60;
 
 /** La versión de `/terminos` que se acepta al activar la cuenta. */
-export const TERMS_VERSION = '2026-10-27';
+export const TERMS_VERSION = '2026-12-06';
 
 export type PaidPlanCode = Exclude<PlanCode, 'gratis'>;
 export type BillingPeriod = 'MONTHLY' | 'ANNUAL';
@@ -510,7 +510,10 @@ export function usageLines(usage: readonly UsageRow[], plan: Plan | undefined): 
       } else if (kind === 'CHAT') {
         quotaText = `hasta ${miles(plan.chatPorDia)} por día`;
       } else if (kind === 'DOWNLOAD') {
-        quotaText = plan.filasPorArchivo === null ? 'sin tope de filas por archivo' : `hasta ${miles(plan.filasPorArchivo)} filas por archivo`;
+        quotaText =
+          plan.filasPorArchivo === null
+            ? 'la selección completa, sin el recorte del plan gratis'
+            : `hasta ${miles(plan.filasPorArchivo)} filas por archivo`;
       } else {
         quotaText =
           plan.lugaresPorDescarga === null ? 'mapa completo' : `hasta ${miles(plan.lugaresPorDescarga)} lugares por descarga`;

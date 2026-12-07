@@ -33,7 +33,7 @@ const conApi = PLANS.filter((plan) => plan.apiPorMes > 0);
 const porMinuto = conApi.map((plan) => `${plan.nombre}, ${miles(plan.apiPorMinuto)}`).join('; ');
 const topes = conApi
   .map((plan) =>
-    `${plan.nombre}, ${plan.lugaresPorDescarga === null ? 'sin tope' : miles(plan.lugaresPorDescarga)}`,
+    `${plan.nombre}, ${plan.lugaresPorDescarga === null ? `sin tope del plan, con el techo técnico de ${miles(EXPORT_PLACE_LIMIT)}` : miles(plan.lugaresPorDescarga)}`,
   )
   .join('; ');
 
@@ -249,7 +249,7 @@ const DOCUMENT = {
                         por_minuto: { type: 'integer', description: 'Consultas por minuto que admite el plan.' },
                         lugares_por_consulta: nullable(
                           'integer',
-                          'Lugares que da como máximo una consulta a /api/v1/lugares; null es sin tope.',
+                          `Lugares que da como máximo una consulta a /api/v1/lugares; null es sin tope del plan (el techo técnico de una lectura es ${miles(EXPORT_PLACE_LIMIT)}).`,
                         ),
                       },
                     },

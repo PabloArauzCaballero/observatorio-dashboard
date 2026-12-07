@@ -338,6 +338,13 @@ export default function ApiPage() {
               La llave identifica a la cuenta, no a una persona: no debe ir en una página web pública
               ni en un repositorio. Si se filtra, se revoca en /cuenta y se crea otra.
             </p>
+            <p>
+              La llave de API se usa en <code>/api/v1</code>. Las rutas internas del tablero
+              (<code>/api/prensa</code>, <code>/api/export</code>, <code>/api/bcb</code>,{' '}
+              <code>/api/comercio-exterior/aduana</code> y similares) no reconocen la llave: allí solo
+              cuenta como plan vigente la sesión de /cuenta, y quien llame con llave se trata como
+              consulta anónima con tope por dirección.
+            </p>
           </div>
         </section>
 
@@ -376,7 +383,9 @@ export default function ApiPage() {
                     <td>{miles(plan.apiPorMes)}</td>
                     <td>{miles(plan.apiPorMinuto)}</td>
                     <td>
-                      {plan.lugaresPorDescarga === null ? 'Sin tope' : miles(plan.lugaresPorDescarga)}
+                      {plan.lugaresPorDescarga === null
+                        ? `Sin tope del plan (techo técnico de ${miles(EXPORT_PLACE_LIMIT)})`
+                        : miles(plan.lugaresPorDescarga)}
                     </td>
                     <td>{miles(plan.llaves)}</td>
                   </tr>

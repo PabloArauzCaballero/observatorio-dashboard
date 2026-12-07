@@ -133,6 +133,7 @@ services:
       SERVICIOS_PAGO_BENEFICIARIO: ${SERVICIOS_PAGO_BENEFICIARIO:-Pablo Arauz Caballero}
       SERVICIOS_PAGO_MEDIO: ${SERVICIOS_PAGO_MEDIO:-Yape}
       SERVICIOS_CORREO_OPERADOR: ${SERVICIOS_CORREO_OPERADOR:-}
+      SERVICIOS_ACUSES_POR_DIA: ${SERVICIOS_ACUSES_POR_DIA:-}
 
       # --- Portal /admin (solo si esta aplicacion es tambien el portal) -------
       # ADMIN_OPERATORS es JSON de una linea con salt/digest de scrypt y el rol

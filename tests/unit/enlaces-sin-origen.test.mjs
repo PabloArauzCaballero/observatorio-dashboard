@@ -293,7 +293,7 @@ test('portal, origen «request»: un operador autenticado por un host que NO es 
   const res = await emitirDesdeHost({ host: '203.0.113.9:3050', 'x-forwarded-proto': 'http' });
   assert.equal(res.status, 201);
   const cuerpo = await res.json();
-  assert.equal(cuerpo.link, 'http://203.0.113.9:3050/cuenta/activar?token=tok_de_prueba');
+  assert.equal(cuerpo.link, 'http://203.0.113.9:3050/cuenta/activar?token=tok_de_prueba&uso=reset');
   assert.equal(POSTs().length, 1, 'el token SÍ se pidió al núcleo');
 });
 
@@ -318,5 +318,5 @@ test('portal, origen «request», CONTROL: con SITE_ORIGIN el host de la petici�
   });
   const res = await emitirDesdeHost({ host: '203.0.113.9:3050', 'x-forwarded-proto': 'http' });
   assert.equal(res.status, 201);
-  assert.equal((await res.json()).link, 'https://test.datosbolivia.com/cuenta/activar?token=tok_de_prueba');
+  assert.equal((await res.json()).link, 'https://test.datosbolivia.com/cuenta/activar?token=tok_de_prueba&uso=reset');
 });

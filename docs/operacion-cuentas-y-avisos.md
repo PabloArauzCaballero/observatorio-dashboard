@@ -169,7 +169,39 @@ El único medio de pago es el QR de Yape. No hay variable de banco: la que exist
 | `SERVICIOS_PAGO_MEDIO` | `Yape` | El medio que dice el bloque «Cómo pagar» |
 | `SERVICIOS_WHATSAPP`, `SERVICIOS_CORREO` | (ninguno) | Opcionales: contacto de ventas |
 | `SERVICIOS_CORREO_OPERADOR` | (ninguno) | Opcional: buzón del aviso de pedidos nuevos |
+| `SERVICIOS_ACUSES_POR_DIA` | `200` | Tope global de acuses por correo al día (el acuse de cada pedido de Servicios); máximo 100000 |
 
 El compose pasa las tres primeras **con su valor por omisión**, para que una variable vacía en Coolify no tape al valor del código. Los valores por omisión viven en el código de cobro (`cobro-puro.ts`, rama `fix/cobro-ui`); `DEFAULT_QR_URL` en `src/lib/admin/config-check.ts` debe coincidir con él.
 
-**Renovación del QR.** El QR vigente vence el **06-dic-2028**: reemplazar `public/cobro/yape-qr-tarjeta.png` antes de esa fecha. El archivo lo agrega la rama de cobro, no este PR; mientras no esté, el bloque de pago dice «Pago en configuración» y `/admin/health` lo informa como nota.
+**Renovación del QR.** El QR vigente vence el **06-dic-2028**: reemplazar `public/cobro/yape-qr-tarjeta.png` antes de esa fecha. El archivo ya viene en esta rama (`public/cobro/yape-qr-tarjeta.png`); si faltara, el bloque de pago diría «Pago en configuración» y `/admin/health` lo informaría como nota.
+
+**Avisos del pedido.** El aviso al operador por pedido nuevo tiene un tope de 30 por hora en total; pasado el tope sale UN resumen por hora («se pasó el tope de avisos») y los pedidos se siguen guardando en el núcleo y en `/admin/pedidos`. El acuse al cliente se limita por buzón (2 por día; `ana@gmail.com.`, los puntos de Gmail y `+etiqueta` cuentan como el mismo buzón) y por el tope global `SERVICIOS_ACUSES_POR_DIA`, que se mira antes de gastar el cupo del buzón.
+
+## 8. Orden de despliegue con el núcleo
+
+El tablero de esta cadena habla el contrato NUEVO del núcleo (los PR de pagos y de cuentas del núcleo, #153, #155 y #157). **Se despliega el núcleo primero y el tablero después.** Un tablero nuevo contra un núcleo anterior degrada así (núcleo anterior: esquemas `.strict()`, el pago con `coversUntil` obligatorio):
+
+| Acción | Contra un núcleo anterior | Qué hace el tablero |
+|---|---|---|
+| Activar la cuenta o recuperar la contraseña (`/api/cuenta/activar`) | 400 por el campo desconocido `purpose` | Reintenta UNA vez sin `purpose` (un 400 ocurre al validar, antes de gastar el token). El enlace sirve; solo se pierde la comprobación de que el enlace sea del tipo correcto, que el núcleo viejo no hace. Deja `[cuenta] el núcleo no conoce purpose…` en el registro |
+| Registrar un pago en el portal | 400 por `method` o `reason` desconocidos, o por no mandar `coversUntil` | El operador lee «El núcleo aún no soporta …: desplegar el núcleo primero (el orden es núcleo y después tablero)». No se reintenta: sin `method`/`coversUntil` el pago seguiría rechazado y con otra semántica |
+| Emitir un enlace, anular un pago, listar | Sin cambios de contrato en esta cadena | Normal |
+
+Si por un error de orden hubo clientes que vieron «El enlace no es válido», sus enlaces no se gastaron: se abren de nuevo cuando el núcleo esté al día. Lo que ESTE PR no cubre y es parte del despliegue del núcleo: `INVITE_RATE_LIMIT`, el 202 con `inviteToken` de las invitaciones, `ACCOUNT_NOT_ENTITLED` y el mes de La Paz de los precios de lista.
+
+## 9. Freno del ingreso del operador y `PROXY_SALTOS`
+
+`POST /api/admin/session` admite 5 intentos cada 15 minutos por dirección (cada intento cuenta, acierte o falle) y el sexto responde `429 TOO_MANY_ATTEMPTS` con `Retry-After`, **antes** de gastar el `scrypt` y aunque la clave sea la buena. Lo comprueba `tests/unit/admin-login-freno.test.mjs` con la ruta real.
+
+La dirección sale de `PROXY_SALTOS` (cuántos proxies propios hay delante; ver `src/lib/client-address.ts`):
+
+- **1 (por omisión)**: un solo proxy (Traefik de Coolify). Cuenta la última entrada de `X-Forwarded-For`, la que agregó el proxy; cambiar la primera no regala intentos.
+- **0**: ninguna cabecera se lee y TODOS cuentan como `sin-ip`: el contador del portal pasa a ser uno solo. Cinco intentos fallidos de cualquiera, desde cualquier lugar, **bloquean el ingreso del operador legítimo durante 15 minutos**. Es seguro frente a falsificación, pero fácil de usar como negación de servicio. En el portal, que tiene dominio propio detrás del proxy de Coolify, debe quedar en 1.
+- **Más saltos de los que hay**: se toma una entrada que escribió quien pide y el freno se puede saltar cambiando la cabecera. Con menos entradas que saltos declarados no se confía en nada (`sin-ip`).
+- Los contadores viven en la memoria del proceso: un despliegue los pone a cero, y con varias instancias cada una cuenta aparte.
+
+## 10. Riesgos residuales aceptados del cobro y del equipo
+
+**Invitar a un miembro (SEG-07).** La respuesta de la llamada es la misma para un correo nuevo y para uno que ya era cliente (202, el mismo texto neutro, el enlace solo por correo y el correo sale después de responder). El texto de la pantalla no promete más que eso: dice que, si el correo puede invitarse, le llegará la invitación. **No impide inferirlo**: tras invitar, la lista del equipo se refresca y la fila «Sin activar» aparece solo si el núcleo creó al miembro; con un señuelo no hay fila. Una titular autenticada puede, entonces, distinguir «correo nuevo» de «ya era cliente». Decisión tomada: se acepta. Lo acotan que hace falta una cuenta titular con plan vigente, el tope de invitaciones por cuenta y por día del núcleo (`INVITE_RATE_LIMIT`, 10) y el freno de 20 por hora y por dirección del tablero. Contra un núcleo anterior, el 409 sin motivo dice «o el correo ya está en uso» (texto de la transición, que desaparece al desplegar el núcleo nuevo); ahí el correo sí se revela. Una prueba (`tests/unit/precios.test.mjs`) recorre `src/` y falla si algún texto del tablero promete que no se revela si una persona ya tenía cuenta.
+
+**Tope global de acuses (`SERVICIOS_ACUSES_POR_DIA`, 200 por omisión).** Con 5 pedidos por hora y por dirección, pocas direcciones pueden agotar el tope del día y dejar sin acuse a los pedidos legítimos. Falla seguro: el pedido se guarda, aparece en `/admin/pedidos` y el operador recibe su aviso (o el resumen horario); solo el correo de acuse al cliente se omite. Se acepta; si ocurre, subir el tope o contestar a mano con el código del pedido. El cupo por buzón (2 al día) se lleva con una clave resumida (SHA-256 del correo normalizado), de modo que dos correos con el mismo prefijo no comparten contador y el correo no queda en claro en la memoria.

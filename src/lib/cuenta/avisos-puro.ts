@@ -303,7 +303,7 @@ export function noticeMail(
         [
           `Para seguir sin interrupción, el pago debe registrarse antes de esa fecha. Pasado el vencimiento, la cuenta conserva el plan ${GRACE_DAYS} días más y después pasa a los topes del acceso gratuito.`,
         ],
-        ['Los planes y las formas de pago están en ', servicios, '. La vigencia de la cuenta se consulta en ', cuenta, '.'],
+        ['Los planes y cómo pagar por Yape están en ', servicios, '. La vigencia de la cuenta se consulta en ', cuenta, '.'],
         ['Si el pago ya se hizo, este aviso puede ignorarse: la vigencia se actualiza cuando el pago se registra.'],
       ],
     );
@@ -315,7 +315,7 @@ export function noticeMail(
       `El plan ${plan} venció el ${proseDate(decision.endedOn)}. La cuenta está en periodo de gracia: las descargas, la API y el asistente mantienen los cupos del plan hasta el ${fin}.`,
     ],
     ['Después de esa fecha, la cuenta pasa a los topes del acceso gratuito y la API responde con el código 402 (plan vencido).'],
-    ['Para renovar, los planes y las formas de pago están en ', servicios, '. La vigencia de la cuenta se consulta en ', cuenta, '.'],
+    ['Para renovar, los planes y cómo pagar por Yape están en ', servicios, '. La vigencia de la cuenta se consulta en ', cuenta, '.'],
     ['Si el pago ya se hizo, este aviso puede ignorarse: la vigencia se actualiza cuando el pago se registra.'],
   ]);
 }
@@ -332,7 +332,11 @@ export function linkMail(fullName: string, link: string, purpose: 'ACTIVATE' | '
           : 'Se pidió una contraseña nueva para la cuenta de DatosBolivia.com. Para fijarla, abrir este enlace:',
       ],
       [{ href: link }],
-      ['El enlace sirve una sola vez y vence en unos días. Si no se esperaba este correo, puede ignorarse.'],
+      [
+        purpose === 'RESET'
+          ? 'El enlace sirve una sola vez y vence en una hora. Si no se esperaba este correo, puede ignorarse.'
+          : 'El enlace sirve una sola vez y vence en unos días. Si no se esperaba este correo, puede ignorarse.',
+      ],
     ],
   );
 }
