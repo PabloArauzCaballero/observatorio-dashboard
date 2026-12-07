@@ -56,8 +56,8 @@ export const STATUS_OPTIONS = [
 ] as const;
 
 /** Lo que contestó el tablero: los datos, o el mensaje en español y, si lo trae, el código y los datos del rechazo. */
-type Failure = { ok: false; message: string; code: string | null; details: Record<string, unknown> | null };
-type Outcome = { ok: true; data: Record<string, unknown> | null } | Failure;
+export type Failure = { ok: false; message: string; code: string | null; details: Record<string, unknown> | null };
+export type Outcome = { ok: true; data: Record<string, unknown> | null } | Failure;
 
 const messageOf = (data: Record<string, unknown> | null, status: number): string =>
   (data?.['error'] as { message?: string } | undefined)?.message ??
@@ -74,7 +74,7 @@ const failureOf = (data: Record<string, unknown> | null, status: number): Failur
   };
 };
 
-async function send(url: string, method: 'POST' | 'PATCH', csrf: string, body?: unknown): Promise<Outcome> {
+export async function send(url: string, method: 'POST' | 'PATCH', csrf: string, body?: unknown): Promise<Outcome> {
   try {
     const response = await fetch(url, {
       method,
@@ -181,7 +181,7 @@ export function NewClientForm({
   prefill,
 }: {
   csrf: string;
-  prefill: { email: string; fullName: string; organization: string; planCode: string; inquiryId: string } | null;
+  prefill: { email: string; fullName: string; organization: string; planCode: string; billingPeriod: 'MONTHLY' | 'ANNUAL'; inquiryId: string } | null;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -243,7 +243,7 @@ export function NewClientForm({
         </label>
         <label>
           Periodo
-          <select name="billingPeriod" defaultValue="MONTHLY">
+          <select name="billingPeriod" defaultValue={prefill?.billingPeriod ?? 'MONTHLY'}>
             <option value="MONTHLY">Mensual</option>
             <option value="ANNUAL">Anual</option>
           </select>
@@ -350,6 +350,7 @@ export function PaymentForm({
   idle,
   onSubmit,
   initial,
+  labels,
 }: {
   accountId: string;
   planCode: string;
@@ -363,6 +364,8 @@ export function PaymentForm({
   onSubmit: (body: Record<string, unknown>, reset: () => void) => Promise<PaymentOutcome> | PaymentOutcome;
   /** Para abrirlo ya lleno, como una cola de pagos por verificar: monto y número de operación. */
   initial?: { amount?: string; reference?: string };
+  /** Los textos del botón cuando el formulario sirve para otra acción (verificar un reclamo). */
+  labels?: { submit?: string; busy?: string };
 }) {
   const formId = useId();
   const list = precioDeLista(PLANS, planCode, period);
@@ -512,7 +515,7 @@ export function PaymentForm({
         </p>
       ) : null}
       <button type="submit" disabled={!idle || known === null}>
-        {busy ? 'Registrando…' : known === null ? 'Comprobando pagos anteriores…' : 'Registrar pago'}
+        {busy ? (labels?.busy ?? 'Registrando…') : known === null ? 'Comprobando pagos anteriores…' : (labels?.submit ?? 'Registrar pago')}
       </button>
     </form>
   );

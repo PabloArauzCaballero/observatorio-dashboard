@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { count, day, instant } from '@/components/admin/format';
 import { DataTable } from '@/components/admin/data-table';
 import { ClientActions, NewClientForm } from '@/components/admin/clientes';
+import { ReclamosCola, type ReclamoDeLaCola } from '@/components/admin/reclamos';
 import { CobroAviso } from '@/components/admin/cobro-aviso';
 import { PageHeader } from '@/components/admin/page-header';
 import { EmptyNote, ProblemNote } from '@/components/admin/panel';
@@ -13,6 +14,8 @@ import { callCore } from '@/lib/admin/core-client';
 import { currentSession } from '@/lib/admin/session';
 import { ADMIN_STATUS_WORDS, isLocked, listAccounts, statusTone, type AdminAccount } from '@/lib/cuenta/admin';
 import { USAGE_KINDS, USAGE_WORDS, isUuid, type UsageRow } from '@/lib/cuenta/puro';
+import { leerReclamo, listarReclamos, pedidosPorId } from '@/lib/cuenta/reclamo-admin';
+import { ordenarCola, periodoDelEnlace } from '@/lib/cuenta/reclamo-puro';
 import { readAccount } from '@/lib/cuenta/servidor';
 import { orderCode } from '@/lib/cobro-puro';
 import { PLANS } from '@/lib/plans';
@@ -115,10 +118,13 @@ export default async function ClientsPage({
   if (cursor) search.set('cursor', cursor);
 
   const inquiryId = pick('pedido');
-  const [result, inquiry, waiting] = await Promise.all([
+  const claimId = pick('reclamo');
+  const [result, inquiry, waiting, claims, selectedClaim] = await Promise.all([
     listAccounts(session, search),
     isUuid(inquiryId) ? findInquiry(session, inquiryId) : Promise.resolve(null),
     newInquiries(session),
+    listarReclamos(session, new URLSearchParams({ status: 'OPEN', pageSize: '50' })),
+    isUuid(claimId) ? leerReclamo(session, claimId) : Promise.resolve(null),
   ]);
   const usage = result.ok ? await usageOf(result.body.data.items) : new Map<string, UsageRow[]>();
   const now = Date.now();
@@ -132,6 +138,29 @@ export default async function ClientsPage({
   };
 
   const items = result.ok ? result.body.data.items : [];
+
+  // La cola «Pagos por verificar»: los abiertos, del más antiguo al más nuevo, y el que abre el enlace del correo.
+  const queue = claims.ok ? ordenarCola(claims.body.data.items) : [];
+  const pickedClaim = selectedClaim?.ok ? selectedClaim.body.data.claim : null;
+  if (pickedClaim && !queue.some((claim) => claim.claimId === pickedClaim.claimId)) queue.unshift(pickedClaim);
+  const orphans = new Set(
+    queue.flatMap((claim) => (!claim.account && claim.serviceInquiryId ? [claim.serviceInquiryId] : [])),
+  );
+  const inquiries = await pedidosPorId(session, orphans);
+  const queueEntries: ReclamoDeLaCola[] = queue.map((claim) => {
+    const order = claim.serviceInquiryId ? inquiries.get(claim.serviceInquiryId) : undefined;
+    const suggested = order ? items.find((item) => item.email.trim().toLowerCase() === order.email.trim().toLowerCase()) : undefined;
+    return {
+      reclamo: claim,
+      cuentaSugerida: suggested?.subscriberAccountId ?? null,
+      pedido: order ? { nombre: order.fullName, correo: order.email, organizacion: order.organization } : null,
+    };
+  });
+  const openClaims = claims.ok ? claims.body.data.counts.OPEN : 0;
+  const accountChoices = items.map((item) => ({
+    id: item.subscriberAccountId,
+    etiqueta: `${item.fullName} · ${item.email} · ${planOf(item.planCode)?.nombre ?? item.planCode}`,
+  }));
   const scope = result.ok && result.body.data.nextCursor ? 'en esta página' : 'en el listado';
   const entitled = items.filter((item) => item.entitled).length;
   const lapsing = items.filter((item) => item.effectiveStatus === 'GRACE' || item.effectiveStatus === 'EXPIRED').length;
@@ -159,6 +188,32 @@ export default async function ClientsPage({
 
       <CobroAviso nuevos={waiting} />
 
+      <section className="admin-panel" id="pagos-por-verificar" aria-labelledby="pagos-por-verificar-titulo">
+        <h2 id="pagos-por-verificar-titulo">
+          Pagos por verificar{' '}
+          {claims.ok ? <StateBadge tone={openClaims > 0 ? 'warn' : 'ok'} label={`${count(openClaims)} en espera`} /> : null}
+        </h2>
+        <p className="admin-note">
+          Avisos «Ya pagué» de los clientes, del más antiguo al más nuevo. Un aviso no es un pago: mirar el pago en la app de Yape y,
+          si coincide, verificarlo; solo entonces se registra el pago y se activa el plan.
+        </p>
+        {claims.ok ? (
+          <ReclamosCola
+            csrf={session.csrf}
+            reclamos={queueEntries}
+            cuentas={accountChoices}
+            abiertos={openClaims}
+            seleccionado={pickedClaim?.claimId ?? null}
+          />
+        ) : claims.status === 404 ? (
+          <p className="admin-note">
+            El núcleo de este entorno todavía no tiene los avisos de pago (migración 0111): se verán aquí cuando se despliegue.
+          </p>
+        ) : (
+          <ProblemNote problem={claims} />
+        )}
+      </section>
+
       <section className="admin-panel" aria-labelledby="nueva-cuenta">
         <h2 id="nueva-cuenta">Cuenta nueva</h2>
         {inquiryId && !inquiry ? (
@@ -172,6 +227,7 @@ export default async function ClientsPage({
           </p>
         ) : null}
         <NewClientForm
+          key={`${inquiryId}|${pick('periodo')}`}
           csrf={session.csrf}
           prefill={
             inquiry
@@ -180,6 +236,7 @@ export default async function ClientsPage({
                   fullName: inquiry.fullName,
                   organization: inquiry.organization ?? '',
                   planCode: inquiry.planCode,
+                  billingPeriod: periodoDelEnlace(pick('periodo')),
                   inquiryId: inquiry.serviceInquiryId,
                 }
               : null

@@ -20,7 +20,11 @@ export type Periodo = 'MONTHLY' | 'ANNUAL';
 
 /* --------------------------------------------------------------- código */
 
-/** Sin 0, 1, I, L, O ni U: un código que se lee en voz alta o se copia a mano no se confunde. */
+/**
+ * Sin 0, 1, I, L ni O: un código que se lee en voz alta o se copia a mano no se confunde.
+ * La U SÍ está (son 23 letras y 8 cifras: 31 símbolos); un comentario anterior
+ * decía lo contrario y el núcleo, que valida la forma, usa este mismo alfabeto.
+ */
 const ALFABETO = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const BASE = BigInt(ALFABETO.length);
 const LARGO = 8;
@@ -435,7 +439,7 @@ export interface Correo {
   html: string;
 }
 
-const escapar = (valor: string): string =>
+export const escapar = (valor: string): string =>
   valor
     .replace(/&/gu, '&amp;')
     .replace(/</gu, '&lt;')
@@ -443,9 +447,9 @@ const escapar = (valor: string): string =>
     .replace(/"/gu, '&quot;')
     .replace(/'/gu, '&#39;');
 
-const unaLinea = (valor: string, max: number): string => sinControl(valor).slice(0, max);
+export const unaLinea = (valor: string, max: number): string => sinControl(valor).slice(0, max);
 
-function armar(subject: string, parrafos: readonly string[]): Correo {
+export function armar(subject: string, parrafos: readonly string[]): Correo {
   return {
     subject,
     text: parrafos.join('\n\n'),

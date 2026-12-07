@@ -283,7 +283,7 @@ export function checkEnvironment(env: ConfigEnv, probes: ConfigProbes = {}): Con
     add(
       'operator-mailbox-missing',
       'warn',
-      'SERVICIOS_CORREO_OPERADOR no está definida: nadie recibe el aviso de un pedido nuevo salvo mirando /admin/pedidos (la cola del portal sigue funcionando).',
+      'SERVICIOS_CORREO_OPERADOR no está definida: nadie recibe por correo el aviso de un pedido nuevo ni el de un «Ya pagué» (reclamo de pago) salvo mirando /admin/pedidos y «Pagos por verificar» en /admin/clientes (las colas del portal siguen funcionando).',
     );
   }
   const qrUrl = env.SERVICIOS_QR_URL?.trim();

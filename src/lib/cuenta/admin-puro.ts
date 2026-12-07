@@ -223,6 +223,11 @@ export function adminRefusal(
     };
   }
 
+  const referenceFault = referenceCauseOfCore(failure);
+  if (referenceFault) {
+    return { status: 400, code: referenceFault, message: REFERENCE_CAUSE_MESSAGES[referenceFault] };
+  }
+
   if (failure.status === 400 && details && 'coversUntil' in details) {
     return {
       status: 400,
@@ -430,11 +435,87 @@ export function referenceKey(raw: string): string {
   return raw.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]+/gu, '');
 }
 
-/** Por qué un número de operación no sirve, o `null`. Es un aviso al operador: la decisión es del núcleo. */
+/** Las cuatro causas con que el núcleo rechaza una referencia (`referenceProblem`, `subscription-reference.ts`). */
+export type ReferenceCause =
+  | 'REFERENCE_INVALID'
+  | 'PAYMENT_REFERENCE_TOO_SHORT'
+  | 'PAYMENT_REFERENCE_LOW_ENTROPY'
+  | 'PAYMENT_REFERENCE_NO_DIGIT';
+
+/** Pocos caracteres distintos (000000, aaaaaa) no es un número de operación: el mismo mínimo del núcleo. */
+export const OPERATION_DISTINCT_MIN = 3;
+
+/**
+ * Lo que una referencia puede llevar tras NFKC y minúsculas: letras a-z y cifras 0-9 y los
+ * separadores explícitos (espacio - . / _ #) y los caracteres de ancho cero U+200B-U+200D y
+ * U+FEFF que trae un pegado. Cualquier otro (tilde, cirílico, símbolo, control) lo rechaza el
+ * núcleo: la clave lo descartaría y dos referencias parecidas podrían ser distintas.
+ */
+const REFERENCE_ALLOWED = /^[a-z0-9 ._/#\-\u200b-\u200d\ufeff]*$/u;
+
+/**
+ * Por qué una referencia no sirve, con la causa del núcleo, o `null`. Es la MISMA regla, en el
+ * mismo orden, que `referenceProblem` del núcleo (la de un número de operación que se avisa y la
+ * de un pago que se registra): solo a-z, 0-9 y separadores; al menos 6 letras o cifras en la
+ * clave; al menos 3 distintas; al menos 1 cifra. Una sola función para el cliente y el operador.
+ */
+export function referenceCause(raw: string): ReferenceCause | null {
+  if (!REFERENCE_ALLOWED.test(raw.normalize('NFKC').toLowerCase())) return 'REFERENCE_INVALID';
+  const key = referenceKey(raw);
+  if (key.length < OPERATION_MIN) return 'PAYMENT_REFERENCE_TOO_SHORT';
+  if (new Set(key).size < OPERATION_DISTINCT_MIN) return 'PAYMENT_REFERENCE_LOW_ENTROPY';
+  if (!/[0-9]/u.test(key)) return 'PAYMENT_REFERENCE_NO_DIGIT';
+  return null;
+}
+
+/** El mensaje, en español y con qué hacer, de cada causa; el mismo para el operador y el cliente. */
+export const REFERENCE_CAUSE_MESSAGES: Readonly<Record<ReferenceCause, string>> = {
+  REFERENCE_INVALID:
+    'El número de operación lleva solo letras de la a a la z (sin tildes ni letras de otro alfabeto), cifras y los separadores espacio - . / _ #. Copiarlo del comprobante tal como sale.',
+  PAYMENT_REFERENCE_TOO_SHORT: `Falta el número de operación de Yape (al menos ${OPERATION_MIN} letras o cifras): está en el comprobante del cliente y en la app de Yape.`,
+  PAYMENT_REFERENCE_LOW_ENTROPY:
+    'Ese no parece un número de operación de Yape (repite casi las mismas cifras): revisar el comprobante.',
+  PAYMENT_REFERENCE_NO_DIGIT:
+    'Un número de operación de Yape lleva al menos una cifra: una palabra sola no es un comprobante. Revisar el comprobante.',
+};
+
+/** Por qué un número de operación no sirve, o `null`. Avisa al operador antes de enviar; el núcleo vuelve a decidir. */
 export function operationProblem(raw: string): string | null {
-  const key = referenceKey(cleanReference(raw));
-  if (key.length < OPERATION_MIN) {
-    return `Falta el número de operación de Yape (al menos ${OPERATION_MIN} letras o cifras): está en el comprobante del cliente y en la app de Yape.`;
+  const cause = referenceCause(cleanReference(raw));
+  return cause === null ? null : REFERENCE_CAUSE_MESSAGES[cause];
+}
+
+const REFERENCE_CAUSES = new Set<string>(Object.keys(REFERENCE_CAUSE_MESSAGES));
+
+/** Las frases en inglés del núcleo (`referenceProblem`, `operationNumberError`) que dicen cada causa. */
+const CORE_PHRASES: ReadonlyArray<readonly [RegExp, ReferenceCause]> = [
+  [/may only hold/iu, 'REFERENCE_INVALID'],
+  [/needs at least \d+ letters or digits/iu, 'PAYMENT_REFERENCE_TOO_SHORT'],
+  [/too few different/iu, 'PAYMENT_REFERENCE_LOW_ENTROPY'],
+  [/at least one digit/iu, 'PAYMENT_REFERENCE_NO_DIGIT'],
+];
+
+/**
+ * La causa con que el núcleo rechazó una referencia en un 400, o `null` si el 400 no es por eso.
+ * Un pago registrado la trae en `details.reason`; la validación del cuerpo (reclamo y verificación)
+ * la trae en el texto de la primera incidencia de `reference` u `operationNumber`: con el código
+ * delante («PAYMENT_REFERENCE_NO_DIGIT: …») al verificar y solo la frase en inglés al avisar.
+ */
+export function referenceCauseOfCore(failure: CoreFailure): ReferenceCause | null {
+  if (failure.status !== 400) return null;
+  const reason = failure.details?.['reason'];
+  if (typeof reason === 'string' && REFERENCE_CAUSES.has(reason)) return reason as ReferenceCause;
+  const issues = failure.details?.['issues'];
+  if (!Array.isArray(issues)) return null;
+  for (const issue of issues as unknown[]) {
+    if (!issue || typeof issue !== 'object') continue;
+    const { path, message } = issue as { path?: unknown; message?: unknown };
+    const field = Array.isArray(path) ? path[0] : null;
+    if ((field !== 'reference' && field !== 'operationNumber') || typeof message !== 'string') continue;
+    const coded = /^([A-Z_]+):/u.exec(message)?.[1];
+    if (coded && REFERENCE_CAUSES.has(coded)) return coded as ReferenceCause;
+    const phrase = CORE_PHRASES.find(([pattern]) => pattern.test(message));
+    if (phrase) return phrase[1];
   }
   return null;
 }

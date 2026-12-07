@@ -15,12 +15,17 @@
  * Correr con: node --test tests/unit/enlaces-sin-origen.test.mjs
  */
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { beforeEach, test } from 'node:test';
 
 await import('./_resolver-ts.mjs');
 await import('./_resolver-next-headers.mjs');
 const { fijarCookies } = await import('./_next-headers-falso.mjs');
+// `after` solo existe dentro de una petición de Next: se le da un almacén de trabajo falso que guarda las tareas.
+globalThis.AsyncLocalStorage ??= AsyncLocalStorage;
+const { workAsyncStorage } = createRequire(import.meta.url)('next/dist/server/app-render/work-async-storage.external');
 const recuperar = await import('../../src/app/api/cuenta/recuperar/route.ts');
 const miembros = await import('../../src/app/api/cuenta/miembros/route.ts');
 const clientes = await import('../../src/app/api/admin/clientes/route.ts');
@@ -215,6 +220,58 @@ test('miembros, CONTROL: con SITE_ORIGIN la invitación SÍ llega al núcleo', a
   assert.equal(POSTs().length, 1);
   assert.match(POSTs()[0].url, /\/accounts\/[^/]+\/members$/u);
 });
+
+/*
+ * Contrato de miembros entre el tablero (#44) y el núcleo: el tablero acepta
+ * `inviteToken ?? activationToken`. Se ejercita la ruta REAL con los DOS cuerpos
+ * que el núcleo puede mandar (201 anterior con `member` y `activationToken`; 202
+ * nuevo con `accepted` e `inviteToken`) y se comprueba lo mismo: respuesta 202
+ * neutra SIN el token ni el enlace (SEG-07: la titular no ve el enlace) y el
+ * enlace de verdad, con ese token, en el correo que sale al invitado.
+ */
+const CUERPOS_DEL_NUCLEO = [
+  [
+    'núcleo anterior: 201 con member y activationToken',
+    201,
+    { data: { member: { memberId: 'm1' }, activationToken: 'token-anterior-0123456789', activationExpiresAt: '2026-12-13T00:00:00Z' } },
+    'token-anterior-0123456789',
+  ],
+  [
+    'núcleo nuevo: 202 con accepted e inviteToken',
+    202,
+    { data: { accepted: true, inviteToken: 'token-nuevo-0123456789ab', inviteExpiresAt: '2026-12-13T00:00:00Z' } },
+    'token-nuevo-0123456789ab',
+  ],
+];
+
+for (const [nombre, estadoDelNucleo, cuerpoDelNucleo, token] of CUERPOS_DEL_NUCLEO) {
+  test(`miembros, contrato con el núcleo (${nombre}): 202 neutro sin token y el correo lleva el enlace con ese token`, async () => {
+    aplicar({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: 'test', SITE_ORIGIN: 'https://test.datosbolivia.com' });
+    const correos = [];
+    const pendientes = [];
+    const base = globalThis.fetch;
+    globalThis.fetch = async (url, init = {}) => {
+      if ((init.method ?? 'GET') === 'POST' && /\/accounts\/[^/]+\/members$/u.test(String(url))) {
+        return { ok: estadoDelNucleo < 300, status: estadoDelNucleo, json: async () => cuerpoDelNucleo };
+      }
+      if (String(url).includes('resend')) {
+        correos.push(JSON.parse(String(init.body)));
+        return { ok: true, status: 200, json: async () => ({ id: 'r1' }) };
+      }
+      return base(url, init);
+    };
+    const res = await workAsyncStorage.run({ afterContext: { after: (tarea) => pendientes.push(tarea) } }, () => pedirInvitar());
+    assert.equal(res.status, 202);
+    const cuerpo = await res.json();
+    assert.deepEqual(Object.keys(cuerpo).sort(), ['aceptado', 'mensaje'], 'la titular no recibe token, enlace ni datos de la persona');
+    assert.ok(!JSON.stringify(cuerpo).includes(token), 'el token no está en lo que ve la titular');
+    // El correo sale DESPUÉS de responder (`after`): se corre lo pendiente y se mira lo que se mandó.
+    await Promise.all(pendientes.map((tarea) => tarea()));
+    assert.equal(correos.length, 1, 'un solo correo, al invitado');
+    const texto = `${correos[0].text ?? ''} ${correos[0].html ?? ''}`;
+    assert.ok(texto.includes(`https://test.datosbolivia.com/cuenta/activar?token=${token}`), 'el enlace lleva el token del núcleo y el origen público');
+  });
+}
 
 /* ------------------------- Portal: crear cuenta y enlace ------------------------- */
 

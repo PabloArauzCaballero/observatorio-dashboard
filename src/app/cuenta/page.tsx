@@ -251,8 +251,9 @@ export default async function CuentaPage() {
                 </h2>
                 <p className={`${styles.nota} ${styles.separada}`}>
                   El pago se hace por Yape, con este código en el mensaje del pago. Si el pago salió de un pedido
-                  anterior, el código de ese pedido también sirve. La vigencia se extiende cuando el equipo confirma el
-                  pago, tras verificarlo en su app Yape; el plan no se renueva solo.
+                  anterior, el código de ese pedido también sirve. Después de pagar, avisar con «Ya pagué» y el número de
+                  operación. La vigencia se extiende cuando el equipo confirma el pago, tras verificarlo en su app
+                  Yape; el plan no se renueva solo.
                 </p>
                 <PagoBloque
                   estado={pagoConfigurado()}
@@ -261,6 +262,7 @@ export default async function CuentaPage() {
                   selector="ninguno"
                   codigo={orderCode(cuenta.subscriberAccountId)}
                   codigoRotulo="Código de la cuenta"
+                  estadoDeCuenta={cuenta.effectiveStatus}
                 />
               </section>
             ) : null}
