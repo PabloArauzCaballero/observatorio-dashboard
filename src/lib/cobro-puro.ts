@@ -375,6 +375,10 @@ export function claveCorreo(correo: string): string {
   const normal = correo
     .normalize('NFKC')
     .replace(/[​-‍⁠﻿]/gu, '')
+    // NFKC lleva el punto de ancho completo a «.», pero no el punto ideográfico (U+3002): `gmail。com` es `gmail.com` al escribirlo.
+    .replace(/\u3002/gu, '.')
+    // Controles (un NUL o un salto al final de lo escrito): no son parte de ningún buzón.
+    .replace(/\p{Cc}/gu, '')
     .trim()
     .toLowerCase();
   const arroba = normal.lastIndexOf('@');
