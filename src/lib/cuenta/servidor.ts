@@ -3,6 +3,8 @@ import { cookies } from 'next/headers';
 import { callCore, type CoreResult } from '../admin/core-client';
 import type { AdminSession } from '../admin/session';
 import { PLANS, type Plan } from '../plans';
+import { mailIsConfigured, sendMail } from './correo';
+import { linkOriginProblemFromProcess, siteOriginFromProcess } from './origen';
 import {
   CUENTA_COOKIE,
   CUENTA_TTL_SECONDS,
@@ -15,7 +17,6 @@ import {
   readCookieHeader,
   sessionFromAccount,
   sessionIsCurrent,
-  siteOrigin,
   verifyCustomerCookie,
   type AccountDetail,
   type AccountSummary,
@@ -60,6 +61,7 @@ export function accountsAreConfigured(): boolean {
 function customerSecret(): string | null {
   return deriveCustomerSecret({
     CUENTA_SESSION_SECRET: process.env.CUENTA_SESSION_SECRET,
+    SUBSCRIBER_SESSION_SECRET: process.env.SUBSCRIBER_SESSION_SECRET,
     ADMIN_SESSION_SECRET: process.env.ADMIN_SESSION_SECRET,
   });
 }
@@ -429,18 +431,27 @@ export function recordUsage(accountId: string, usageKind: UsageKind, amount = 1)
 
 /* --------------------------------- Correo -------------------------------- */
 
-/** La dirección pública del sitio para los enlaces; nunca sale de la petición. */
-export const publicSiteOrigin = (): string => siteOrigin(process.env.NEXT_PUBLIC_SITE_URL);
+/**
+ * La dirección pública del sitio para los enlaces; nunca sale de la petición.
+ * Es el mismo resolvedor que usan el portal y los avisos (`./origen`).
+ */
+export const publicSiteOrigin = (): string => siteOriginFromProcess().origin;
+
+/**
+ * Por qué no se puede emitir un enlace al cliente ahora, o `null`: fuera de
+ * producción y sin `SITE_ORIGIN` el enlace apuntaría a producción. Se consulta
+ * ANTES de pedir el token al núcleo (emitirlo anula el anterior).
+ */
+export const linkOriginProblem = (): string | null => linkOriginProblemFromProcess();
 
 /** Si este despliegue puede mandar correos: Resend y un remitente. */
-export function mailIsConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY?.trim() && process.env.SERVICIOS_CORREO_REMITENTE?.trim());
-}
+export { mailIsConfigured };
 
 /**
  * Manda un enlace para fijar la contraseña con la API HTTP de Resend, sin
  * dependencia nueva. Devuelve si salió. Nada del correo llega al registro: ni
  * la dirección ni el enlace, que lleva el token; solo el código de la falla.
+ * Pasa por `sendMail`, que también anota el último fallo para `/admin/health`.
  */
 export async function mailAccountLink(input: {
   to: string;
@@ -450,24 +461,9 @@ export async function mailAccountLink(input: {
   expiresAt?: string | null;
   accountName?: string | null;
 }): Promise<boolean> {
-  const key = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.SERVICIOS_CORREO_REMITENTE?.trim();
-  if (!key || !from) return false;
   const { subject, text, html } = accountLinkEmail(input);
-  try {
-    const respuesta = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ from, to: [input.to], subject, text, html }),
-      signal: AbortSignal.timeout(8_000),
-      cache: 'no-store',
-    });
-    if (!respuesta.ok) console.error('[cuenta] Resend rechazó el correo', respuesta.status);
-    return respuesta.ok;
-  } catch {
-    console.error('[cuenta] Resend no respondió');
-    return false;
-  }
+  const { sent } = await sendMail({ to: input.to, subject, text, html });
+  return sent;
 }
 
 /* -------------------------------- Respuestas ------------------------------- */
