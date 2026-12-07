@@ -629,7 +629,6 @@ export async function GET(request: Request): Promise<Response> {
       baseNote && reduced
         ? `${baseNote} El tope de este archivo es menor de lo habitual porque esta dirección ya descargó mucho en la última hora.`
         : baseNote;
-    descarga.anotar(dataset === 'lugares' ? 'MAP' : 'DOWNLOAD');
     const rows = note ? cut.filas.map((row) => ({ ...row, aviso: note })) : cut.filas;
     const ceiling = ROW_CEILING[dataset];
     const atCeiling = ceiling !== undefined && everything.length >= ceiling;
@@ -646,6 +645,12 @@ export async function GET(request: Request): Promise<Response> {
               // opens it later may never see the register.
               truncado: truncated,
               ...(atCeiling ? { techo: ceiling } : {}),
+              /*
+               * Con el nombre de siempre, `plan_gratuito`, aunque el recorte lo pueda
+               * traer un plan con tope propio (el mapa de Analista): quien ya lee esta
+               * clave no se rompe, y `plan` dice qué plan aplicó el corte. El nombre
+               * se conserva por compatibilidad, no porque el recorte sea solo del gratis.
+               */
               ...(note
                 ? {
                     plan_gratuito: {
@@ -662,6 +667,8 @@ export async function GET(request: Request): Promise<Response> {
             2,
           )}\n`
         : toCsv(rows);
+    // El uso se anota con el archivo ya construido: un fallo al armarlo no le cuenta una descarga a la cuenta.
+    descarga.anotar(dataset === 'lugares' ? 'MAP' : 'DOWNLOAD');
 
     /*
      * Generated, which is not the same as delivered.

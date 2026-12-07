@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import styles from '@/app/cuenta/cuenta.module.css';
+import { almacenDePlan } from '@/lib/descargas-plan-cliente';
 
 /**
  * Lo que comparten los formularios de la cuenta: el envío a `/api/cuenta/*`,
@@ -24,6 +25,12 @@ export type Envio =
   | { ok: true; status: number; datos: unknown }
   | { ok: false; status: number; mensaje: string; codigo?: string; campo?: string };
 
+/**
+ * Los pedidos que cambian quién es el lector: tras uno que salió bien, el plan que los menús
+ * «Descargar» recordaban (cinco minutos de memoria) ya no vale y se vuelve a preguntar.
+ */
+const CAMBIA_LA_SESION = /^\/api\/cuenta\/(ingresar|salir|activar|clave|sesiones\/cerrar)$/u;
+
 /** Manda un POST con JSON y devuelve lo que contestó el servidor, sin lanzar nunca. */
 export async function enviar(url: string, cuerpo?: unknown): Promise<Envio> {
   try {
@@ -44,6 +51,7 @@ export async function enviar(url: string, cuerpo?: unknown): Promise<Envio> {
         ...(typeof error?.field === 'string' ? { campo: error.field } : {}),
       };
     }
+    if (CAMBIA_LA_SESION.test(url)) almacenDePlan().invalidar();
     return { ok: true, status: respuesta.status, datos };
   } catch {
     return { ok: false, status: 0, mensaje: 'Sin conexión con el servidor. Intentar de nuevo.' };
