@@ -167,7 +167,8 @@ export default async function ClientsPage({
         {inquiry ? (
           <p className="admin-note">
             Desde el pedido de {inquiry.fullName}, recibido el {day(inquiry.createdAt)}. Código de pedido:{' '}
-            <strong>{orderCode(inquiry.serviceInquiryId)}</strong>: es la referencia con que debe llegar su pago.
+            <strong>{orderCode(inquiry.serviceInquiryId)}</strong>: lo cita al avisar su pago. La referencia del pago
+            es el número de operación del comprobante de Yape.
           </p>
         ) : null}
         <NewClientForm
