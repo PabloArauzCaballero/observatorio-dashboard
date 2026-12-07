@@ -1,5 +1,5 @@
 import { after } from 'next/server';
-import { HOUR_MS, admit, clientIp } from '@/lib/ip-limit';
+import { HOUR_MS, admit, claveCompuesta, clientIp } from '@/lib/ip-limit';
 import { linkWithPurpose } from '@/lib/cuenta/admin-puro';
 import { activationLink, isActivationToken, normalizeEmail } from '@/lib/cuenta/puro';
 import {
@@ -53,8 +53,10 @@ export async function POST(request: Request): Promise<Response> {
   const email = normalizeEmail(body?.email);
   if (!email) return refuse(400, 'VALIDATION_ERROR', 'Escribir el correo de la cuenta.', { field: 'email' });
 
-  // Tres enlaces por correo y por hora: un buzón no se llena con pedidos ajenos.
-  if (!admit('cuenta-recuperar-correo', email, 3, HOUR_MS).ok) return answer(ACEPTADO, 202);
+  // Tres enlaces por correo y por hora: un buzón no se llena con pedidos ajenos. La clave es el
+  // resumen del correo: en claro se recortaría a 64 caracteres (dos correos largos con el mismo
+  // prefijo compartirían contador) y el correo quedaría a la vista en la memoria del proceso.
+  if (!admit('cuenta-recuperar-correo', claveCompuesta(email), 3, HOUR_MS).ok) return answer(ACEPTADO, 202);
 
   // Sin correo no se pide el enlace: emitirlo anularía el que haya dado un operador y no llegaría a nadie.
   if (!mailIsConfigured()) {

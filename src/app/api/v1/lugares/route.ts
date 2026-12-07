@@ -1,4 +1,4 @@
-import { resolveFilter, resolveValues } from '@/lib/api-v1/catalogo';
+import { largerSpellingNotice, resolveFilter, resolveValues } from '@/lib/api-v1/catalogo';
 import { catalogIndex } from '@/lib/api-v1/catalogos';
 import { breakTies, paginate, parseListParam } from '@/lib/api-v1/contrato';
 import { BadParam, OPTIONS, accept, serve } from '@/lib/api-v1/responder';
@@ -21,7 +21,9 @@ import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
  * Sierra»…) se resuelven a la canónica: se leen todas, ningún lugar sale dos
  * veces y la columna `ciudad` siempre trae la canónica. («Santa Cruz» a secas
  * NO se funde con la ciudad: la equivalencia está APAGADA hasta medirla; ver
- * `MERGE_SANTA_CRUZ_DEPARTMENT`.)
+ * `MERGE_SANTA_CRUZ_DEPARTMENT`. Para que ese 200 de 27 filas no parezca la ciudad
+ * entera, la respuesta lleva `X-Aviso-Ciudad` cuando una ciudad pedida es el
+ * comienzo del nombre de otra grafía mucho mayor; ver `largerSpellingNotice`.)
  *
  * Los dos pasos de la validación van separados a propósito. `parseQuery` es la
  * SINTAXIS (ciudad obligatoria, listas, largos): síncrona y sin base, es lo que
@@ -85,6 +87,7 @@ export function GET(request: Request): Promise<Response> {
     if (!askedFamilies.ok) throw BadParam.invalid('familia', askedFamilies.rule);
     // La base ordena por ciudad, familia y nombre, que pueden repetirse; el
     // identificador desempata para que el cursor no repita ni salte lugares.
+    const cityNotice = largerSpellingNotice(cityIndex, query.cities);
     const read = await readPlacesForExportChecked(askedCities.variants, askedFamilies.variants);
     const places = breakTies(
       read.places,
@@ -117,6 +120,7 @@ export function GET(request: Request): Promise<Response> {
       // El catálogo de lugares no registra cuándo se cargó cada lugar.
       actualizado: null,
       headers: {
+        ...(cityNotice ? { 'X-Aviso-Ciudad': cityNotice } : {}),
         ...(capped && cap !== null ? { 'X-Tope-Lugares': String(cap) } : {}),
         // El tope del plan, cuando corta, ya explica que faltan lugares.
         ...(read.truncated && !capped ? { 'X-Lectura-Truncada': String(EXPORT_PLACE_LIMIT) } : {}),

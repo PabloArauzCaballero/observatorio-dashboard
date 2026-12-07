@@ -34,10 +34,25 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  *    `pressPage:*`). Desde el sitio (sin ámbito) corre como siempre.
  *
  * 3. Las construcciones compartidas que arranca la API tienen tope propio,
- *    separado del de los pedidos (`SHARED_READ_LIMITS`): 2 a la vez en el
- *    proceso (más 1 reservada para claves fijas, hoy solo `codes`), una por
- *    cuenta, 3 conexiones entre todas, y el `statement_timeout` del sitio
- *    (30 s). SIN COLA: sin lugar se rechaza al instante con `ScopeBusy`.
+ *    separado del de los pedidos (`SHARED_READ_LIMITS`), y de DOS clases según
+ *    quién escoge la clave:
+ *      - Claves ESCOGIDAS por el cliente (`views:*`, `search:*`, `pressPage:*`;
+ *        `sharedRead` sin opciones): 2 a la vez en el proceso y UNA por cuenta
+ *        (`owners`): una llave no puede lanzar construcciones sin fin ni
+ *        ocupar los lugares de todas.
+ *      - Claves FIJAS, que fija el código y no el cliente (`observatory`,
+ *        `sources`, `macroAnnual`, `boliviaPanel`, `codes`…; todo `held` y la
+ *        clave `codes` de aduana; opción `fixed`): su propio conjunto de
+ *        lugares (`fixedBuilds`: 8), SIN tope por cuenta. Son un número finito
+ *        y cada una se construye una sola vez (una promesa compartida), así que
+ *        una cuenta no las multiplica; y una petición legítima necesita varias
+ *        a la vez (`GET /api/v1/series` sin `fuente` lee cuatro en paralelo, y
+ *        `readObservatory` + `readSources` van juntas en cada serie diaria):
+ *        el tope por cuenta las rechazaba entre sí (503 cobrado, reproducido
+ *        por la revisión V2-25).
+ *    En ambas: 3 conexiones entre todas las construcciones y el
+ *    `statement_timeout` del sitio (30 s). SIN COLA: sin lugar se rechaza al
+ *    instante con `ScopeBusy`.
  *    Invariantes (cada una tiene su prueba en `api-v1-limites.test.mjs`):
  *      a. El lugar se pide ANTES de publicar la entrada de `held`/`remembered`
  *         (`sharedReadNow` lanza `ScopeBusy` de forma sincrónica): un visitante
@@ -58,13 +73,27 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  *    Límites conocidos (no los cierra este módulo):
  *      - Dos cuentas con `views:*`/`search:*`/`pressPage:*` distintas ocupan
  *        los dos lugares y la tercera cuenta recibe un 503 contado hasta que
- *        terminen (≤ 30 s). La clave fija `codes` tiene su lugar reservado y no
- *        sufre eso; el resto de claves escogidas por el cliente, sí.
+ *        terminen (≤ 30 s). Las claves fijas (`codes`, las series…) tienen sus
+ *        lugares aparte y no lo sufren; las claves escogidas por el cliente, sí.
+ *      - CAUSA «servicio ocupado» (503, `Retry-After`) que NO es culpa de la
+ *        cuenta que la recibe: (a) el cupo de lecturas compartidas escogidas
+ *        está tomado por OTROS clientes; (b) una misma cuenta, con una o con
+ *        varias llaves, pidió dos consultas frías DISTINTAS de aduana/prensa
+ *        (claves escogidas) a la vez: `owners` solo deja una construcción por
+ *        cuenta, y la segunda se rechaza aunque el gate de pedidos
+ *        (`concurrentPerAccount`) la admitiera. Los dos casos se cobran como un
+ *        503 más; reintentar tras `Retry-After` funciona (la primera ya dejó su
+ *        lectura guardada). Está dicho también en `/api/v1/openapi.json`.
  *      - Una cuenta con varias llaves ocupa a lo sumo un lugar de construcción
- *        aquí y, en `ConcurrencyGate`, `concurrentPerAccount` pedidos pesados.
+ *        escogida aquí y, en `ConcurrencyGate`, `concurrentPerAccount` pedidos
+ *        pesados.
+ *      - La RENOVACIÓN en segundo plano de una clave caliente vencida
+ *        (`hold.ts`, `renew`) corre fuera de todo ámbito, como la del reloj: no
+ *        toma el lugar de la cuenta cuyo pedido la disparó.
  *      - El peor caso de conexiones de la API es 4 (consultas de pedidos) + 3
  *        (construcciones compartidas) = 7 de las 10 del pool; el sitio
- *        conserva tres como mínimo.
+ *        conserva tres como mínimo. (Las renovaciones en segundo plano corren
+ *        con el pool del sitio, una por entrada y de una en una por el reloj.)
  *
  * Puro respecto de `pg` (recibe el pool como argumento) y sin `server-only`,
  * para probarlo con `node --test` con un pool de mentira.
@@ -162,7 +191,15 @@ export class QuerySlots {
   }
 }
 
-const storage = new AsyncLocalStorage<QueryScope>();
+/*
+ * El almacén del ámbito cuelga de `globalThis`, igual que los topes
+ * (`__sharedReadState`, `__apiV1Slots`): si Next cargara este módulo dos veces
+ * (un paquete para `serve` y otro para la fachada del pool de `db.ts`),
+ * cada copia tendría su propio `AsyncLocalStorage` y el ámbito no se aplicaría a
+ * ninguna consulta, sin error. Con uno solo compartido, las dos copias ven el mismo.
+ */
+const scopeHolder = globalThis as unknown as { __apiV1ScopeStorage?: AsyncLocalStorage<QueryScope> };
+const storage = (scopeHolder.__apiV1ScopeStorage ??= new AsyncLocalStorage<QueryScope>());
 
 /**
  * Corre `work` dentro de un ámbito y lo cierra al terminar.
@@ -227,9 +264,12 @@ export function outsideScope<T>(build: () => T): T {
  *    los visitantes del sitio y les propagaría el error. Rechazada al instante
  *    (y de forma sincrónica, ver `sharedReadNow`), la entrada de
  *    `held`/`remembered` ni llega a publicarse.
- *  - `reservedBuilds`: un lugar más, solo para claves fijas (`reserved`, hoy
- *    `codes`): dos cuentas con claves escogidas no pueden dejarlas sin él.
- *  - Una por cuenta: una llave no puede ocupar los lugares de todas.
+ *  - `fixedBuilds`: lugares aparte para claves FIJAS (`fixed`: todo `held` y
+ *    `codes`), sin tope por cuenta: dos cuentas con claves escogidas no pueden
+ *    dejarlas sin lugar, y una petición que lee varias claves fijas a la vez
+ *    (series) no se rechaza a sí misma.
+ *  - Una por cuenta, SOLO para claves escogidas por el cliente: una llave no
+ *    puede ocupar los lugares de todas.
  *  - `queries`: conexiones que esas construcciones tienen ocupadas a la vez
  *    (cada una puede abrir varias consultas). Solo compiten entre ellas.
  *  - `timeoutMs`: el del sitio (30 s, `DASHBOARD_DATABASE_STATEMENT_MS`): quien
@@ -237,7 +277,7 @@ export function outsideScope<T>(build: () => T): T {
  */
 export const SHARED_READ_LIMITS = {
   builds: 2,
-  reservedBuilds: 1,
+  fixedBuilds: 8,
   queries: 3,
   timeoutMs: 30_000,
   acquireMs: 30_000,
@@ -245,7 +285,7 @@ export const SHARED_READ_LIMITS = {
 
 interface SharedReadState {
   builds: QuerySlots;
-  reserved: QuerySlots;
+  fixed: QuerySlots;
   queries: QuerySlots;
   owners: Set<string>;
 }
@@ -266,8 +306,12 @@ function notAdmissionBusy(error: unknown): never {
 }
 
 export interface SharedReadOptions {
-  /** Clave fija (no la escoge el cliente): puede usar el lugar reservado. */
-  reserved?: boolean;
+  /**
+   * Clave fija (la fija el código, no el cliente): usa los lugares de claves
+   * fijas y no cuenta contra el tope por cuenta. Sin esto la clave se
+   * considera escogida por el cliente (`views:*`, `search:*`…).
+   */
+  fixed?: boolean;
 }
 
 /**
@@ -284,7 +328,8 @@ export interface SharedReadOptions {
  *   todo límite: cuenta contra `SHARED_READ_LIMITS` (ver arriba) y corre en un
  *   ámbito propio. Si no, una llave podría lanzar construcciones pesadas sin
  *   freno con claves que ella escoge (`views:*`, `search:*`, `pressPage:*`), o
- *   saturar los lugares y hacer fallar a las demás y al sitio.
+ *   saturar los lugares y hacer fallar a las demás y al sitio. Las claves
+ *   fijas (`options.fixed`) usan sus propios lugares y no cuentan por cuenta.
  */
 export function sharedReadNow<T>(build: () => Promise<T>, options: SharedReadOptions = {}): Promise<T> {
   const caller = currentScope();
@@ -292,13 +337,15 @@ export function sharedReadNow<T>(build: () => Promise<T>, options: SharedReadOpt
   if (caller.shared) return build().catch(notAdmissionBusy);
   const state = (sharedHolder.__sharedReadState ??= {
     builds: new QuerySlots(SHARED_READ_LIMITS.builds),
-    reserved: new QuerySlots(SHARED_READ_LIMITS.reservedBuilds),
+    fixed: new QuerySlots(SHARED_READ_LIMITS.fixedBuilds),
     queries: new QuerySlots(SHARED_READ_LIMITS.queries),
     owners: new Set<string>(),
   });
-  const owner = caller.owner;
+  // Una clave fija no cuenta contra la cuenta: son pocas, cada una se construye una vez y una
+  // misma petición puede leer varias a la vez. Solo la que escoge el cliente se limita por cuenta.
+  const owner = options.fixed ? undefined : caller.owner;
   if (owner && state.owners.has(owner)) throw new ScopeBusy();
-  const give = state.builds.tryTake() ?? (options.reserved ? state.reserved.tryTake() : null);
+  const give = options.fixed ? state.fixed.tryTake() : state.builds.tryTake();
   if (!give) throw new ScopeBusy();
   if (owner) state.owners.add(owner);
   const done = () => {

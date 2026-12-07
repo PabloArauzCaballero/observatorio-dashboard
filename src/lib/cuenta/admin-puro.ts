@@ -319,9 +319,15 @@ export function keyRefusal(failure: CoreFailure): Refusal {
   return { status: 503, code: 'CORE_REFUSED', message: 'No se pudo crear la llave. Intentar de nuevo en unos minutos.' };
 }
 
-/** Lo único que dice la pantalla de una invitación: no revela si el correo ya tenía cuenta. */
+/**
+ * Lo único que dice la pantalla de una invitación. Es neutro: no afirma que el
+ * correo sea nuevo ni que ya tuviera cuenta. NO promete que eso no se pueda
+ * inferir: la lista del equipo, que se refresca tras invitar, muestra la fila
+ * «Sin activar» solo si el núcleo creó al miembro (riesgo residual aceptado,
+ * `docs/operacion-cuentas-y-avisos.md`, §10).
+ */
 export const INVITATION_NEUTRAL =
-  'Si ese correo puede invitarse, le llegará la invitación con el enlace para fijar su contraseña. Por seguridad esta pantalla no dice si ya tenía una cuenta.';
+  'Si ese correo puede invitarse, le llegará la invitación con el enlace para fijar su contraseña.';
 
 /** El cuerpo de la respuesta a una invitación aceptada: el mismo para un correo nuevo y para uno que ya era cliente. */
 export function invitationAnswer(): { aceptado: true; mensaje: string } {
@@ -374,6 +380,8 @@ export function inviteRefusal(failure: CoreFailure): Refusal {
     return {
       status: 409,
       code: 'MEMBER_CONFLICT',
+      // Solo un núcleo anterior contesta así (sin `reason`); el nuevo distingue LIMIT_REACHED y
+      // contesta 202 a todo correo. El texto es de la transición: sobra cuando el núcleo nuevo esté desplegado.
       message: 'No se pudo sumar a esa persona: el plan ya tiene todos sus usuarios o el correo ya está en uso.',
     };
   }

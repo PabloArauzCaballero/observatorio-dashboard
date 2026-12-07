@@ -220,6 +220,9 @@ const EXCLUIDOS_PRECIO = new Map([
   ['src/components/business-owners-explorer.tsx', true], // umbral del impuesto a las grandes fortunas y tipo de cambio
   ['src/components/freight-references.tsx', true], // fletes citados de la prensa
   ['src/lib/tax-norms.ts', true], // normas impositivas
+  // El tipo de cambio oficial fijo (6,96 Bs por dólar hasta el 27-jun-2026): un dato de mercado, no un precio de plan.
+  ['src/components/currencies-explorer.tsx', /6,96 Bs/u],
+  ['src/components/fx-summary.tsx', /6,96 Bs/u],
 ]);
 
 /** Las líneas de `texto` que cumplen `buscado` y que la exclusión de `ruta` no permite. */
@@ -247,9 +250,21 @@ function exclusionesVigentes(excluidos, buscado, preparar = (texto) => texto) {
   return obsoletas;
 }
 
-const BS_CON_CIFRA = /\bBs\s*\d/u;
+/** «Bs 150», «Bs. 150», «BOB 150», «150 Bs», «150 BOB»: cualquier forma de escribir un monto en bolivianos. */
+const BS_CON_CIFRA = /\b(?:Bs\.?|BOB)\s*\d|\d\s*(?:Bs\.?|BOB)\b/u;
 const PROHIBIDO_EN_COBRO =
-  /transferencia|dep[oó]sito|cuenta bancaria|tarjeta de (?:cr[eé]dito|d[eé]bito)|stripe|paypal|efectivo|formas? de pago|PAGO_BANCO|\bglosa\b/iu;
+  /transferencia|dep[oó]sito|cuenta bancaria|cuenta de ahorros|pagar en (?:el )?banco|ir al banco|ventanilla|tarjeta de (?:cr[eé]dito|d[eé]bito)|stripe|paypal|efectivo|formas? de pago|PAGO_BANCO|\bglosa\b/iu;
+
+test('las barridas atrapan las formas de escribir un monto y las de nombrar otro medio de pago', () => {
+  for (const monto of ['Bs 150', 'Bs. 150', 'Bs.150', 'BOB 150', 'BOB150', '150 Bs', '150 Bs.', '1.500 BOB']) {
+    assert.match(monto, BS_CON_CIFRA, monto);
+  }
+  for (const no of ['Bs', 'Bolivia 2026', 'bs de campo', 'BOB el constructor']) assert.doesNotMatch(no, BS_CON_CIFRA, no);
+  for (const medio of ['pagar en el banco', 'Ir al banco', 'en ventanilla', 'cuenta de ahorros', 'un depósito', 'cuenta bancaria', 'transferencia']) {
+    assert.match(medio, PROHIBIDO_EN_COBRO, medio);
+  }
+  assert.doesNotMatch('Pagar por Yape con el QR y el número de operación.', PROHIBIDO_EN_COBRO);
+});
 
 test('la barrida recorre todo src/: hay cientos de archivos y los de cobro están dentro', () => {
   assert.ok(ARCHIVOS.length > 300, `solo ${ARCHIVOS.length} archivos`);
@@ -279,6 +294,46 @@ test('solo Yape: ningún archivo de src/ nombra transferencia, depósito, tarjet
   }
   assert.deepEqual(infractores, [], 'otro medio de pago nombrado (si es ruido de otro tema, agregarlo a EXCLUIDOS_YAPE con su motivo)');
   assert.deepEqual(exclusionesVigentes(EXCLUIDOS_YAPE, PROHIBIDO_EN_COBRO), []);
+});
+
+/**
+ * Frases con las que un texto del tablero prometería que NO revela si un correo ya
+ * tenía cuenta. La lista de equipo sí lo delata (la fila «Sin activar» solo existe
+ * si el núcleo creó al miembro: riesgo residual aceptado, docs §10), así que ninguna
+ * pantalla, mensaje ni comentario puede prometer lo contrario.
+ */
+const PROMESA_DE_NO_REVELAR = new RegExp(
+  [
+    String.raw`no (?:le |te )?(?:dice|revela|indica|muestra|informa|distingue)[^.\n]{0,50}(?:ya )?(?:ten[ií]a|tiene|era|es|existe)[^.\n]{0,30}(?:cuenta|cliente)`,
+    String.raw`no se (?:revela|dice|sabe|indica|muestra)[^.\n]{0,50}(?:ten[ií]a|tiene|era|es|existe)[^.\n]{0,30}(?:cuenta|cliente)`,
+    String.raw`sin (?:revelar|decir|delatar)[^.\n]{0,40}(?:cuenta|cliente)`,
+    String.raw`no (?:se )?(?:puede|podr[aá]) (?:saber|inferir|deducir|probar|distinguir)[^.\n]{0,60}(?:cuenta|cliente)`,
+    String.raw`(?:indistinguible|imposible de distinguir)[^.\n]{0,60}(?:cuenta|cliente|correo)`,
+  ].join('|'),
+  'iu',
+);
+
+test('la frase buscada de «no revelar» atrapa las formas de prometerlo (y no las neutras)', () => {
+  for (const promesa of [
+    'Por seguridad esta pantalla no dice si ya tenía una cuenta.',
+    'No revela si el correo ya tenía cuenta.',
+    'no se sabe si ya era cliente',
+    'La respuesta es indistinguible entre un correo nuevo y un cliente.',
+    'No se puede saber si el correo es cliente.',
+  ]) {
+    assert.match(promesa, PROMESA_DE_NO_REVELAR, promesa);
+  }
+  assert.doesNotMatch('Si ese correo puede invitarse, le llegará la invitación con el enlace para fijar su contraseña.', PROMESA_DE_NO_REVELAR);
+});
+
+test('ningún texto de src/ promete que invitar no revela si el correo ya tenía cuenta', () => {
+  const infractores = [];
+  for (const ruta of ARCHIVOS.filter((r) => /\.tsx?$/u.test(r))) {
+    for (const { linea, numero } of lineasQue(ruta, leer(ruta), PROMESA_DE_NO_REVELAR, new Map())) {
+      infractores.push(`${ruta}:${numero} → ${linea.trim().slice(0, 140)}`);
+    }
+  }
+  assert.deepEqual(infractores, [], 'una promesa de no revelar: la lista del equipo lo delata (docs §10); redactar sin prometerlo');
 });
 
 test('/servicios no promete «sin tope», «desde», «cotización» ni garantías de devolución', () => {

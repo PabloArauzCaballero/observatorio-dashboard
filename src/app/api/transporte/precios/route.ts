@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fuels from '@/data/fuel-prices.json';
 import fares from '@/data/passenger-fares.json';
+import { celdaEntrecomillada } from '@/lib/csv-seguro';
 import { FILAS_JSON_SIN_PUERTA, conTopeDePuerta, cortarPorPlan } from '@/lib/descargas-plan';
 import { descargaDeAbono } from '@/lib/descargas-plan-servidor';
 import { puertaDeDescarga } from '@/lib/rodeo';
@@ -30,11 +31,8 @@ export async function GET(request: NextRequest) {
     descarga.anotar();
     const records: Record<string, unknown>[] = note ? cut.filas.map(row => ({ ...row, aviso: note })) : cut.filas;
     const columns = Object.keys(records[0] ?? {});
-    const safe = (value: unknown) => {
-      const text = value == null ? '' : String(value);
-      const neutral = /^[=+@\-]/.test(text) ? `'${text}` : text;
-      return `"${neutral.replaceAll('"', '""')}"`;
-    };
+    // La neutralización de fórmulas es la del sitio (`lib/csv-seguro.ts`); aquí todo va entre comillas.
+    const safe = (value: unknown) => celdaEntrecomillada(value == null ? '' : String(value));
     const csv = '\uFEFF' + [columns.join(';'), ...records.map(row => columns.map(column => safe(row[column])).join(';'))].join('\r\n');
     return new Response(csv, {
       headers: {
