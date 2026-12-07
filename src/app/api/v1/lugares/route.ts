@@ -17,10 +17,11 @@ import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
  * `ciudad` y `familia` se validan contra el catálogo (`/api/v1/catalogos/…`):
  * un valor que no existe es un 400 con las grafías más cercanas, no un 200
  * vacío. No importan mayúsculas ni tildes, y las grafías que el dato trae para
- * una misma ciudad («Santa Cruz», «Municipio Santa Cruz de la Sierra»…) se
- * resuelven a la canónica: se leen todas, ningún lugar sale dos veces y la
- * columna `ciudad` siempre trae la canónica. (La equivalencia «Santa Cruz» =
- * Santa Cruz de la Sierra está PENDIENTE DE MEDIR: ver `CITY_ALIASES`.)
+ * una misma ciudad («Municipio Santa Cruz de la Sierra», «Santa Cruz de La
+ * Sierra»…) se resuelven a la canónica: se leen todas, ningún lugar sale dos
+ * veces y la columna `ciudad` siempre trae la canónica. («Santa Cruz» a secas
+ * NO se funde con la ciudad: la equivalencia está APAGADA hasta medirla; ver
+ * `MERGE_SANTA_CRUZ_DEPARTMENT`.)
  *
  * Los dos pasos de la validación van separados a propósito. `parseQuery` es la
  * SINTAXIS (ciudad obligatoria, listas, largos): síncrona y sin base, es lo que

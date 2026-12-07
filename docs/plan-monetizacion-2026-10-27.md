@@ -131,6 +131,8 @@ Verificación: en test, una cuenta creada en `/admin` recibe el correo, fija su 
 
 Verificación: un script de prueba recorre cada ruta con una llave de test, agota un cupo artificialmente bajo y comprueba el 429 y los encabezados.
 
+**Orden de despliegue y dependencia con el núcleo (límites de `/api/v1`).** `X-Cupo-Reinicio` y el `Retry-After` del 429 por cupo cuentan el mes en hora de La Paz (el reinicio es a las 04:00 UTC del día 1). Eso solo es cierto si el núcleo también cuenta el mes de la cuenta en La Paz; el núcleo publicado cuenta el mes en UTC y ese cambio vive en la parte desplegable del núcleo (la división de #153, DIN-06). Por eso se despliega primero el núcleo y después el tablero: con el tablero adelantado, una llave agotada entre las 00:00 y las 04:00 UTC del último día del mes recibe un `Retry-After` hasta 4 horas mayor que el real. El diseño de los topes de concurrencia, tiempo y lecturas compartidas está en la cabecera de `src/lib/db-scope.ts`, con sus límites conocidos.
+
 ### Fase 4: Reportería
 
 1. **Vistas guardadas** en `/cuenta`: guardar los filtros de una página del tablero (la dirección con sus parámetros) y volver a bajarla.

@@ -29,11 +29,20 @@ function isCatalogName(name: string): name is CatalogName {
   return (CATALOG_NAMES as readonly string[]).includes(name);
 }
 
+/** El nombre llega codificado si el cliente lo codificó («ciudades%20» o «%63iudades»); lo ilegible se deja tal cual y es un 404. */
+function decoded(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ nombre: string }> },
 ): Promise<Response> {
-  const nombre = (await params).nombre;
+  const nombre = decoded((await params).nombre);
   // El 404 propio mientras `serve` no tenga `NotFound` (#25): sin cupo, con CORS y JSON.
   // Al rebasar sobre #25 puede quedar así (gratis) o lanzar `NotFound` dentro de `produce` (cobra).
   if (!isCatalogName(nombre)) {

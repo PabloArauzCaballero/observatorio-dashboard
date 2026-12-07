@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { reportExport } from '@/lib/admin/telemetry';
 import { entitledPlan, recordUsage } from '@/lib/cuenta/servidor';
+import { filasACsv } from '@/lib/export/filas-csv';
 import { readPlacesForExport } from '@/lib/places';
 import { FREE_ROW_CAP, cutOrder, freeCut, freeCutNote } from '@/lib/plans';
 import {
@@ -446,23 +447,6 @@ function manyOf(raw: string | null): string[] | undefined {
   return values.length ? values.slice(0, 200) : undefined;
 }
 
-/** Quotes a field only when it needs it, so the file stays readable. */
-function csvField(value: Row[string]): string {
-  if (value === null || value === undefined) return '';
-  const text = String(value);
-  return /[",\n]/u.test(text) ? `"${text.replace(/"/gu, '""')}"` : text;
-}
-
-function toCsv(rows: Row[]): string {
-  const first = rows[0];
-  if (!first) return '';
-  const headers = Object.keys(first);
-  const lines = [headers.join(',')];
-  for (const row of rows)
-    lines.push(headers.map((header) => csvField(row[header] ?? null)).join(','));
-  return `${lines.join('\n')}\n`;
-}
-
 /**
  * The filters that travelled with the request, without the free-text search.
  *
@@ -600,7 +584,7 @@ export async function GET(request: Request): Promise<Response> {
             null,
             2,
           )}\n`
-        : toCsv(rows);
+        : filasACsv(rows);
 
     /*
      * Generated, which is not the same as delivered.

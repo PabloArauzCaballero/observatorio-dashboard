@@ -6,8 +6,11 @@
  * otro sitio, así que el archivo no puede contar otra cosa que la figura.
  *
  * Puro —ni servidor ni navegador— para usarlo en los dos lados y probarlo con
- * `node --test`. Por eso no importa nada de este proyecto salvo tipos.
+ * `node --test`. Por eso no importa de este proyecto nada más que tipos y la
+ * regla de CSV (`csv-seguro`, también pura).
  */
+
+import { celdaCsv } from '@/lib/csv-seguro';
 
 export type Celda = string | number | null;
 
@@ -30,11 +33,8 @@ export interface Dataset {
 
 /** Una celda de CSV entre comillas solo cuando lo pide. Sin fórmulas inyectadas. */
 export function campoCsv(valor: Celda): string {
-  if (valor === null) return '';
-  const texto = String(valor);
-  // Una celda que empieza con = + - @ la ejecuta una planilla como fórmula.
-  const seguro = /^[=+\-@]/.test(texto) && !/^-?\d/.test(texto) ? `'${texto}` : texto;
-  return /[",\n\r;]/.test(seguro) ? `"${seguro.replace(/"/g, '""')}"` : seguro;
+  // La regla de fórmulas es la de todo el sitio (`lib/csv-seguro.ts`).
+  return celdaCsv(valor);
 }
 
 /**
