@@ -41,7 +41,7 @@ function Study({ study }: { study: AutomotiveStudy }) {
       <p className="panel-note">
         <strong>Corte del {study.observedAt}.</strong> Los anuncios y los registros oficiales
         cubren períodos distintos y no miden existencias, precio final ni ventas.{' '}
-        <a href="/api/transporte/estudio">Descargar evidencia y condiciones</a>.
+        <a href="/api/transporte/estudio">Ver los datos del estudio (JSON, fuente de esta página)</a>.
       </p>
       <h3 className="automotive-band">Parque y comercio exterior</h3>
       <Fleet study={study} />

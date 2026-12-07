@@ -228,3 +228,49 @@ export async function puertaDeExport(
     },
   };
 }
+
+export type PuertaDeDescarga =
+  | {
+      ok: true;
+      /** El plan vigente; `null` es quien no tiene ninguno. */
+      suscriptor: Suscriptor;
+      /** Filas que puede llevar el archivo de quien no tiene plan; `null` con un plan vigente. */
+      tope: number | null;
+      /** El tope quedó por debajo de `FREE_ROW_CAP` porque al presupuesto de la hora le queda poco. */
+      reducido: boolean;
+      /** Anota lo servido, recortado a lo reservado; sin efecto con un plan vigente. */
+      saldar: (filasServidas: number) => void;
+    }
+  | { ok: false; response: Response };
+
+/**
+ * La puerta de una descarga de tabla (las cinco rutas de `RODEO.tejidoExcel` a
+ * `RODEO.transportePrecios`): la de `puertaDeExport` sin lo del mapa.
+ *
+ * Quien no tiene plan reserva ANTES de leer una cota de `FREE_ROW_CAP` filas (o
+ * lo que le quede del presupuesto de la hora) y el archivo no puede llevar más;
+ * al terminar se anota lo servido. Quien tiene un plan vigente pasa sin contar
+ * y su tope lo dicta la política de descargas, no esta puerta. Sin nada que
+ * servir, 429 con la espera real.
+ */
+export async function puertaDeDescarga(
+  request: Request,
+  politica: PoliticaRodeo,
+): Promise<PuertaDeDescarga> {
+  const gate = await puerta(request, politica, {
+    filasEsperadas: FREE_ROW_CAP,
+    reservaParcial: true,
+  });
+  if (!gate.ok) return gate;
+  if (gate.suscriptor) {
+    return { ok: true, suscriptor: gate.suscriptor, tope: null, reducido: false, saldar: gate.saldar };
+  }
+  const cota = Math.min(FREE_ROW_CAP, gate.reservadas);
+  return {
+    ok: true,
+    suscriptor: null,
+    tope: cota,
+    reducido: cota < FREE_ROW_CAP,
+    saldar: (filasServidas) => gate.saldar(Math.min(Math.max(0, filasServidas), cota)),
+  };
+}

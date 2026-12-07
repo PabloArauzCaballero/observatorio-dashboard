@@ -1,16 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { reportExport } from '@/lib/admin/telemetry';
-import { entitledPlan, recordUsage } from '@/lib/cuenta/servidor';
+import { entitledPlan } from '@/lib/cuenta/servidor';
+import { conTopeDePuerta, cortarPorPlan } from '@/lib/descargas-plan';
+import { descargaDeAbono } from '@/lib/descargas-plan-servidor';
 import { filasACsv } from '@/lib/export/filas-csv';
 import { EXPORT_PLACE_LIMIT, readPlacesForExportChecked } from '@/lib/places';
-import {
-  FREE_ROW_CAP,
-  SERVICES_PATH,
-  cutOrder,
-  freeCut,
-  freeCutNote,
-  miles,
-} from '@/lib/plans';
+import { FREE_ROW_CAP, SERVICES_PATH, miles } from '@/lib/plans';
 import { puertaDeExport } from '@/lib/rodeo';
 import { notaRecorteAbierto } from '@/lib/rodeo-politicas';
 import {
@@ -587,22 +582,21 @@ export async function GET(request: Request): Promise<Response> {
       readCap,
     );
     /*
-     * Sin un plan, el archivo lleva quinientas filas. Lo dice el archivo mismo
-     * —una columna `aviso` en el CSV, `plan_gratuito` en el JSON— y no solo el
-     * encabezado de la respuesta, porque quien lo abre después no lo ve: un
-     * archivo recortado que no avisa se lee como la base entera.
+     * El tope lo pone la política de descargas (`descargas-plan.ts`), la misma
+     * de todas las rutas de archivo: sin plan, quinientas filas; con uno, lo que
+     * ese plan declare (el mapa de lugares de Analista tiene su propio tope por
+     * descarga; Profesional e Institucional se lo llevan completo). El recorte
+     * lo dice el archivo mismo —una columna `aviso` en el CSV, `plan_gratuito`
+     * en el JSON—, no solo el encabezado: quien lo abre después no lo ve.
      */
-    /*
-     * Con un plan vigente no hay recorte de quinientas filas. La única
-     * excepción es el mapa de lugares de Analista, que tiene su propio tope por
-     * descarga; Profesional e Institucional se lo llevan completo.
-     */
-    const tope = !subscriber
-      ? freeCap
-      : dataset === 'lugares'
-        ? (subscriber.plan.lugaresPorDescarga ?? Number.POSITIVE_INFINITY)
-        : Number.POSITIVE_INFINITY;
-    const cut = freeCut(everything, cutOrder(everything.map((row) => Object.values(row))), tope);
+    const descarga = descargaDeAbono(subscriber);
+    // Quien no tiene plan se lleva lo que le dejó la puerta (quinientas o lo que quede de su hora);
+    // con un plan manda `plans.ts`, por la política de descargas.
+    const politica = conTopeDePuerta(descarga.politica, gate.tope);
+    const cut = cortarPorPlan(everything, politica, {
+      tipo: dataset === 'lugares' ? 'lugares' : 'filas',
+    });
+    const tope = cut.tope;
     /*
      * Con la lectura cortada en el tope no se sabe cuántas filas tiene la
      * selección: la nota lo dice así y no inventa un total.
@@ -612,15 +606,13 @@ export async function GET(request: Request): Promise<Response> {
     const baseNote = cut.recortado
       ? openTotal
         ? notaRecorteAbierto(miles(tope), SERVICES_PATH)
-        : freeCutNote(cut.total, tope)
+        : cut.nota
       : null;
     // El archivo salió más chico que el tope normal porque a esta dirección le queda poco de su hora.
     const note =
       baseNote && reduced
         ? `${baseNote} El tope de este archivo es menor de lo habitual porque esta dirección ya descargó mucho en la última hora.`
         : baseNote;
-    if (subscriber)
-      recordUsage(subscriber.customer.accountId, dataset === 'lugares' ? 'MAP' : 'DOWNLOAD');
     const rows = note ? cut.filas.map((row) => ({ ...row, aviso: note })) : cut.filas;
     const ceiling = ROW_CEILING[dataset];
     const atCeiling = ceiling !== undefined && everything.length >= ceiling;
@@ -637,10 +629,17 @@ export async function GET(request: Request): Promise<Response> {
               // opens it later may never see the register.
               truncado: truncated,
               ...(atCeiling ? { techo: ceiling } : {}),
+              /*
+               * Con el nombre de siempre, `plan_gratuito`, aunque el recorte lo pueda
+               * traer un plan con tope propio (el mapa de Analista): quien ya lee esta
+               * clave no se rompe, y `plan` dice qué plan aplicó el corte. El nombre
+               * se conserva por compatibilidad, no porque el recorte sea solo del gratis.
+               */
               ...(note
                 ? {
                     plan_gratuito: {
                       tope,
+                      plan: descarga.politica.plan,
                       filas_en_la_seleccion: openTotal ? null : cut.total,
                       aviso: note,
                     },
@@ -652,6 +651,8 @@ export async function GET(request: Request): Promise<Response> {
             2,
           )}\n`
         : filasACsv(rows);
+    // El uso se anota con el archivo ya construido: un fallo al armarlo no le cuenta una descarga a la cuenta.
+    descarga.anotar(dataset === 'lugares' ? 'MAP' : 'DOWNLOAD');
 
     /*
      * Generated, which is not the same as delivered.
@@ -700,7 +701,7 @@ export async function GET(request: Request): Promise<Response> {
     });
     return new Response('No fue posible leer los datos.\n', {
       status: 503,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Export-Request': requestId },
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Export-Request': requestId, 'Cache-Control': 'no-store' },
     });
   } finally {
     // Lo reservado antes de leer se salda con lo que de verdad se sirvió.

@@ -26,16 +26,22 @@ export const money = (value: number, currency: string) =>
 export const signedPercent = (value: number) =>
   `${value >= 0 ? '+' : '−'}${format(Math.abs(value))} %`;
 
-/** Los archivos completos que arma el servidor, con su procedencia (CSV y JSON). */
+/**
+ * El archivo completo que arma el servidor, con su procedencia: solo el CSV, que
+ * es el que pasa por la puerta y el corte del plan (`descargas-plan.ts`).
+ *
+ * El JSON de `/api/transporte/precios?conjunto=X` (sin `formato`) NO es una
+ * descarga: es la fuente interna de la página, que la ruta sirve entero y sin
+ * puerta mientras no pase de 500 filas (`FILAS_JSON_SIN_PUERTA`; hoy el mayor,
+ * carburantes, tiene 445); pasado ese tamaño pasa por la puerta y el corte del
+ * plan como el CSV. Por eso no aparece en el menú «Descargar»: ofrecerlo habría sido dar
+ * por la puerta de atrás lo que el plan gratis recorta en el CSV.
+ */
 export const datasetDownloads = (dataset: 'vehiculos' | 'carburantes' | 'pasajes') =>
   [
     {
       etiqueta: 'Conjunto completo, con procedencia (CSV)',
       href: `/api/transporte/precios?conjunto=${dataset}&formato=csv`,
-    },
-    {
-      etiqueta: 'Conjunto completo, con procedencia (JSON)',
-      href: `/api/transporte/precios?conjunto=${dataset}`,
     },
   ] as const;
 

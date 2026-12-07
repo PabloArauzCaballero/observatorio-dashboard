@@ -30,7 +30,9 @@ import {
   isLowConfidence,
 } from '@/lib/place-confidence';
 import { tallySectors } from '@/lib/place-sectors';
-import { FREE_ROW_CAP, SERVICES_PATH } from '@/lib/plans';
+import { usePlanDeDescarga } from '@/components/ui/use-plan-de-descarga';
+import { topeDe } from '@/lib/descargas-plan';
+import { SERVICES_PATH } from '@/lib/plans';
 import type { SectorTally } from '@/lib/place-sectors';
 
 /*
@@ -140,6 +142,9 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
   const [places, setPlaces] = useState<Place[]>([]);
   /* Cuando el lector pide ver el recorte entero, y no los cuatro mil. */
   const [showAll, setShowAll] = useState(false);
+  // El tope de lugares por archivo es el del plan del lector, no un 500 fijo.
+  const politica = usePlanDeDescarga();
+  const topeDeArchivo = topeDe(politica, 'lugares');
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   /*
@@ -702,16 +707,16 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
               extraDownloads={[
                 {
                   etiqueta:
-                    total > FREE_ROW_CAP
-                      ? `${NUMBER.format(FREE_ROW_CAP)} lugares de ${NUMBER.format(total)} (completo con un plan)`
+                    total > topeDeArchivo
+                      ? `${NUMBER.format(topeDeArchivo)} lugares de ${NUMBER.format(total)}${politica.conPlan ? '' : ' (completo con un plan)'}`
                       : `Los lugares de la selección (${NUMBER.format(total)})`,
                   nota: 'CSV',
                   href: `/api/export?${fileQuery.toString()}&format=csv`,
                 },
                 {
                   etiqueta:
-                    total > FREE_ROW_CAP
-                      ? `${NUMBER.format(FREE_ROW_CAP)} lugares de ${NUMBER.format(total)}`
+                    total > topeDeArchivo
+                      ? `${NUMBER.format(topeDeArchivo)} lugares de ${NUMBER.format(total)}`
                       : 'Los lugares de la selección',
                   nota: 'JSON',
                   href: `/api/export?${fileQuery.toString()}&format=json`,

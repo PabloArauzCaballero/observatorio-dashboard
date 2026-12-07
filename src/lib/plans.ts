@@ -234,7 +234,6 @@ export const PLANS: readonly Plan[] = [
     proximamente: [
       'Un informe a pedido al mes',
       'Informes periódicos semanales',
-      'Volcado completo mensual de la base',
     ],
   },
 ];
