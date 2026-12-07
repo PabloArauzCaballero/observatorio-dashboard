@@ -47,6 +47,19 @@ export interface Admission {
  * que lo uno ni lo otro: memoria acotada Y que quien está bloqueado siga
  * bloqueado, sin dejar fuera a los clientes de otras redes.
  *
+ * Regla 0 (identidad del cupo de RITMO en IPv6). Una dirección IPv6 no es una
+ *   persona: quien controla un /64 (una conexión residencial recibe uno entero)
+ *   dispone de 2^64 direcciones y podría pedir con cada una. Por eso, en TODO
+ *   contador (pedidos y filas), la identidad de una dirección IPv6 es su /64: se
+ *   anota UNA sola entrada por /64 (`a:b:c:d::`, ver `acotada`) y todas las
+ *   direcciones de ese /64 comparten el mismo contador, con el límite de UNA
+ *   dirección. Rotar direcciones dentro de un /64 no da cupo nuevo ni ocupa más
+ *   memoria que una entrada (5.000 direcciones de un /64 con límite 10 admiten
+ *   exactamente 10). Los demás /64 no se ven afectados. Costo declarado: una red
+ *   legítima entera detrás de un /64 (una LAN con IPv6 propia, un campus) comparte
+ *   un solo cupo. IPv4 sigue contando por dirección (una IPv4 de NAT ya comparte
+ *   cupo entre quienes están detrás de ella) y IPv4 mapeada en IPv6 es IPv4.
+ *
  * Reglas, en el orden en que se aplican a una dirección NUEVA (las ya conocidas
  * pasan directo, sin nada de esto):
  *   1. Cuota por prefijo de red. Las claves se agrupan por /24 (IPv4) o /64
@@ -56,8 +69,10 @@ export interface Admission {
  *      claves nuevas de ese prefijo usan el contador del prefijo (`~p:<prefijo>`,
  *      con `ESCALA_PREFIJO` veces el límite de una dirección: 1). No se desaloja a
  *      nadie ni se toca otro prefijo: los clientes de otras redes entran con
- *      normalidad, y quien rota direcciones dentro de su /64 no obtiene un cupo
- *      nuevo por dirección.
+ *      normalidad. Desde la regla 0 esta cuota ya no se activa con direcciones
+ *      reales: un /64 aporta una sola clave y un /24 tiene a lo más 256
+ *      direcciones; queda como cota de memoria por prefijo por si algún día una
+ *      clave que no sea una dirección con forma de IPv4 la necesita.
  *   2. Tope global (`MAX_CLAVES_POR_CONTADOR`). Con el mapa lleno se barren las
  *      entradas vencidas (a lo más una vez por segundo por contador) y, si
  *      sigue lleno, se desaloja la más antigua que NO esté en su límite. La
@@ -65,10 +80,19 @@ export interface Admission {
  *      contadores de desborde) y las pasa al final del mapa: es un cursor
  *      rotativo, así que unas pocas claves llenas viejas no tapan a las miles
  *      desalojables que vienen detrás (una búsqueda cuesta siempre a lo más
- *      `BUSQUEDA_DE_VICTIMA` + 1 pasos). El mapa solo falla cerrado, para los
- *      clientes nuevos, cuando de verdad no quedan entradas desalojables; con
- *      más llenas que la búsqueda, tarda unos pedidos en dar la vuelta. Las que
- *      están en su límite o por encima NUNCA se desalojan.
+ *      `BUSQUEDA_DE_VICTIMA` + 1 pasos). Las que están en su límite o por encima
+ *      NUNCA se desalojan. Falla cerrado, para los clientes nuevos, de forma
+ *      APROXIMADA: no «solo cuando no quedan desalojables». Con `k` llenas
+ *      juntas al frente del mapa, cada búsqueda fallida salta
+ *      `BUSQUEDA_DE_VICTIMA` y las pasa atrás, así que los primeros
+ *      `ceil(k / BUSQUEDA_DE_VICTIMA)` clientes nuevos caen al desborde aunque
+ *      haya miles desalojables detrás (la anchura de la búsqueda, no el recuento
+ *      de desalojables, decide). Medido con reloj falso y límite 3: 5.000 llenas
+ *      al frente y 5.000 bajo detrás, 400 clientes nuevos: 385 admitidos y 15
+ *      rechazados; 9.000 llenas al frente y 1.000 bajo detrás: 354 admitidos y
+ *      46 rechazados; 300 llenas al frente y 9.700 bajo detrás: los 400 entran
+ *      (la vuelta es corta y el desborde cubre a los pocos que caen en él). Es el costo aceptado de
+ *      acotar cada búsqueda (sin recorrer el mapa entero en cada pedido).
  *   3. Si no hay a quién desalojar, la clave va a uno de `CUBOS_DE_DESBORDE`
  *      contadores de desborde. Es el último recurso y falla CERRADO: en los
  *      contadores de PEDIDOS y en todo contador de filas que no esté en la lista
@@ -101,15 +125,12 @@ export interface Admission {
  * cuota»: ninguna clave se desaloja por pasar la cuota de su prefijo, ni
  * siquiera las que están en su límite. Rotar direcciones dentro de un /64 le
  * regalaría el cupo que acaba de agotar; el contador del prefijo lo impide sin
- * tocar a nadie más. Costo: más de `CUOTA_POR_PREFIJO` clientes activos en un
- * mismo prefijo (una red enorme detrás de un /24 o un /64) comparten el
- * contador del prefijo, con el límite de una sola dirección.
+ * tocar a nadie más. Costo: los clientes IPv6 de un mismo /64 comparten un solo
+ * contador (regla 0), con el límite de una sola dirección.
  *
- * Límites conocidos. (0) `CUOTA_POR_PREFIJO` (256) iguala los hosts de un /24 en
- * IPv4 (254 útiles): nunca se activa para IPv4 y el /24 queda acotado por sí
- * mismo; la cuota solo pesa en IPv6 (un /64 tiene 2^64 direcciones), y allí una
- * LAN con más de 256 direcciones privadas distintas detrás de un mismo /64
- * comparte el contador del prefijo. (a) Un atacante con muchos prefijos distintos puede llenar
+ * Límites conocidos. (0) `CUOTA_POR_PREFIJO` (256) iguala las direcciones de un /24
+ * en IPv4: nunca se activa para IPv4 (el /24 queda acotado por sí mismo) ni para
+ * IPv6 (la regla 0 deja una sola clave por /64). (a) Un atacante con muchos prefijos distintos puede llenar
  * el mapa de claves activas: los clientes nuevos entonces caen en los cubos de
  * desborde (cupo compartido, de a lo más 8 veces el individual, o 32 en los
  * contadores de la lista de la regla 3; NO «mucho mayor»: ver la regla 3) y los ya conocidos no se ven
@@ -121,6 +142,7 @@ export interface Admission {
  */
 export const MAX_CLAVES_POR_CONTADOR = 10_000;
 export const MAX_LARGO_CLAVE = 64;
+/** Igual a las direcciones de un /24; con la regla 0 (un /64 = una clave) nunca se activa con direcciones reales. */
 export const CUOTA_POR_PREFIJO = 256;
 export const CUBOS_DE_DESBORDE = 8;
 export const ESCALA_DESBORDE = 1;
@@ -236,10 +258,17 @@ class Cupo<T> extends Map<string, T> {
   }
 }
 
-/** La clave como se guarda: nunca más larga que `MAX_LARGO_CLAVE` ni con la forma de un contador interno. */
+/**
+ * La clave como se guarda: nunca más larga que `MAX_LARGO_CLAVE` ni con la forma de
+ * un contador interno, y una dirección IPv6 reducida a su /64 (`a:b:c:d::`): la
+ * identidad del cupo de ritmo en IPv6 es el prefijo, no la dirección (regla 0 del
+ * diseño). IPv4, IPv4 mapeada y lo que no es una dirección no cambian.
+ */
 function acotada(clave: string): string {
   const corta = clave.length > MAX_LARGO_CLAVE ? clave.slice(0, MAX_LARGO_CLAVE) : clave;
-  return corta.charCodeAt(0) === 126 ? `_${corta.slice(1)}` : corta;
+  if (corta.charCodeAt(0) === 126) return `_${corta.slice(1)}`;
+  const prefijo = prefijoDe(corta);
+  return prefijo?.startsWith('6:') ? `${prefijo.slice(2)}::` : corta;
 }
 
 /**
