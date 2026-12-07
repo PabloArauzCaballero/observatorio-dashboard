@@ -365,9 +365,9 @@ const LA_PAZ_BEHIND_UTC_H = 4;
  * (`Retry-After`) cuando faltan horas. Bolivia no tiene horario de verano.
  *
  * DEPENDENCIA CON EL NÚCLEO: esto solo es cierto si el núcleo desplegado cuenta
- * el mes en La Paz. El núcleo publicado (`CURRENT_MONTH` en UTC) lo hará con la
- * parte desplegable de #153 (DIN-06): se despliega el núcleo ANTES que el
- * tablero. Con el tablero adelantado, entre las 00:00 y las 04:00 UTC del
+ * el mes en La Paz. El núcleo publicado (`CURRENT_MONTH` en UTC) lo cambia el
+ * PR #160 del núcleo (`CURRENT_MONTH` en America/La_Paz; su gemelo para test es
+ * el #161): se despliega el núcleo #160/#161 ANTES que el tablero. Con el tablero adelantado, entre las 00:00 y las 04:00 UTC del
  * último día del mes el `Retry-After` sale hasta 4 h más largo que el real.
  */
 export function nextQuotaReset(now: Date): Date {

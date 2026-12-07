@@ -853,14 +853,7 @@ test('el comodín es opcional, para que /api/v1 y /api/v1/ también den el 404 e
   assert.equal(wildcard.OPTIONS().status, 204);
 });
 
-test('el middleware contesta el 405 antes que nada (comprobación de cableado sobre el fuente)', () => {
-  const text = lf(source('src/middleware.ts'));
-  assert.match(text, /methodNotAllowedResponse\(request\.method\)/u);
-  assert.ok(
-    text.indexOf('methodNotAllowedResponse(request.method)') < text.indexOf('process.env.ADMIN_HOST'),
-    'el 405 va antes de decidir el portal',
-  );
-});
+// El middleware real se ejecuta con `NextRequest` en `api-v1-middleware.test.mjs`.
 
 /* ------------------------------------------------ tope de tiempo y cancelación */
 
@@ -1000,11 +993,7 @@ test('el ámbito vale dentro del pedido y se cierra al terminar, también para l
   assert.equal(currentScope(), undefined);
 });
 
-test('la fachada del pool solo usa el ámbito cuando hay uno (comprobación de cableado sobre el fuente)', () => {
-  const db = lf(source('src/lib/db.ts'));
-  assert.match(db, /const scope = currentScope\(\)/u);
-  assert.match(db, /scopedQuery\(target as unknown as ScopedPool, scope, args\)/u);
-});
+// La fachada real del pool (`db.ts`) se ejecuta en `api-v1-db-fachada.test.mjs`.
 
 /* ----------------------------------------------- lecturas compartidas (held) */
 
@@ -1091,7 +1080,8 @@ test('las lecturas compartidas con claves que escoge el cliente: a lo sumo dos c
   const reads = Array.from({ length: 10 }, (_unused, n) =>
     runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: `cuenta-${n}` }, async () => {
       try {
-        return await held(`escogida-${n}`, async () => {
+        // Clave escogida por el cliente (como `views:*`): `sharedRead` sin `fixed`.
+        return await sharedRead(async () => {
           building += 1;
           peakBuilds = Math.max(peakBuilds, building);
           try {
@@ -1117,23 +1107,23 @@ test('las lecturas compartidas con claves que escoge el cliente: a lo sumo dos c
   assert.ok(log.some((sql) => sql.includes(`statement_timeout = ${SHARED_READ_LIMITS.timeoutMs}`)));
 });
 
-test('una cuenta no puede tener dos construcciones compartidas a la vez: no ocupa los lugares de las demás', async () => {
+test('una cuenta no puede tener dos construcciones compartidas ESCOGIDAS a la vez: no ocupa los lugares de las demás', async () => {
   let release;
   const gateOpen = new Promise((resolve) => (release = resolve));
   const first = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'cuenta-sola' }, () =>
-    held('propia-1', async () => {
+    sharedRead(async () => {
       await gateOpen;
       return 'uno';
     }),
   );
   await sleep(5);
   const second = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'cuenta-sola' }, () =>
-    held('propia-2', async () => 'dos'),
+    sharedRead(async () => 'dos'),
   );
   await assert.rejects(second, ScopeBusy);
   // Otra cuenta sí tiene lugar.
   const other = await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'otra-cuenta' }, () =>
-    held('propia-3', async () => 'tres'),
+    sharedRead(async () => 'tres'),
   );
   assert.equal(other, 'tres');
   release();
@@ -1141,7 +1131,7 @@ test('una cuenta no puede tener dos construcciones compartidas a la vez: no ocup
   // Terminada la primera, la cuenta vuelve a poder.
   assert.equal(
     await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'cuenta-sola' }, () =>
-      held('propia-4', async () => 'cuatro'),
+      sharedRead(async () => 'cuatro'),
     ),
     'cuatro',
   );
@@ -1152,7 +1142,7 @@ test('con los lugares compartidos saturados por la API, una lectura de clave fij
   const gateOpen = new Promise((resolve) => (release = resolve));
   const hogs = ['a', 'b'].map((who) =>
     runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: `saturador-${who}` }, () =>
-      held(`saturadora-${who}`, async () => {
+      sharedRead(async () => {
         await gateOpen;
         return who;
       }),
@@ -1162,7 +1152,7 @@ test('con los lugares compartidos saturados por la API, una lectura de clave fij
   // Los dos lugares están tomados: una tercera construcción de la API se rechaza…
   await assert.rejects(
     runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'saturador-c' }, () =>
-      held('saturadora-c', async () => 'c'),
+      sharedRead(async () => 'c'),
     ),
     ScopeBusy,
   );
@@ -1172,18 +1162,27 @@ test('con los lugares compartidos saturados por la API, una lectura de clave fij
   await Promise.all(hogs);
 });
 
-test('un ScopeBusy no queda guardado en la lectura compartida: la siguiente construcción corre', async () => {
+/** Ocupa los lugares de claves FIJAS (`held`) con cuentas distintas; devuelve cómo soltarlos. */
+async function hogFixed(prefix) {
   let release;
   const gateOpen = new Promise((resolve) => (release = resolve));
-  const hogs = ['d', 'e'].map((who) =>
-    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: `ocupa-${who}` }, () =>
-      held(`ocupa-${who}`, async () => {
+  const hogs = Array.from({ length: SHARED_READ_LIMITS.fixedBuilds }, (_unused, n) =>
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: `${prefix}-${n}` }, () =>
+      held(`${prefix}-${n}`, async () => {
         await gateOpen;
-        return who;
+        return n;
       }),
     ),
   );
   await sleep(5);
+  return async () => {
+    release();
+    await Promise.all(hogs);
+  };
+}
+
+test('un ScopeBusy no queda guardado en la lectura compartida: la siguiente construcción corre', async () => {
+  const free = await hogFixed('ocupa');
   await assert.rejects(
     runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'rechazada' }, () =>
       held('no-guardada', async () => 'de la API'),
@@ -1192,8 +1191,7 @@ test('un ScopeBusy no queda guardado en la lectura compartida: la siguiente cons
   );
   // El sitio pide la misma clave: no encuentra una promesa rechazada, construye la suya.
   assert.equal(await held('no-guardada', async () => 'del sitio'), 'del sitio');
-  release();
-  await Promise.all(hogs);
+  await free();
 });
 
 test('sharedRead sin ámbito no usa los lugares compartidos y con ámbito sí', async () => {
@@ -1210,7 +1208,7 @@ test('sharedRead sin ámbito no usa los lugares compartidos y con ámbito sí', 
   assert.ok(inner?.slots instanceof QuerySlots);
 });
 
-test('la renovación de una lectura vencida tampoco hereda el ámbito del pedido que la dispara', async (t) => {
+test('la renovación de una lectura vencida corre fuera de todo ámbito: ni el del pedido que la dispara ni uno de lecturas compartidas', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
   const seen = [];
   const build = async () => {
@@ -1227,9 +1225,8 @@ test('la renovación de una lectura vencida tampoco hereda el ámbito del pedido
   await sleep(10);
   assert.equal(seen.length, 2, 'se renovó');
   assert.equal(seen[0], undefined);
-  // La renovación corre con el ámbito de las lecturas compartidas (tope de 30 s, como el sitio), no con el del pedido.
-  assert.equal(seen[1]?.timeoutMs, SHARED_READ_LIMITS.timeoutMs);
-  assert.equal(seen[1]?.signal, undefined);
+  // La renovación corre con el pool del sitio, sin ámbito: no hereda el del pedido ni ocupa un lugar de la API.
+  assert.equal(seen[1], undefined);
 });
 
 /* ---------------------------- F3-25: lecturas compartidas anidadas y orden de publicación */
@@ -1249,7 +1246,7 @@ globalThis.observatoryPool = {
       sql: String(sql),
       shared: currentScope()?.shared === true,
       builds: state?.builds.busy ?? 0,
-      reserved: state?.reserved.busy ?? 0,
+      fixed: state?.fixed.busy ?? 0,
     });
     await sleep(2);
     return { rows: [] };
@@ -1262,7 +1259,7 @@ async function hogBuilds(prefix) {
   const gateOpen = new Promise((resolve) => (release = resolve));
   const hogs = ['a', 'b'].map((who) =>
     runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: `${prefix}-${who}` }, () =>
-      held(`${prefix}-${who}`, async () => {
+      sharedRead(async () => {
         await gateOpen;
         return who;
       }),
@@ -1288,7 +1285,7 @@ test('una lectura compartida que arranca dentro de otra (views -> codes) no pide
   for (const call of tradeCalls) {
     assert.equal(call.shared, true, 'todo corre en el ámbito compartido');
     assert.equal(call.builds, 1, 'un solo lugar de construcción ocupado, no dos');
-    assert.equal(call.reserved, 0);
+    assert.equal(call.fixed, 0);
   }
   assert.equal(sharedState().builds.busy, 0);
   assert.equal(sharedState().owners.size, 0);
@@ -1314,7 +1311,7 @@ test('dos cuentas con peticiones frías de aduana a la vez no se rechazan entre 
 test('anidada: la lectura interna corre en el ámbito de la externa y no toma lugar, aunque los lugares estén tomados', async () => {
   let innerScope;
   const outer = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'anidada' }, () =>
-    held('externa-n', async () => {
+    sharedRead(async () => {
       const own = currentScope();
       const inner = await held('interna-n', async () => {
         innerScope = currentScope();
@@ -1330,7 +1327,7 @@ test('anidada: la lectura interna corre en el ámbito de la externa y no toma lu
 });
 
 test('el lugar se pide ANTES de publicar: un visitante reanudado entre microtareas no recibe el ScopeBusy ajeno (held)', async () => {
-  const free = await hogBuilds('micro-held');
+  const free = await hogFixed('micro-held');
   let visitor;
   const apiRead = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'micro-h-c' }, () => {
     // El visitante del sitio se reanuda en la microtarea que sigue al `held` de la API (fuera de su ámbito).
@@ -1371,10 +1368,10 @@ test('sharedReadNow lanza el ScopeBusy de forma sincrónica y no deja nada anota
   await free();
 });
 
-test('un lugar reservado para claves fijas: con los dos lugares tomados por otras cuentas, `codes` aún entra; una clave escogida, no', async () => {
+test('lugares aparte para claves fijas: con los dos de claves escogidas tomados por otras cuentas, `codes` aún entra; una clave escogida, no', async () => {
   const free = await hogBuilds('reserva');
   const fija = await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'reserva-c' }, () =>
-    sharedRead(async () => 'codes', { reserved: true }),
+    sharedRead(async () => 'codes', { fixed: true }),
   );
   assert.equal(fija, 'codes');
   await assert.rejects(
@@ -1383,22 +1380,113 @@ test('un lugar reservado para claves fijas: con los dos lugares tomados por otra
     ),
     ScopeBusy,
   );
-  // Y con el reservado también tomado, la fija tampoco entra.
-  let release;
-  const open = new Promise((resolve) => (release = resolve));
-  const holding = runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'reserva-e' }, () =>
-    sharedRead(() => open, { reserved: true }),
-  );
-  await sleep(5);
+  await free();
+});
+
+test('y al revés: con todos los lugares de claves fijas tomados, una fija se rechaza al instante y una escogida sigue entrando', async () => {
+  const free = await hogFixed('fijas-llenas');
+  assert.equal(sharedState().fixed.busy, SHARED_READ_LIMITS.fixedBuilds);
   await assert.rejects(
-    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'reserva-f' }, () =>
-      sharedRead(async () => 'otra fija', { reserved: true }),
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'fijas-llenas-x' }, () =>
+      sharedRead(async () => 'otra fija', { fixed: true }),
     ),
     ScopeBusy,
   );
-  release();
-  await holding;
+  assert.equal(
+    await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'fijas-llenas-y' }, () =>
+      sharedRead(async () => 'escogida'),
+    ),
+    'escogida',
+  );
   await free();
+  assert.equal(sharedState().fixed.busy, 0);
+});
+
+/* ---------------- V2-25: lecturas fijas distintas en una misma petición (la cuenta no se rechaza a sí misma) */
+
+test('dos lecturas fijas DISTINTAS de la misma cuenta en la misma petición no se rechazan entre sí (observatory + sources)', async () => {
+  const { readObservatory, readSources } = await import('../../src/lib/series.ts');
+  const outcomes = await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'misma-peticion' }, () =>
+    Promise.allSettled([readObservatory(), readSources()]),
+  );
+  // La base de mentira devuelve filas vacías: lo que importa es que NINGUNA sea el rechazo de admisión.
+  for (const outcome of outcomes) {
+    assert.ok(
+      outcome.status === 'fulfilled' || !(outcome.reason instanceof ScopeBusy),
+      `rechazada por admisión: ${outcome.status === 'rejected' ? outcome.reason : ''}`,
+    );
+  }
+  assert.equal(sharedState().owners.has('misma-peticion'), false, 'las fijas no anotan a la cuenta');
+});
+
+test('con claves fijas de control: dos lecturas distintas de una cuenta dan [ok, ok]; con claves escogidas, la segunda se rechaza (se mantiene el tope)', async () => {
+  const gated = (who, open) => async () => {
+    await open;
+    return who;
+  };
+  const opened = Promise.resolve();
+  const fijas = await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'control-1' }, () =>
+    Promise.allSettled([held('control-fija-a', gated('a', opened)), held('control-fija-b', gated('b', opened))]),
+  );
+  assert.deepEqual(
+    fijas.map((outcome) => outcome.status === 'fulfilled' && outcome.value),
+    ['a', 'b'],
+  );
+  const escogidas = await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'control-2' }, () =>
+    Promise.allSettled([sharedRead(gated('a', opened)), sharedRead(gated('b', opened))]),
+  );
+  assert.deepEqual(
+    escogidas.map((outcome) => outcome.status),
+    ['fulfilled', 'rejected'],
+  );
+  assert.ok(escogidas[1].reason instanceof ScopeBusy);
+});
+
+test('serve con el catálogo de series real y todo frío: seis llamadas seguidas de la misma cuenta, ninguna 503', async () => {
+  const { seriesCatalogue } = await import('../../src/lib/api-v1/series.ts');
+  const statuses = [];
+  for (let n = 0; n < 6; n += 1) {
+    fakeCore();
+    const response = await serve(
+      requestOf(caller(), '/api/v1/series'),
+      'series',
+      ({ params, offset, pageSize }) => seriesCatalogue(params, offset, pageSize),
+    );
+    statuses.push(response.status);
+  }
+  assert.deepEqual(statuses, [200, 200, 200, 200, 200, 200]);
+  assert.equal(gate().inFlight, 0);
+  assert.equal(sharedState().owners.size, 0);
+});
+
+test('la renovación en segundo plano de una clave caliente vencida NO toma el lugar de la cuenta que la disparó', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 5_000_000 });
+  let release;
+  const gateOpen = new Promise((resolve) => (release = resolve));
+  let builds = 0;
+  const build = async () => {
+    builds += 1;
+    if (builds > 1) await gateOpen;
+    return `v${builds}`;
+  };
+  assert.equal(await held('renovacion-lugar', build), 'v1');
+  t.mock.timers.tick(6 * 60_000);
+  const during = {};
+  await runInScope({ timeoutMs: 10_000, acquireMs: 5_000, owner: 'renueva-c' }, async () => {
+    // Una petición de la API encuentra la lectura vencida: sirve la vieja y dispara la renovación (que queda abierta).
+    assert.equal(await held('renovacion-lugar', build), 'v1');
+    await sleep(5);
+    assert.equal(builds, 2, 'la renovación empezó y sigue en curso');
+    during.builds = sharedState().builds.busy;
+    during.fixed = sharedState().fixed.busy;
+    during.owner = sharedState().owners.has('renueva-c');
+    // La misma cuenta pide ahora una lectura fría escogida: no recibe ScopeBusy por algo que no pidió.
+    during.next = await sharedRead(async () => 'fría');
+  });
+  assert.deepEqual(during, { builds: 0, fixed: 0, owner: false, next: 'fría' });
+  release();
+  await sleep(5);
+  assert.equal(await held('renovacion-lugar', build), 'v2', 'la renovación terminó y reemplazó a la vieja');
 });
 
 test('un ScopeBusy tardío (la base saturada DENTRO de una lectura admitida) llega como SharedReadFailed, no como el rechazo de admisión', async () => {
@@ -1630,13 +1718,54 @@ test('IPv4 e IPv6 bien formadas pasan; el IPv6 se normaliza a minúsculas', () =
   assert.equal(clientAddress(headers({ 'x-forwarded-for': '::ffff:192.0.2.1' }), 1), '::ffff:192.0.2.1');
 });
 
-test('PROXY_SALTOS se declara una sola vez en el despliegue y ip-limit usa la regla pura', () => {
-  const compose = source('docker-compose.coolify.yml');
-  assert.equal(compose.match(/^\s*PROXY_SALTOS:/gmu)?.length, 1);
-  assert.match(compose, /PROXY_SALTOS: \$\{PROXY_SALTOS:-1\}/u);
-  assert.equal(source('.env.example').match(/^#? ?PROXY_SALTOS=/gmu)?.length, 1);
-  assert.match(
-    lf(source('src/lib/ip-limit.ts')),
-    /clientAddress\(request\.headers, proxyHops\(process\.env\.PROXY_SALTOS\)\)/u,
-  );
+test('ip-limit EJECUTADO: `clientIp` lee PROXY_SALTOS del entorno y aplica la regla pura (sin proxy no se lee ninguna cabecera)', async () => {
+  const { clientIp } = await import('../../src/lib/ip-limit.ts');
+  const pedido = new Request('https://datosbolivia.test/api/v1/series', {
+    headers: { 'x-forwarded-for': '9.9.9.9, 203.0.113.7', 'x-real-ip': '198.51.100.1' },
+  });
+  const antes = process.env.PROXY_SALTOS;
+  try {
+    delete process.env.PROXY_SALTOS;
+    assert.equal(clientIp(pedido), '203.0.113.7', 'sin la variable: un proxy, la última entrada');
+    process.env.PROXY_SALTOS = '2';
+    assert.equal(clientIp(pedido), '9.9.9.9');
+    process.env.PROXY_SALTOS = '0';
+    assert.equal(clientIp(pedido), NO_ADDRESS, 'sin proxy no se lee ninguna cabecera');
+    process.env.PROXY_SALTOS = 'basura';
+    assert.equal(clientIp(pedido), '203.0.113.7', 'un valor que no es número vale 1');
+  } finally {
+    if (antes === undefined) delete process.env.PROXY_SALTOS;
+    else process.env.PROXY_SALTOS = antes;
+  }
+});
+
+test('PROXY_SALTOS está declarada una sola vez en el despliegue, con 1 por omisión (configuración, no código)', () => {
+  // Es un archivo de despliegue, no código: se lee por líneas, sin interpretar el YAML.
+  const entradas = lf(source('docker-compose.coolify.yml'))
+    .split('\n')
+    .map((linea) => linea.trim())
+    .filter((linea) => linea.startsWith('PROXY_SALTOS:'));
+  assert.deepEqual(entradas, ['PROXY_SALTOS: ${PROXY_SALTOS:-1}']);
+  const ejemplo = lf(source('.env.example'))
+    .split('\n')
+    .filter((linea) => linea.replace(/^#\s*/u, '').startsWith('PROXY_SALTOS='));
+  assert.equal(ejemplo.length, 1);
+});
+
+/* ---------------------------- V2-25: el almacén del ámbito es uno solo aunque el módulo se cargue dos veces */
+
+test('db-scope cargado DOS veces (como podría hacer Next con dos paquetes) comparte el ámbito: lo que abre una copia lo ve la otra', async () => {
+  const otra = await import('../../src/lib/db-scope.ts?segunda-carga');
+  assert.notEqual(otra.runInScope, runInScope, 'son dos instancias del módulo');
+  let visto;
+  await runInScope({ timeoutMs: 1_234, acquireMs: 10, owner: 'doble-carga' }, async () => {
+    visto = otra.currentScope();
+  });
+  assert.equal(visto?.timeoutMs, 1_234, 'la otra copia ve el ámbito que abrió esta');
+  assert.equal(visto?.owner, 'doble-carga');
+  // Y al revés: `serve` (una copia) abre el ámbito, la fachada del pool (la otra) lo aplica.
+  await otra.runInScope({ timeoutMs: 4_321, acquireMs: 10 }, async () => {
+    visto = currentScope();
+  });
+  assert.equal(visto?.timeoutMs, 4_321);
 });
