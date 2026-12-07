@@ -23,7 +23,7 @@ export interface PagoBloqueProps {
   /** Dónde se obtiene el código cuando todavía no existe. */
   codigoPendiente?: string;
   /** El estado de la cuenta (solo en Mi cuenta): el aviso verificado no afirma «plan habilitado» sin él. */
-  estadoDeCuenta?: string | null;
+  estadoDeCuenta?: string | null | undefined;
 }
 
 /** Copia con `navigator.clipboard` si existe (no en http) y, si no, con un campo temporal. */
