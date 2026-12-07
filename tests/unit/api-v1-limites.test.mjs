@@ -37,9 +37,11 @@ import {
   ScopeAborted,
   ScopeBusy,
   currentScope,
+  SHARED_READ_LIMITS,
   outsideScope,
   runInScope,
   scopedQuery,
+  sharedRead,
 } from '../../src/lib/db-scope.ts';
 
 const { authorize } = await import('../../src/lib/api-v1/auth.ts');
@@ -599,25 +601,75 @@ test('serve: una excepción cualquiera es 503 con JSON, sin filtrar el mensaje, 
   assert.equal(gate().inFlight, 0);
 });
 
-test('serve: si `produce` no termina, el pedido responde 503 a los 25 s (aquí, 40 ms) y el lugar vuelve', async () => {
+test('serve: si `produce` no termina, el pedido responde 503 a los 25 s (aquí, 40 ms) y corta la señal', async () => {
   fakeCore();
   const original = API_V1_LIMITS.requestTimeoutMs;
   API_V1_LIMITS.requestTimeoutMs = 40;
   let seen;
+  let finish;
   try {
     const started = Date.now();
     const { response } = await run(() => {
       seen = currentScope().signal;
-      return new Promise(() => undefined);
+      // Un `produce` que IGNORA la señal: sigue corriendo después del plazo.
+      return new Promise((resolve) => (finish = () => resolve(okPage)));
     });
     assert.ok(Date.now() - started < 1_500);
     assert.equal(response.status, 503);
     assert.equal(response.headers.get('retry-after'), '30');
     assert.match((await response.json()).error, /pasó de/u);
-    assert.equal(gate().inFlight, 0, 'el lugar se devuelve aunque produce siga colgado');
     assert.equal(seen.aborted, true, 'lo que siga corriendo recibe la señal cortada');
+    finish();
+    await sleep(5);
   } finally {
     API_V1_LIMITS.requestTimeoutMs = original;
+  }
+  assert.equal(gate().inFlight, 0, 'al asentarse el trabajo el lugar vuelve');
+});
+
+test('serve: el 503 por plazo sale a tiempo pero el lugar NO vuelve mientras la lectura siga viva: otro pedido de la llave recibe 429', async () => {
+  const core = fakeCore();
+  const original = API_V1_LIMITS.requestTimeoutMs;
+  API_V1_LIMITS.requestTimeoutMs = 30;
+  const who = caller();
+  let finish;
+  try {
+    const first = await serve(
+      requestOf(who),
+      'prueba',
+      () => new Promise((resolve) => (finish = () => resolve(okPage))),
+    );
+    assert.equal(first.status, 503);
+    // La lectura del primero ignora la señal y sigue usando la base: el lugar sigue ocupado.
+    assert.equal(gate().inFlight, 1);
+    const second = await serve(requestOf(who), 'prueba', async () => okPage);
+    assert.equal(second.status, 429);
+    assert.equal(core.calls, 1, 'el segundo ni llegó al núcleo');
+    finish();
+    await sleep(5);
+    assert.equal(gate().inFlight, 0);
+    const third = await serve(requestOf(who), 'prueba', async () => okPage);
+    assert.equal(third.status, 200);
+  } finally {
+    API_V1_LIMITS.requestTimeoutMs = original;
+  }
+});
+
+test('serve: una lectura que no se asienta nunca devuelve el lugar pasado orphanGraceMs', async () => {
+  fakeCore();
+  const originalTimeout = API_V1_LIMITS.requestTimeoutMs;
+  const originalGrace = API_V1_LIMITS.orphanGraceMs;
+  API_V1_LIMITS.requestTimeoutMs = 20;
+  API_V1_LIMITS.orphanGraceMs = 60;
+  try {
+    const { response } = await run(() => new Promise(() => undefined));
+    assert.equal(response.status, 503);
+    assert.equal(gate().inFlight, 1);
+    await sleep(120);
+    assert.equal(gate().inFlight, 0);
+  } finally {
+    API_V1_LIMITS.requestTimeoutMs = originalTimeout;
+    API_V1_LIMITS.orphanGraceMs = originalGrace;
   }
 });
 
@@ -989,7 +1041,71 @@ test('una lectura compartida que nace en un pedido de la API que se cancela NO l
   controller.abort();
   assert.equal(await visitor, 'cifras');
   assert.equal(await apiRequest, 'cifras');
-  assert.equal(builtInScope, undefined, 'la lectura se construyó fuera del ámbito de la API');
+  // Ni la señal ni el tope de diez segundos del pedido de la API: un ámbito propio, el de las lecturas compartidas.
+  assert.equal(builtInScope?.signal, undefined, 'sin la señal del pedido de la API');
+  assert.equal(builtInScope?.timeoutMs, SHARED_READ_LIMITS.timeoutMs);
+  assert.notEqual(builtInScope?.timeoutMs, API_V1_LIMITS.queryTimeoutMs);
+});
+
+test('una lectura compartida pedida por el sitio (sin ámbito) corre sin ámbito alguno', async () => {
+  let seen = 'sin correr';
+  await held('compartida-sitio', async () => {
+    seen = currentScope();
+    return 1;
+  });
+  assert.equal(seen, undefined);
+});
+
+test('las lecturas compartidas con claves que escoge el cliente no escapan del tope: a lo sumo dos a la vez y con statement_timeout', async () => {
+  let open = 0;
+  let peak = 0;
+  const log = [];
+  const pool = {
+    async connect() {
+      open += 1;
+      peak = Math.max(peak, open);
+      return {
+        processID: 1,
+        async query(sql) {
+          log.push(String(sql));
+          if (typeof sql === 'string' && /^(BEGIN|COMMIT)/u.test(sql)) return { rows: [] };
+          await sleep(10);
+          return { rows: [] };
+        },
+        release() {
+          open -= 1;
+        },
+      };
+    },
+    async query() {
+      return { rows: [] };
+    },
+  };
+  // Diez pedidos de la API, cada uno con una clave distinta (como `views:*` o `search:*`).
+  const reads = Array.from({ length: 10 }, (_unused, n) =>
+    runInScope({ timeoutMs: 10_000, acquireMs: 5_000 }, () =>
+      held(`escogida-${n}`, () => scopedQuery(pool, currentScope(), [`SELECT ${n}`])),
+    ),
+  );
+  await Promise.all(reads);
+  assert.equal(SHARED_READ_LIMITS.slots, 2);
+  assert.equal(peak, 2, 'nunca más de dos construcciones compartidas a la vez');
+  assert.equal(open, 0);
+  assert.ok(log.some((sql) => sql.includes(`statement_timeout = ${SHARED_READ_LIMITS.timeoutMs}`)));
+});
+
+test('sharedRead sin ámbito no usa los lugares compartidos y con ámbito sí', async () => {
+  let inner;
+  await sharedRead(async () => {
+    inner = currentScope();
+  });
+  assert.equal(inner, undefined);
+  await runInScope({ timeoutMs: 1, acquireMs: 1 }, () =>
+    sharedRead(async () => {
+      inner = currentScope();
+    }),
+  );
+  assert.ok(inner?.slots instanceof QuerySlots);
 });
 
 test('la renovación de una lectura vencida tampoco hereda el ámbito del pedido que la dispara', async (t) => {
@@ -1008,11 +1124,14 @@ test('la renovación de una lectura vencida tampoco hereda el ámbito del pedido
   assert.equal(served, 'v1');
   await sleep(10);
   assert.equal(seen.length, 2, 'se renovó');
-  assert.deepEqual(seen, [undefined, undefined]);
+  assert.equal(seen[0], undefined);
+  // La renovación corre con el ámbito de las lecturas compartidas (tope de 30 s, como el sitio), no con el del pedido.
+  assert.equal(seen[1]?.timeoutMs, SHARED_READ_LIMITS.timeoutMs);
+  assert.equal(seen[1]?.signal, undefined);
 });
 
-test('la memoria de trade-records también se construye fuera del ámbito (cableado sobre el fuente)', () => {
-  assert.match(lf(source('src/lib/trade-records.ts')), /const value = outsideScope\(build\);/u);
+test('la memoria de trade-records también se construye con `sharedRead` (cableado sobre el fuente)', () => {
+  assert.match(lf(source('src/lib/trade-records.ts')), /const value = sharedRead\(build\);/u);
 });
 
 /* --------------------------------------------------------------- PROXY_SALTOS */

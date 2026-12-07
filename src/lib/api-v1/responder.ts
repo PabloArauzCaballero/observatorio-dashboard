@@ -123,6 +123,16 @@ const QUERY_CANCELED = '57014';
 const slotHolder = globalThis as unknown as { __apiV1Slots?: QuerySlots };
 const querySlots = (slotHolder.__apiV1Slots ??= new QuerySlots(API_V1_LIMITS.concurrentQueries));
 
+/** Una función que se ejecuta una sola vez. */
+function once(fn: () => void): () => void {
+  let called = false;
+  return () => {
+    if (called) return;
+    called = true;
+    fn();
+  };
+}
+
 /** Lo que `validate` de una ruta recibe: los parámetros de la consulta. */
 export type Validate<Q> = (query: URLSearchParams) => Q;
 
@@ -166,24 +176,31 @@ export async function serve<Q = undefined>(
   const { caller } = auth;
 
   let page: ApiPage;
+  // La lectura en curso, para no devolver el lugar mientras siga usando el pool.
+  const live: { work?: Promise<ApiPage>; settled: boolean } = { settled: false };
   try {
     // El pedido ya se cortó (el cliente se fue mientras esperaba): no se lee nada.
     if (request.signal.aborted) throw new ScopeAborted();
     // Con tope de tiempo de punta a punta: si `produce` no termina, el pedido
-    // responde 503 igual y el `finally` devuelve el lugar de concurrencia.
-    page = await withDeadline(
-      { ms: API_V1_LIMITS.requestTimeoutMs, signal: request.signal },
-      (signal) =>
-        runInScope(
-          {
-            timeoutMs: API_V1_LIMITS.queryTimeoutMs,
-            acquireMs: API_V1_LIMITS.poolAcquireMs,
-            signal,
-            slots: querySlots,
-          },
-          () => produce({ caller, params, offset, pageSize, query }),
-        ),
-    );
+    // responde 503 igual; el lugar de concurrencia vuelve en el `finally`, pero
+    // no antes de que la lectura que quedó viva se asiente.
+    page = await withDeadline({ ms: API_V1_LIMITS.requestTimeoutMs, signal: request.signal }, (signal) => {
+      const work = runInScope(
+        {
+          timeoutMs: API_V1_LIMITS.queryTimeoutMs,
+          acquireMs: API_V1_LIMITS.poolAcquireMs,
+          signal,
+          slots: querySlots,
+        },
+        () => produce({ caller, params, offset, pageSize, query }),
+      );
+      live.work = work;
+      const mark = () => {
+        live.settled = true;
+      };
+      work.then(mark, mark);
+      return work;
+    });
   } catch (error) {
     if (error instanceof BadParam) return badRequest(error, caller.headers);
     if (error instanceof NotFound) return apiError(404, error.message, caller.headers);
@@ -224,7 +241,28 @@ export async function serve<Q = undefined>(
       'Retry-After': '60',
     });
   } finally {
-    caller.release();
+    const { work } = live;
+    if (work && !live.settled) {
+      /*
+       * El pedido terminó (503 por tiempo) pero `produce` no: la lectura sigue
+       * usando el pool, y la señal cortada solo la detiene si respeta la señal.
+       * El lugar de la llave y el global se devuelven cuando el trabajo se
+       * asienta, o pasado `orphanGraceMs` por si no se asienta nunca.
+       */
+      const give = once(caller.release);
+      const timer = setTimeout(() => {
+        console.warn(`[observatorio] api-v1 ${route}: la lectura sigue viva pasado el plazo; se devuelve el lugar`);
+        give();
+      }, API_V1_LIMITS.orphanGraceMs);
+      timer.unref?.();
+      const done = () => {
+        clearTimeout(timer);
+        give();
+      };
+      work.then(done, done);
+    } else {
+      caller.release();
+    }
   }
 
   console.info(usageLogLine(route, caller.account.subscriberAccountId, page.data.length));
