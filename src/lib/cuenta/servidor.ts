@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { callCore, type CoreResult } from '../admin/core-client';
 import type { AdminSession } from '../admin/session';
 import { PLANS, type Plan } from '../plans';
+import type { TokenPurpose } from './admin-puro';
 import {
   CUENTA_COOKIE,
   CUENTA_TTL_SECONDS,
@@ -364,11 +365,17 @@ export const changePassword = (accountId: string, currentPassword: string, newPa
 /**
  * Fija la contraseña con un enlace. El núcleo sabe si el enlace era de la
  * titular o de un miembro; `member` lo dice cuando la respuesta lo trae.
+ *
+ * `purpose` es el que dice el enlace (`uso=reset` o `uso=activar`): con él el
+ * núcleo rechaza un token emitido para otra cosa, de modo que un enlace de
+ * activación no sirve para recuperar la clave ni al revés. Un enlace sin `uso`
+ * (los emitidos antes de que existiera) no manda propósito y el núcleo acepta
+ * cualquiera, como antes.
  */
-export const activateAccount = (token: string, password: string, termsVersion: string) =>
+export const activateAccount = (token: string, password: string, termsVersion: string, purpose?: TokenPurpose) =>
   site<{ account: AccountSummary; member?: SignedInMember | null }>('/activations', {
     method: 'POST',
-    body: { token, password, termsVersion },
+    body: { token, password, termsVersion, ...(purpose ? { purpose } : {}) },
   });
 
 /** Datos de facturación: `null` borra un campo. */
@@ -395,11 +402,23 @@ export const listMembers = (accountId: string) => site<{ items: MemberSummary[] 
 export const readMember = (accountId: string, memberId: string) =>
   site<{ member: MemberRecord }>(miembroPath(accountId, memberId));
 
+/**
+ * Invita a una persona. El núcleo contesta 202 con el mismo cuerpo exista o no
+ * el correo —`inviteToken` es real si se creó el miembro y un señuelo si no—;
+ * un núcleo anterior contestaba 201 con `member` y `activationToken`. Se
+ * aceptan los dos para no atar el despliegue a un orden.
+ */
 export const inviteMember = (accountId: string, email: string, fullName: string, maxMembers: number) =>
-  site<{ member: MemberSummary; activationToken: string; activationExpiresAt: string }>(
-    `${cuentaPath(accountId)}/members`,
-    { method: 'POST', body: { email, fullName, maxMembers } },
-  );
+  site<
+    Partial<{
+      accepted: boolean;
+      inviteToken: string;
+      inviteExpiresAt: string;
+      member: MemberSummary;
+      activationToken: string;
+      activationExpiresAt: string;
+    }>
+  >(`${cuentaPath(accountId)}/members`, { method: 'POST', body: { email, fullName, maxMembers } });
 
 export const removeMember = (accountId: string, memberId: string) =>
   site<undefined>(`${miembroPath(accountId, memberId)}/remove`, { method: 'POST' });
