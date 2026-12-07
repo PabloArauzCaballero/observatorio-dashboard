@@ -23,9 +23,13 @@ const LLAVE = 'obs_live_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
 const CURL = `curl -H "Authorization: Bearer ${LLAVE}" \\
   "${BASE}/series/diario.FX_OFFICIAL_USD_BOB?desde=2026-01-01"
 
-# La misma página en CSV
+# La misma página en CSV (la familia es FARMACIA, tal como la lista el catálogo)
 curl -H "Authorization: Bearer ${LLAVE}" \\
-  "${BASE}/lugares?ciudad=La%20Paz&familia=Farmacias&formato=csv" -o lugares.csv`;
+  "${BASE}/lugares?ciudad=La%20Paz&familia=FARMACIA&formato=csv" -o lugares.csv
+
+# Los valores que acepta cada filtro, para no adivinarlos
+curl -H "Authorization: Bearer ${LLAVE}" \\
+  "${BASE}/catalogos/familias?pageSize=5"`;
 
 const PYTHON = `import requests
 
@@ -132,11 +136,11 @@ const OBSERVACIONES = `{
 const LUGARES = `{
   "data": [
     {
-      "id": "osm-node-123456",
+      "id": "(identificador estable y opaco del lugar)",
       "ciudad": "La Paz",
       "nombre": "Farmacia Central",
-      "grupo": "Salud",
-      "familia": "Farmacias",
+      "grupo": "(el grupo de la familia, como lo lista /api/v1/catalogos/familias)",
+      "familia": "FARMACIA",
       "barrio": "Sopocachi",
       "direccion": "Av. 6 de Agosto",
       "marca": null,
@@ -154,11 +158,29 @@ const LUGARES = `{
   "actualizado": null
 }`;
 
+const CATALOGO_VALORES = `{
+  "data": [
+    {
+      "valor": "Santa Cruz de la Sierra",
+      "lugares": 53935,
+      "variantes": "Municipio Santa Cruz de la Sierra | Santa Cruz de La Sierra | Santa Cruz De La Sierra"
+    }
+  ],
+  "siguiente": "eyJvIjoxfQ",
+  "fuente": "DatosBolivia.com: catálogo de lugares (los valores que acepta /api/v1/lugares)",
+  "actualizado": null
+}`;
+
+const VALOR_DESCONOCIDO = `{
+  "error": "El parámetro «familia» no es válido: «Farmacias» no es una familia de lugares conocida (¿quisiste decir «FARMACIA»?); los valores válidos están en /api/v1/catalogos/familias.",
+  "parametro": "familia"
+}`;
+
 const ERRORES: ReadonlyArray<{ codigo: string; cuando: string; que: string }> = [
   {
     codigo: '400',
-    cuando: 'Un parámetro no es válido o falta uno obligatorio: un pageSize fuera de 1 a 5.000, una fecha mal escrita, un cursor ajeno o una ciudad de más. No cuenta cupo, salvo un 400 que solo la base puede decidir (en aduana, una combinación de filtros que el INE no publica): ese se descubre al leer y sí cuenta.',
-    que: 'Corregir el pedido. El campo «error» dice qué se espera y «parametro» nombra el parámetro.',
+    cuando: 'Un parámetro no es válido o falta uno obligatorio: un pageSize fuera de 1 a 5.000, una fecha mal escrita, un cursor ajeno o una ciudad de más. Esos errores de forma no cuentan cupo. También un valor que no existe en los datos (una ciudad, familia, tono, tema, región, medio, término, departamento o municipio mal escritos) y, en aduana, una combinación de filtros que el INE no publica: ambos solo se descubren al leer, ya autorizada la llave, y sí cuentan una consulta.',
+    que: 'Corregir el pedido. El campo «error» dice qué se espera —y, en un valor desconocido, cuáles se le parecen— y «parametro» nombra el parámetro. Las listas completas están en /api/v1/catalogos/{nombre}; el índice de los nombres, en /api/v1/catalogos.',
   },
   {
     codigo: '401',
@@ -248,12 +270,16 @@ const ENCABEZADOS: ReadonlyArray<[string, string]> = [
     'X-Lectura-Truncada',
     `Solo en /api/v1/lugares, cuando la consulta pasó de los ${miles(EXPORT_PLACE_LIMIT)} lugares que lee como máximo: ese techo.`,
   ],
+  [
+    'X-Aviso-Ciudad',
+    'Solo en /api/v1/lugares, cuando una ciudad pedida es el comienzo del nombre de otra grafía mucho mayor del dato (hoy «Santa Cruz», 27 filas, frente a «Santa Cruz de la Sierra», la ciudad): cuántos lugares trae lo pedido y qué grafía contiene la ciudad entera.',
+  ],
 ];
 
 const PAGINA: ReadonlyArray<[string, string]> = [
   ['pageSize', 'Filas por página, de 1 a 5.000. Por omisión, 1.000.'],
   ['cursor', 'El valor de «siguiente» de la página anterior.'],
-  ['formato', '«json» (por omisión) o «csv». El CSV va en UTF-8 con BOM y el cursor de la página siguiente llega en el encabezado X-Siguiente.'],
+  ['formato', '«json» (por omisión) o «csv». El CSV va en UTF-8 con BOM y el cursor de la página siguiente llega en el encabezado X-Siguiente. Una celda de texto que empieza con =, +, - o @ sale con un apóstrofo delante (\'=…) para que Excel no la ejecute como fórmula; los números no se tocan.'],
 ];
 
 export default function ApiPage() {
@@ -283,6 +309,7 @@ export default function ApiPage() {
           <li><a href="#errores">Errores</a></li>
           <li><a href="#paginas">Páginas</a></li>
           <li><a href="#rutas">Rutas</a></li>
+          <li><a href="#catalogos">Catálogos</a></li>
           <li><a href="#ejemplos">Ejemplos</a></li>
           <li><a href="/api/v1/openapi.json">OpenAPI</a></li>
         </ul>
@@ -489,8 +516,8 @@ export default function ApiPage() {
             </div>
             <Parametros
               filas={[
-                ['ciudad', 'Obligatorio. Una o varias, separadas por coma, hasta 12.'],
-                ['familia', 'Una o varias familias, separadas por coma, hasta 60. Sin ella, todas.'],
+                ['ciudad', 'Obligatorio. Una o varias, separadas por coma, hasta 12; las que existen están en /api/v1/catalogos/ciudades. No importan mayúsculas ni tildes, y las grafías de una misma ciudad se unifican: «Municipio Santa Cruz de la Sierra» y «Santa Cruz de La Sierra» son Santa Cruz de la Sierra. Se leen todas las grafías, ningún lugar sale dos veces y la columna ciudad trae la canónica. «Santa Cruz» a secas (el departamento, que el dato también usa como localidad: 27 filas) es una grafía propia y NO es la ciudad: para Santa Cruz de la Sierra escriba ese nombre completo. Pedir «Santa Cruz» devuelve 200 con esas 27 filas y el encabezado X-Aviso-Ciudad, que lo dice, hasta que esa equivalencia se mida.'],
+                ['familia', 'Una o varias familias, separadas por coma, hasta 60; las que existen están en /api/v1/catalogos/familias, y son nombres de la base como FARMACIA, no el plural («Farmacias» da 400 con la sugerencia). Sin ella, todas.'],
                 ...PAGINA,
               ]}
             />
@@ -510,11 +537,11 @@ export default function ApiPage() {
             <Parametros
               filas={[
                 ['anio', 'Uno o varios años de cuatro cifras, separados por coma.'],
-                ['tono', 'Uno o varios tonos, como en el panel de Prensa.'],
-                ['tema', 'Uno o varios temas.'],
-                ['region', 'Una o varias regiones.'],
-                ['medio', 'Uno o varios medios.'],
-                ['termino', 'Uno o varios términos vigilados.'],
+                ['tono', 'Uno o varios tonos, como en el panel de Prensa (/api/v1/catalogos/tonos).'],
+                ['tema', 'Uno o varios temas (/api/v1/catalogos/temas); ECONOMICOS son todos menos el residuo OTROS.'],
+                ['region', 'Una o varias regiones (/api/v1/catalogos/regiones).'],
+                ['medio', 'Uno o varios medios (/api/v1/catalogos/medios).'],
+                ['termino', 'Uno o varios términos vigilados, por su código o su nombre (/api/v1/catalogos/terminos).'],
                 ['buscar', 'Texto que tiene que aparecer en el titular o la entradilla, hasta 120 caracteres.'],
                 ...PAGINA,
               ]}
@@ -531,12 +558,44 @@ export default function ApiPage() {
             </div>
             <Parametros
               filas={[
-                ['departamento', 'Un departamento, como aparece en la tabla de Empresas.'],
-                ['municipio', 'Un municipio.'],
+                ['departamento', 'Un departamento, como aparece en la tabla de Empresas (/api/v1/catalogos/departamentos). Las grafías del dato no se funden: si lo escrito coincide con varias (que solo difieren en mayúsculas o tildes), el 400 pide la grafía exacta del catálogo.'],
+                ['municipio', 'Un municipio (/api/v1/catalogos/municipios), con la misma regla que el departamento.'],
                 ['buscar', 'Texto en el nombre, hasta 100 caracteres.'],
                 ...PAGINA,
               ]}
             />
+          </Ruta>
+
+          <Ruta id="catalogos" ruta="/api/v1/catalogos">
+            <div className={api.prosa}>
+              <p>
+                Los valores que de verdad existen para cada filtro, con cuántas filas tiene cada uno,
+                de la más a la menos poblada. Sirven para no adivinar: un valor que no está en la
+                lista es un 400 con los más parecidos, no un archivo vacío. Cada consulta cuenta una
+                vez, como cualquier otra. Las listas se rehacen cada cinco minutos; si una no se
+                pudo leer, la respuesta es un 503, no una lista vacía.
+              </p>
+              <p>
+                <code>/api/v1/catalogos</code> es el índice: los nueve nombres, el filtro que valida
+                cada uno y sus columnas. <code>/api/v1/catalogos/{'{nombre}'}</code> da los valores;
+                un nombre que no existe es un 404. <code>nombre</code> es uno de:{' '}
+                <code>ciudades</code> y <code>familias</code> (para{' '}
+                <code>/lugares</code>); <code>tonos</code>, <code>temas</code>, <code>regiones</code>,{' '}
+                <code>medios</code> y <code>terminos</code> (para <code>/prensa</code>);{' '}
+                <code>departamentos</code> y <code>municipios</code> (para <code>/empresas</code>).
+                En <code>ciudades</code>, la columna <code>variantes</code> lista las otras grafías
+                que el dato trae para la misma ciudad y que también se aceptan. La respuesta de
+                ejemplo de abajo muestra la FORMA real; sus cifras y grafías son ilustrativas, no
+                una medición: el catálogo en vivo trae las vigentes.
+              </p>
+              <p>
+                Los códigos del INE de <code>/aduana</code> no están en estas listas: las consultas
+                a esa ruta devuelven el código y el nombre de cada fila.
+              </p>
+            </div>
+            <Parametros filas={PAGINA} />
+            <Codigo etiqueta="Respuesta de ejemplo de /api/v1/catalogos/ciudades (cifras ilustrativas)" texto={CATALOGO_VALORES} />
+            <Codigo etiqueta="Un valor desconocido en un filtro" texto={VALOR_DESCONOCIDO} />
           </Ruta>
 
           <Ruta id="aduana" ruta="/api/v1/aduana">

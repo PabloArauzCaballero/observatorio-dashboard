@@ -66,6 +66,21 @@ async function warm(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
 
+  // Los catálogos de valores de /api/v1 se construyen aquí, fuera del ámbito de cualquier pedido
+  // (nunca nacen dentro del tope de tiempo y la señal de una llave). `warmCatalogs` nunca
+  // lanza, pero el `import` sí puede rechazarse (módulo roto, falta de memoria): `warm` corre
+  // como `void warm()`, y un rechazo sin atrapar saltaría WARM_PATHS, que es el calentamiento
+  // de la portada. Por eso el catálogo va en su propio try/catch.
+  // La guarda va en línea para que el paquete de edge no arrastre la base.
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    try {
+      await (await import('@/lib/api-v1/catalogos')).warmCatalogs();
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code ?? 'sin codigo';
+      console.warn(`[observatorio] calentamiento de catalogos: fallo (${code}); sigue el resto`);
+    }
+  }
+
   for (const path of WARM_PATHS) {
     const at = Date.now();
     try {

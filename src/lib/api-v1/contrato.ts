@@ -2,11 +2,13 @@
  * Las reglas de `/api/v1` que no necesitan servidor: la forma de una llave, el
  * freno por minuto, los encabezados de cupo, el cursor, el CSV y los parámetros.
  *
- * Puro —sin `server-only`, sin base, sin importar valores de otros módulos—
- * para probarlo con `node --test`. Lo que decide una ruta vive aquí; lo que
- * habla con el núcleo y con la base vive en `auth.ts`, `responder.ts`,
- * `series.ts` y `bcb.ts`.
+ * Puro —sin `server-only`, sin base, sin importar valores de otros módulos
+ * (salvo `lib/csv-seguro`, que también es puro)— para probarlo con
+ * `node --test`. Lo que decide una ruta vive aquí; lo que habla con el núcleo
+ * y con la base vive en `auth.ts`, `responder.ts`, `series.ts` y `bcb.ts`.
  */
+
+import { celdaCsv } from '@/lib/csv-seguro';
 
 /** «obs_live_» y 43 caracteres base64url: 32 bytes al azar. */
 export const API_KEY_PATTERN = /^obs_live_[A-Za-z0-9_-]{43}$/u;
@@ -529,10 +531,22 @@ export function breakTies<T>(
 
 export type CsvValue = string | number | boolean | null | undefined;
 
-function csvField(value: CsvValue): string {
-  if (value === null || value === undefined) return '';
-  const text = String(value);
-  return /[",\r\n]/u.test(text) ? `"${text.replace(/"/gu, '""')}"` : text;
+/**
+ * Una celda de CSV, entre comillas solo cuando lo pide y sin fórmulas inyectadas.
+ *
+ * Los nombres de empresa, los titulares y los lugares son texto de terceros, y
+ * una planilla ejecuta como fórmula lo que empieza con `=`, `+`, `-` o `@`
+ * (también con tabulación, retorno de carro o espacios delante). Ese texto sale
+ * con un apóstrofo delante. La regla vive en `lib/csv-seguro.ts` y la usan esta
+ * función, las descargas del tablero (`campoCsv` en `lib/export/datos.ts`), las
+ * del asistente, `/api/export`, los CSV que arma el navegador, los de transporte
+ * (`/api/transporte/precios` y `/estudio`), `factorCsv`, `abiCsv` y `streetCsv`
+ * (la lista completa está en la cabecera de ese archivo). Un número de verdad
+ * —un `number`, o un texto que es exactamente un número como «-16.5»— no se
+ * toca; «-1+cmd|calc» sí se neutraliza.
+ */
+export function csvField(value: CsvValue): string {
+  return celdaCsv(value);
 }
 
 /**
