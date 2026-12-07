@@ -261,8 +261,8 @@ function dobles(sobrescribe = {}) {
       llamadas.radicar.push(cuerpo);
       return respuestaOk(reclamoBase);
     },
-    consultar: async (codigo, cuenta) => {
-      llamadas.consultar.push({ codigo, cuenta });
+    consultar: async (codigo, ancla) => {
+      llamadas.consultar.push({ codigo, ...ancla });
       return respuestaOk(reclamoBase);
     },
     ...sobrescribe,
@@ -431,13 +431,40 @@ test('el estado de un código sin pedido contesta igual que uno sin aviso, y sin
   assert.equal(llamadas.consultar.length, 0);
   const con = await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '198.51.100.23', cliente: null }, deps);
   assert.equal(con.body.claim.status, 'OPEN');
-  assert.deepEqual(llamadas.consultar[0], { codigo: CODIGO_PEDIDO, cuenta: null });
+  assert.deepEqual(llamadas.consultar[0], { codigo: CODIGO_PEDIDO, accountId: null, serviceInquiryId: PEDIDO_ID });
   const propia = await servicio.estadoDelReclamo({ codigo: CODIGO_CUENTA, ip: '198.51.100.23', cliente }, deps);
   assert.equal(propia.status, 200);
-  assert.deepEqual(llamadas.consultar[1], { codigo: CODIGO_CUENTA, cuenta: CUENTA_ID });
+  assert.deepEqual(llamadas.consultar[1], { codigo: CODIGO_CUENTA, accountId: CUENTA_ID, serviceInquiryId: null });
   assert.equal((await servicio.estadoDelReclamo({ codigo: 'x', ip: '1.1.1.1', cliente: null }, deps)).status, 400);
   const lleno = dobles({ admitir: () => ({ ok: false, retryAfter: 10 }) });
   assert.equal((await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '1.1.1.1', cliente: null }, lleno.deps)).status, 429);
+});
+
+test('el 409 se muestra con mensaje fijo, sin usar su cuerpo, y el estado se pide por GET con el pedido verificado', async () => {
+  const d = dobles({
+    radicar: async () => ({ ok: false, status: 409, code: 'CONFLICT', message: 'x', details: { reason: 'CLAIM_ALREADY_OPEN', claimId: 'ajeno-1', claimedAt: '2026-01-01T00:00:00Z', sameOperationNumber: true } }),
+  });
+  const salida = await servicio.radicarReclamo({ cuerpo: cuerpoValido, ip: '198.51.100.23', cliente: null }, d.deps);
+  assert.equal(salida.status, 409);
+  const texto = JSON.stringify(salida.body);
+  for (const filtrado of ['ajeno-1', 'sameOperationNumber', '2026-01-01']) assert.ok(!texto.includes(filtrado), `no debe salir ${filtrado}`);
+  assert.equal(d.llamadas.consultar.length, 1);
+  assert.deepEqual(d.llamadas.consultar[0], { codigo: CODIGO_PEDIDO, accountId: null, serviceInquiryId: PEDIDO_ID });
+});
+
+test('al cliente nunca se le dice si un número de operación ya lo usó otro', async () => {
+  const conDuplicado = { ...reclamoBase, duplicate: { isDuplicate: true, ofPaymentId: 'p1' }, operationKey: '123456789012' };
+  const d = dobles({ radicar: async () => respuestaOk(conDuplicado) });
+  // Lo que sale es el reclamo público del núcleo; el servicio no agrega nada sobre duplicados.
+  const salida = await servicio.radicarReclamo({ cuerpo: cuerpoValido, ip: '198.51.100.23', cliente: null }, d.deps);
+  assert.equal(salida.status, 201);
+  for (const fuente of ['reclamo-servicio.ts', 'reclamo-puro.ts']) {
+    const codigo = readFileSync(new URL(`../../src/lib/cuenta/${fuente}`, import.meta.url), 'utf8');
+    // `duplicate` solo se lee en la cola del operador (marcasDeReclamo), nunca en lo que va al cliente.
+    if (fuente === 'reclamo-servicio.ts') assert.ok(!/duplicate/u.test(codigo));
+  }
+  const pantalla = readFileSync(new URL('../../src/components/ya-pague.tsx', import.meta.url), 'utf8');
+  assert.ok(!/duplicate|ya (lo )?us[óo]|repetid/iu.test(pantalla));
 });
 
 /* ---------------------------------------------- mapeo de errores del núcleo */

@@ -99,9 +99,10 @@ export function depsReales(): ReclamoDeps {
     cuentaDelPedido: cuentaDelPedidoEnBase,
     radicar: (cuerpo) =>
       callCore<{ claim: ReclamoPublico }>(SITE_CLAIMS, sitio(), { method: 'POST', body: cuerpo, timeoutMs: 8_000 }),
-    consultar: (codigo, accountId) => {
+    consultar: (codigo, ancla) => {
       const search = new URLSearchParams({ orderCode: codigo });
-      if (accountId) search.set('subscriberAccountId', accountId);
+      if (ancla.accountId) search.set('subscriberAccountId', ancla.accountId);
+      else if (ancla.serviceInquiryId) search.set('serviceInquiryId', ancla.serviceInquiryId);
       return callCore<{ claim: ReclamoPublico | null }>(SITE_CLAIMS, sitio(), { search, timeoutMs: 8_000 });
     },
   };
