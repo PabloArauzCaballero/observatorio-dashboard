@@ -204,7 +204,7 @@ const ERRORES: ReadonlyArray<{ codigo: string; cuando: string; que: string }> = 
   },
   {
     codigo: '429',
-    cuando: `Se agotó el cupo del mes; la llave pasó de las consultas por minuto de su plan; la misma llave ya tiene una consulta de datos en curso (se atiende una a la vez); o la misma dirección presentó más de ${FAILED_KEYS_PER_WINDOW} llaves rechazadas en diez minutos. Una consulta frenada así no descuenta cupo.`,
+    cuando: `Se agotó el cupo del mes; la llave pasó de las consultas por minuto de su plan; la misma llave ya tiene una consulta de datos en curso (se atiende una a la vez) o la cuenta ya tiene dos entre todas sus llaves; o la misma dirección presentó más de ${FAILED_KEYS_PER_WINDOW} llaves rechazadas en diez minutos. Una consulta frenada así no descuenta cupo, con una excepción: el rechazo por concurrencia de una llave que el servicio de cuentas no tenía reconocida llega después de verificarla, y esa primera consulta SÍ cuenta (el mensaje lo dice).`,
     que: 'Esperar los segundos que indica Retry-After; para las consultas en serie, esperar a que termine la anterior.',
   },
   {
@@ -347,7 +347,8 @@ export default function ApiPage() {
               vuelve a cero el primer día de cada mes, a medianoche hora de La Paz (UTC-4, las 04:00
               UTC). Además, cada llave admite un número de consultas por minuto según su plan y una
               sola consulta de datos a la vez; una consulta frenada por ese ritmo o por esa
-              concurrencia no descuenta cupo. Cada consulta cuenta cuando el servicio de cuentas
+              concurrencia no descuenta cupo, salvo el rechazo por concurrencia de una llave que el
+              servicio no tenía reconocida: llega después de verificarla y sí cuenta. Cada consulta cuenta cuando el servicio de cuentas
               verifica la llave, antes de leer los datos: si la lectura después falla (503) o el
               cliente corta (499), la consulta ya quedó contada. Toda respuesta, también las de error,
               lleva los encabezados de cupo.
