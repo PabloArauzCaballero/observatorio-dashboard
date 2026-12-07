@@ -148,6 +148,40 @@ export function outsideScope<T>(build: () => T): T {
   return storage.exit(build);
 }
 
+/**
+ * Los topes de una lectura compartida que nace dentro de un pedido de la API.
+ * El tiempo es el del sitio (30 s, `DASHBOARD_DATABASE_STATEMENT_MS`): quien la
+ * espere no debe fallar antes de lo que fallaría sin la API. Lo que acota el
+ * abuso es el número: a lo sumo `slots` construcciones de estas corren a la vez
+ * en todo el proceso, sean las que sean sus claves.
+ */
+export const SHARED_READ_LIMITS = { slots: 2, timeoutMs: 30_000, acquireMs: 30_000 } as const;
+
+const sharedHolder = globalThis as unknown as { __sharedReadSlots?: QuerySlots };
+
+/**
+ * Construye una lectura que comparten varios pedidos (`held`, `remembered`).
+ *
+ * - Desde el sitio (sin ámbito): corre sin ámbito, con el pool de siempre.
+ * - Desde un pedido de la API: NO hereda el ámbito del pedido (ni su tope de
+ *   diez segundos ni su señal: el visitante que espere la misma promesa no debe
+ *   recibir el `ScopeAborted` de un pedido ajeno), pero tampoco se libra de
+ *   todo límite: corre en un ámbito propio, con el `statement_timeout` del sitio
+ *   y un número fijo de lugares compartido por todas las construcciones de este
+ *   tipo. Si no, una llave podría lanzar construcciones pesadas sin freno con
+ *   claves que ella escoge (`views:*`, `search:*`, `pressPage:*`).
+ */
+export function sharedRead<T>(build: () => Promise<T>): Promise<T> {
+  if (!currentScope()) return outsideScope(build);
+  const slots = (sharedHolder.__sharedReadSlots ??= new QuerySlots(SHARED_READ_LIMITS.slots));
+  return outsideScope(() =>
+    runInScope(
+      { timeoutMs: SHARED_READ_LIMITS.timeoutMs, acquireMs: SHARED_READ_LIMITS.acquireMs, slots },
+      build,
+    ),
+  );
+}
+
 /** El ámbito vigente, o `undefined` si no hay uno o ya se cerró. */
 export function currentScope(): QueryScope | undefined {
   const scope = storage.getStore();

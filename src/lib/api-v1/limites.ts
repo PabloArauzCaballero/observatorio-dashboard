@@ -42,9 +42,19 @@ export const API_V1_LIMITS = {
    * `produce` empieza hasta que responde. El `statement_timeout` acota cada
    * sentencia, no el pedido: varias sentencias en serie, o una función que no
    * termina, no lo respetan. A los 25 s el pedido se corta con 503, se cancela
-   * lo que corría y el lugar de concurrencia se devuelve siempre.
+   * lo que corría; el lugar de concurrencia vuelve al asentarse la lectura (`orphanGraceMs`).
    */
   requestTimeoutMs: 25_000,
+  /**
+   * Cuánto se sigue reteniendo el lugar de concurrencia de un pedido que pasó
+   * del tope de tiempo (ms) mientras su `produce` sigue corriendo. El 503 sale a
+   * tiempo, pero la lectura que quedó viva sigue usando el pool: devolver el
+   * lugar de inmediato dejaría a la llave lanzar otra encima y saltarse el tope.
+   * El lugar vuelve cuando el trabajo se asienta (lo normal: la señal cortada
+   * cancela las consultas) o, como último recurso, tras este plazo, para que un
+   * `produce` colgado para siempre no agote los tres lugares hasta un reinicio.
+   */
+  orphanGraceMs: 60_000,
   /** `Retry-After` (s) del 429 por llave: lo que tarda en terminar una lectura corriente. */
   retryAfterPerKeyS: 2,
   /** `Retry-After` (s) del 503 global: el servidor está ocupado, no la llave. */

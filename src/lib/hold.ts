@@ -1,5 +1,5 @@
 import 'server-only';
-import { outsideScope } from './db-scope';
+import { outsideScope, sharedRead } from './db-scope';
 
 /**
  * Una lectura del corpus, calculada una vez y sostenida unos minutos.
@@ -82,8 +82,8 @@ function store(key: string, build: () => Promise<unknown>, now: number): Entry {
     build,
     value: Promise.resolve(),
   };
-  // Fuera del ámbito de `/api/v1`: la lectura es de todos, no del pedido que la pidió primero.
-  entry.value = outsideScope(build).then(
+  // Sin el ámbito del pedido que la pidió primero (la lectura es de todos), pero acotada si ese pedido era de la API.
+  entry.value = sharedRead(build).then(
     (value) => {
       entry.settled = true;
       return value;
@@ -109,7 +109,7 @@ function renew(key: string, entry: Entry): Promise<void> {
   if (entry.renewing) return Promise.resolve();
   entry.renewing = true;
   const started = Date.now();
-  return outsideScope(entry.build)
+  return sharedRead(entry.build)
     .then((value) => {
       if (HELD.get(key) !== entry) return;
       entry.value = Promise.resolve(value);
