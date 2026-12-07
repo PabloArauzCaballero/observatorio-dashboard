@@ -16,7 +16,8 @@ import { test } from 'node:test';
 const YAML = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
 
 function linea(clave) {
-  const m = YAML.match(new RegExp(`^  ${clave}:\s*(.+?)\s*$`, 'm'));
+  // `\\s` y no `\s`: dentro de una plantilla de cadena `\s` se reduce a `s`.
+  const m = YAML.match(new RegExp(String.raw`^  ${clave}:\s*(.+?)\s*$`, 'm'));
   assert.ok(m, `falta ${clave} en concurrency`);
   return m[1];
 }
@@ -70,6 +71,16 @@ const ctx = (e) => ({
     ref: e.ref,
     event: e.event ?? {},
   },
+});
+
+test('linea() extrae el valor exacto, sin espacios sobrantes (la expresion regular lleva \\s de verdad)', () => {
+  // Con `\s` sin escapar en la plantilla la regex pasaba a `s*` y el valor salia con
+  // un espacio delante (el .trim() de grupo()/cancela() lo tapaba).
+  for (const clave of ['group', 'cancel-in-progress']) {
+    const v = linea(clave);
+    assert.equal(v, v.trim(), `${clave} trae espacios sobrantes: ${JSON.stringify(v)}`);
+    assert.ok(v.startsWith('${{') && v.endsWith('}}'), `${clave} no es una expresion: ${JSON.stringify(v)}`);
+  }
 });
 
 const grupo = (e) => evaluar(linea('group'), ctx(e)).trim();
