@@ -1,3 +1,4 @@
+import { celdaEntrecomillada } from '@/lib/csv-seguro';
 export const ABI_TOPICS = ['FINANCIAMIENTO', 'INVERSION', 'RESULTADOS', 'GESTION', 'OPERACIONES', 'REGULACION', 'CONFLICTO', 'ACUERDOS'] as const;
 export interface AbiSelection { issuer: string; from: string; to: string; topic: string; search: string; edition: string; role: string; page: number }
 export function abiSelection(params: URLSearchParams): AbiSelection {
@@ -55,10 +56,8 @@ export interface AbiNewsPage {
 
 /** Prevent spreadsheet formulas when a publisher's text begins with =, +, - or @. */
 export function abiCsv(rows: AbiNewsCard[]): string {
-  const cell = (value: unknown): string => {
-    const text = String(value ?? '');
-    return `"${(/^[\s]*[=+@-]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
-  };
+  // La regla de fórmulas es la del sitio (`lib/csv-seguro.ts`); aquí todo va entre comillas.
+  const cell = (value: unknown): string => celdaEntrecomillada(String(value ?? ''));
   const fields = ['id', 'fecha', 'titular', 'emisores', 'mencion', 'temas', 'archivo', 'calidad_fecha', 'fuente', 'evidencia_sha256'];
   return '\ufeff' + [fields, ...rows.map(a => [a.key, a.publicationDay, a.title,
     a.mentions.map(m => m.filerCode).join('|'), a.mentions.map(m => `${m.filerCode}:${m.role}`).join('|'),

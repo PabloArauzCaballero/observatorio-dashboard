@@ -7,6 +7,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+// Registra la resolución de `@/…` que usan los módulos de `src/lib` (ver _api-v1-harness.mjs).
+import './_api-v1-harness.mjs';
+
 const analysis = await import('../../src/lib/street-analysis.ts').catch(() => ({}));
 
 const rows = [
