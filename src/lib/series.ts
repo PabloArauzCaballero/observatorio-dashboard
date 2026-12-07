@@ -1285,11 +1285,46 @@ export function readPressPage(
    * cuenta, y sostenerla cinco minutos —aunque fuera la misma consulta— es tocar
    * una garantía que no es de esta tarea.
    */
-  const entry = offset === 0 && limit <= 200 ? landingPage(query) : null;
+  const entry = offset === 0 && limit >= 1 && limit <= 200 ? landingPage(query) : null;
   if (entry !== null) {
-    return held(`pressPage:${entry}:${limit}`, () => buildPressPage(query, limit, offset));
+    /*
+     * El `limit` lo escoge quien llama (`GET /api/v1/prensa` lo deja entre 1 y 200
+     * sin filtros), así que NO puede formar parte de la clave tal cual: cada valor
+     * distinto sería una entrada sostenida más, renovada para siempre y sin tope por
+     * cuenta (las claves de `held` se tratan como fijas). Se redondea al tamaño
+     * sostenido más pequeño que lo cubre y la página se recorta al pedido: a lo más
+     * `PRESS_PAGE_SIZES.length` entradas por página de entrada, pida lo que pida.
+     */
+    const size = PRESS_PAGE_SIZES.find((candidate) => candidate >= limit) ?? 200;
+    const page = heldPressPage(entry, size, query);
+    return limit >= size ? page : page.then((whole) => trimPressPage(whole, limit));
   }
   return buildPressPage(query, limit, offset);
+}
+
+/**
+ * Los únicos tamaños con que se sostiene una página de entrada al archivo: la
+ * clave `pressPage:<entrada>:<tamaño>` sólo puede tomar estos valores. 60 es la
+ * de la portada y del capítulo de prensa, 120 la de «prensa de hoy» y 200 el
+ * tope de `/api/v1/prensa`.
+ */
+export const PRESS_PAGE_SIZES = [60, 120, 200] as const;
+
+function heldPressPage(
+  entry: string,
+  size: number,
+  query: PressQuery,
+): Promise<{ articles: PressArticle[]; total: number }> {
+  return held(`pressPage:${entry}:${size}`, () => buildPressPage(query, size, 0));
+}
+
+/** Una copia recortada: la página sostenida es de todos y no se toca. */
+function trimPressPage(
+  page: { articles: PressArticle[]; total: number },
+  limit: number,
+): { articles: PressArticle[]; total: number } {
+  const articles = page.articles.slice(0, Math.floor(limit));
+  return { articles, total: articles.length };
 }
 
 /** El nombre de una página de entrada al archivo, o `null` si no lo es. */

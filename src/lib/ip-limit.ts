@@ -57,7 +57,14 @@ export interface Admission {
  *   memoria que una entrada (5.000 direcciones de un /64 con límite 10 admiten
  *   exactamente 10). Los demás /64 no se ven afectados. Costo declarado: una red
  *   legítima entera detrás de un /64 (una LAN con IPv6 propia, un campus) comparte
- *   un solo cupo. IPv4 sigue contando por dirección (una IPv4 de NAT ya comparte
+ *   un solo cupo. RESIDUAL ACEPTADO: la identidad es el /64, pero un hogar o una
+ *   empresa recibe de su proveedor un /56 o un /48 (256 o 65.536 /64): quien rota
+ *   los /64 de su /56 multiplica el cupo por 256 (con límite 10, 2.560 pedidos) y con
+ *   un /48 por 65.536. No es una regresión (antes cada dirección contaba) y agrupar
+ *   por /56 castigaría a las LAN legítimas de un mismo campus: queda como decisión
+ *   del usuario si se quiere ese agrupamiento. Cada /64 sigue ocupando una sola
+ *   entrada de memoria y el tope de claves por contador vale igual. (Lo mismo vale
+ *   para `ledgerKey` de la API v1, `api-v1/contrato.ts`.) IPv4 sigue contando por dirección (una IPv4 de NAT ya comparte
  *   cupo entre quienes están detrás de ella) y IPv4 mapeada en IPv6 es IPv4.
  *
  * Reglas, en el orden en que se aplican a una dirección NUEVA (las ya conocidas
@@ -202,20 +209,38 @@ export function prefijoDe(clave: string): string | null {
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/u.exec(clave);
   if (v4) return `4:${v4[1]}.${v4[2]}.${v4[3]}`;
   if (!clave.includes(':')) return null;
-  const mapeada = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/iu.exec(clave);
-  if (mapeada) return `4:${mapeada[1]}.${mapeada[2]}.${mapeada[3]}`;
-  const mitades = clave.toLowerCase().split('::');
+  let texto = clave.toLowerCase();
+  /*
+   * Una cola IPv4 punteada (`::ffff:1.2.3.4`, `2001:db8:1:2::1.2.3.4`) son los
+   * dos últimos grupos de 16 bits: se convierte antes de calcular nada, para que
+   * ni la forma punteada ni la hexadecimal escapen a la regla del /64.
+   */
+  const cola = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(texto);
+  if (cola) {
+    const octetos = [cola[2], cola[3], cola[4], cola[5]].map(Number);
+    if (octetos.some((octeto) => octeto > 255)) return null;
+    const [a = 0, b = 0, c = 0, d = 0] = octetos;
+    texto = `${cola[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const mitades = texto.split('::');
   if (mitades.length > 2) return null;
-  const grupos = (texto: string | undefined): string[] => (texto ? texto.split(':') : []);
+  const grupos = (parte: string | undefined): string[] => (parte ? parte.split(':') : []);
   const izquierda = grupos(mitades[0]);
   const derecha = grupos(mitades[1]);
   const total = izquierda.length + derecha.length;
   if (mitades.length === 1 ? total !== 8 : total > 7) return null;
   const completa = [...izquierda, ...Array<string>(8 - total).fill('0'), ...derecha];
   if (!completa.every((grupo) => /^[0-9a-f]{1,4}$/u.test(grupo))) return null;
-  return `6:${completa
+  const valores = completa.map((grupo) => Number.parseInt(grupo, 16));
+  // IPv4 mapeada (`::ffff:a.b.c.d`, escrita punteada o en hexadecimal: `::ffff:6401:1`): es la IPv4.
+  if (valores.slice(0, 5).every((valor) => valor === 0) && valores[5] === 0xffff) {
+    const alto = valores[6] ?? 0;
+    const bajo = valores[7] ?? 0;
+    return `4:${alto >> 8}.${alto & 255}.${bajo >> 8}`;
+  }
+  return `6:${valores
     .slice(0, 4)
-    .map((grupo) => Number.parseInt(grupo, 16).toString(16))
+    .map((valor) => valor.toString(16))
     .join(':')}`;
 }
 

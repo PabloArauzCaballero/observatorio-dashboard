@@ -209,7 +209,10 @@ test('ADMIN_HOST sin ADMIN_PUBLIC_ORIGIN avisa', () => {
 test('SITE_ORIGIN con el host del portal (ADMIN_HOST o ADMIN_PUBLIC_ORIGIN): error, los enlaces de cliente saldrían al portal', () => {
   const casos = [
     ['mismo host que ADMIN_HOST', { SITE_ORIGIN: 'https://portal.ejemplo.com', ADMIN_HOST: 'portal.ejemplo.com' }],
-    ['ADMIN_HOST con puerto y mayúsculas', { SITE_ORIGIN: 'https://Portal.Ejemplo.com', ADMIN_HOST: 'portal.ejemplo.com:8443' }],
+    ['ADMIN_HOST sin puerto (el portal vale para cualquiera) y mayúsculas', { SITE_ORIGIN: 'https://Portal.Ejemplo.com:8443', ADMIN_HOST: 'portal.ejemplo.com' }],
+    ['ADMIN_HOST con el mismo puerto y mayúsculas', { SITE_ORIGIN: 'https://Portal.Ejemplo.com:8443', ADMIN_HOST: 'portal.ejemplo.com:8443' }],
+    ['puerto de omisión del esquema (443) en ADMIN_PUBLIC_ORIGIN', { SITE_ORIGIN: 'https://portal.ejemplo.com', ADMIN_PUBLIC_ORIGIN: 'https://portal.ejemplo.com:443' }],
+    ['IP con el mismo puerto en sitio y portal', { SITE_ORIGIN: 'http://203.0.113.9:3050', ADMIN_HOST: '203.0.113.9:3050' }],
     ['mismo host que ADMIN_PUBLIC_ORIGIN', { SITE_ORIGIN: 'https://portal.ejemplo.com', ADMIN_PUBLIC_ORIGIN: 'https://portal.ejemplo.com' }],
     ['el respaldo NEXT_PUBLIC_SITE_URL', { SITE_ORIGIN: undefined, NEXT_PUBLIC_SITE_URL: 'https://portal.ejemplo.com', ADMIN_HOST: 'portal.ejemplo.com' }],
   ];
@@ -225,6 +228,21 @@ test('SITE_ORIGIN con el host del portal (ADMIN_HOST o ADMIN_PUBLIC_ORIGIN): err
   assert.ok(!ids(distinto).includes('origin-is-portal'));
   assert.ok(!ids({ ...completa, SITE_ORIGIN: 'https://portal-ejemplo.com', ADMIN_HOST: 'portal.ejemplo.com' }).includes('origin-is-portal'));
   assert.ok(!ids({ ADMIN_HOST: 'portal.ejemplo.com', ADMIN_PUBLIC_ORIGIN: 'https://portal.ejemplo.com' }).includes('origin-is-portal'));
+});
+
+test('origin-is-portal compara host Y puerto: la misma IP con puertos distintos son dos servicios y no es error', () => {
+  const sinError = [
+    ['sitio :3050 y portal :3051 en la misma IP', { SITE_ORIGIN: 'http://203.0.113.9:3050', ADMIN_HOST: '203.0.113.9:3051', ADMIN_PUBLIC_ORIGIN: 'http://203.0.113.9:3051' }],
+    ['solo ADMIN_PUBLIC_ORIGIN con otro puerto', { SITE_ORIGIN: 'http://203.0.113.9:3050', ADMIN_PUBLIC_ORIGIN: 'http://203.0.113.9:3051' }],
+    ['sitio https (443) y portal https en :8443', { SITE_ORIGIN: 'https://portal.ejemplo.com', ADMIN_HOST: 'portal.ejemplo.com:8443' }],
+    ['sitio http (80) y portal http en :3051', { SITE_ORIGIN: 'http://203.0.113.9', ADMIN_PUBLIC_ORIGIN: 'http://203.0.113.9:3051' }],
+  ];
+  for (const [nombre, extra] of sinError) {
+    assert.ok(!ids({ ...completa, ...extra }).includes('origin-is-portal'), nombre);
+  }
+  // Y sigue siendo error cuando de verdad coinciden: ADMIN_PUBLIC_ORIGIN igual al sitio, sin ADMIN_HOST.
+  const igual = ids({ ...completa, SITE_ORIGIN: 'http://203.0.113.9:3050', ADMIN_PUBLIC_ORIGIN: 'http://203.0.113.9:3050' });
+  assert.ok(igual.includes('origin-is-portal'));
 });
 
 test('ningún mensaje contiene el valor de una variable', () => {
