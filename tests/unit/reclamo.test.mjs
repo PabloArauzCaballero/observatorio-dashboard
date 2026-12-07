@@ -763,7 +763,7 @@ test('el enlace al reclamo usa el resolvedor de origen: portal, luego sitio, y n
   );
   assert.equal(enlaceDeReclamo({ NODE_ENV: 'production', ADMIN_HOST: 'portal.ejemplo.bo' }, id), `https://portal.ejemplo.bo/admin/clientes?reclamo=${id}`);
   assert.equal(enlaceDeReclamo({ NODE_ENV: 'production', SITE_ORIGIN: 'https://test.datosbolivia.com' }, id), `https://test.datosbolivia.com/admin/clientes?reclamo=${id}`);
-  assert.equal(enlaceDeReclamo({ NODE_ENV: 'production' }, id), `https://datosbolivia.com/admin/clientes?reclamo=${id}`, 'producción sin variables: el origen por omisión es el real');
+  assert.equal(enlaceDeReclamo({ NODE_ENV: 'production' }, id), null, 'producción sin SITE_ORIGIN: el origen falla cerrado (F3-27) y no se emite ningún enlace');
   // Un test (NODE_ENV=production pero con etiqueta) sin SITE_ORIGIN NO emite el enlace: apuntaría a producción.
   assert.equal(enlaceDeReclamo({ NODE_ENV: 'production', ADMIN_ENVIRONMENT_LABEL: 'test' }, id), null);
   assert.equal(enlaceDeReclamo({ NODE_ENV: 'development' }, id), null);
