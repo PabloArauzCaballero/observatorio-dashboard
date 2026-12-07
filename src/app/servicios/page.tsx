@@ -188,8 +188,9 @@ export default async function ServiciosPage({
           </div>
           <p className={styles.notaTabla}>
             Las descargas con plan se hacen con la sesión de Mi cuenta iniciada. «Selección completa» es todo lo que
-            el filtro elegido devuelve, sin el recorte del plan gratis; algunos conjuntos (Prensa, Hechos relevantes)
-            tienen un techo técnico propio, y el archivo JSON lo declara como «truncado» cuando lo alcanza.
+            el filtro elegido devuelve, sin el recorte del plan gratis; cada conjunto conserva su techo técnico: Prensa
+            60.000 filas, Hechos relevantes de empresas 5.000, factores externos 20.000 puntos, noticias de empresas
+            10.000 y el mapa de lugares 60.000. El archivo JSON lo declara como «truncado» cuando lo alcanza.
           </p>
         </section>
 
