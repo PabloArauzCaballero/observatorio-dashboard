@@ -18,7 +18,16 @@ import { aCsv, nombreDeArchivo, type Dataset } from '@/lib/export/datos';
 import { entregar, fechaLarga, hoyEnLaPaz, TIPO } from '@/lib/export/entrega';
 import { leerTablas } from '@/lib/export/tablas';
 import { aXlsx } from '@/lib/export/xlsx';
-import { cutOrder, freeCut, freeCutNote } from '@/lib/plans';
+import { usePlanDeDescarga } from '@/components/ui/use-plan-de-descarga';
+import { almacenDePlan } from '@/lib/descargas-plan-cliente';
+import {
+  cortarPorPlan,
+  etiquetaDeRuta,
+  mensajeDeRechazo,
+  nombreLegible,
+  textoDeFormato,
+  type PoliticaDeDescarga,
+} from '@/lib/descargas-plan';
 
 /** Lo que un panel pone a disposición de quien baja sus datos. */
 export type DatosDePanel = DatosDeFigura;
@@ -98,6 +107,8 @@ export function DownloadMenu({
   const lista = useRef<HTMLDivElement>(null);
   const [lugar, setLugar] = useState<CSSProperties | null>(null);
   const menuId = useId();
+  // Una sola llamada para todos los menús de la página; ver `descargas-plan-cliente`.
+  const politica = usePlanDeDescarga();
 
   const cerrar = useCallback((devolverFoco: boolean) => {
     setAbierto(false);
@@ -187,12 +198,14 @@ export function DownloadMenu({
   };
 
   /*
-   * Sin un plan, quinientas filas por figura. El aviso viaja en la columna de
-   * la fuente del CSV y en la nota del Excel: el archivo se explica solo.
+   * El tope por figura lo pone el plan del lector (`descargas-plan.ts`): sin
+   * plan, quinientas filas; con él, lo que su plan declare. El aviso viaja en
+   * la columna de la fuente del CSV y en la nota del Excel: el archivo se
+   * explica solo.
    */
-  const comoDataset = (figura: DatosDeFigura): Dataset => {
-    const corte = freeCut(figura.filas, cutOrder(figura.filas));
-    const aviso = corte.recortado ? freeCutNote(corte.total) : null;
+  const comoDataset = (figura: DatosDeFigura, plan: PoliticaDeDescarga): Dataset => {
+    const corte = cortarPorPlan(figura.filas, plan);
+    const aviso = corte.nota;
     return {
       id,
       titulo: figura.etiqueta ? `${titulo} · ${figura.etiqueta}` : titulo,
@@ -244,13 +257,19 @@ export function DownloadMenu({
         const figura = conjuntos[accion.indice];
         if (!figura) return;
         const nombre = figura.etiqueta ? `${id}-${figura.etiqueta}` : id;
+        // Con el plan ya confirmado: si la respuesta aún no llegó, se espera antes de recortar.
+        const plan = await almacenDePlan().obtener();
         entregar(
-          new Blob([aCsv(comoDataset(figura), hoy)], { type: TIPO.csv }),
+          new Blob([aCsv(comoDataset(figura, plan), hoy)], { type: TIPO.csv }),
           nombreDeArchivo(nombre, hoy, 'csv'),
           'panel-csv',
         );
       } else {
-        const bytes = aXlsx(conjuntos.map(comoDataset), { consultado: hoy });
+        const plan = await almacenDePlan().obtener();
+        const bytes = aXlsx(
+          conjuntos.map((figura) => comoDataset(figura, plan)),
+          { consultado: hoy },
+        );
         entregar(
           new Blob([bytes as BlobPart], { type: TIPO.xlsx }),
           nombreDeArchivo(id, hoy, 'xlsx'),
@@ -272,6 +291,46 @@ export function DownloadMenu({
     }
   };
 
+  /*
+   * Las descargas del servidor se piden con `fetch` y no con una navegación: si
+   * la ruta rechaza el pedido (el límite de descargas, un plan, una selección
+   * demasiado grande), el lector lee una frase aquí en vez de recibir un
+   * «archivo» que es el JSON del error. Con clic modificado o sin JavaScript el
+   * enlace sigue funcionando como siempre.
+   */
+  const ejecutarExtra = async (descarga: { etiqueta: string; href: string }) => {
+    setAviso(null);
+    setOcupado(`extra-${descarga.href}`);
+    try {
+      const respuesta = await fetch(descarga.href, { credentials: 'same-origin' });
+      if (!respuesta.ok) {
+        const texto = await respuesta.text().catch(() => '');
+        let cuerpo: unknown = texto;
+        try {
+          cuerpo = JSON.parse(texto);
+        } catch {
+          // Texto plano: se usa tal cual.
+        }
+        const espera = Number.parseInt(respuesta.headers.get('retry-after') ?? '', 10);
+        setAviso(mensajeDeRechazo(respuesta.status, cuerpo, Number.isFinite(espera) ? espera : null));
+        return;
+      }
+      const blob = await respuesta.blob();
+      const disposicion = respuesta.headers.get('content-disposition') ?? '';
+      const nombre =
+        /filename\*?=(?:UTF-8'')?"?([^";]+)"?/iu.exec(disposicion)?.[1] ??
+        descarga.href.split('?')[0]?.split('/').pop() ??
+        'datosbolivia';
+      entregar(blob, nombreLegible(nombre), 'panel-extra');
+      cerrar(true);
+    } catch (error) {
+      console.error('Descarga del servidor', descarga.href, error);
+      setAviso('No se pudo preparar el archivo. Intentar de nuevo en unos minutos.');
+    } finally {
+      setOcupado(null);
+    }
+  };
+
   const item = (accion: Accion, etiqueta: string, nota: string) => (
     <button
       key={clave(accion)}
@@ -282,7 +341,9 @@ export function DownloadMenu({
       onClick={() => void ejecutar(accion)}
     >
       <span>{ocupado === clave(accion) ? 'Preparando…' : etiqueta}</span>
-      <span className="menu-item-note">{nota}</span>
+      <span className="menu-item-note" style={{ maxWidth: '17rem', textAlign: 'right' }}>
+        {nota}
+      </span>
     </button>
   );
 
@@ -316,8 +377,10 @@ export function DownloadMenu({
             >
               {conImagen ? (
                 <>
-                  {item({ tipo: 'png' }, 'Imagen', 'PNG')}
-                  {conImagenPropia ? null : item({ tipo: 'svg' }, 'Imagen vectorial', 'SVG')}
+                  {item({ tipo: 'png' }, 'Imagen', textoDeFormato(politica, 'png'))}
+                  {conImagenPropia
+                    ? null
+                    : item({ tipo: 'svg' }, 'Imagen vectorial', textoDeFormato(politica, 'svg'))}
                 </>
               ) : null}
               {conjuntos.length > 0 ? (
@@ -325,17 +388,17 @@ export function DownloadMenu({
                   {item(
                     { tipo: 'xlsx' },
                     varias ? `Datos para Excel (${conjuntos.length} hojas)` : 'Datos para Excel',
-                    'XLSX',
+                    textoDeFormato(politica, 'xlsx'),
                   )}
                   {varias
                     ? conjuntos.map((figura, indice) =>
                         item(
                           { tipo: 'csv', indice },
                           `Datos · ${figura.etiqueta ?? `figura ${indice + 1}`}`,
-                          'CSV',
+                          textoDeFormato(politica, 'csv'),
                         ),
                       )
-                    : item({ tipo: 'csv', indice: 0 }, 'Datos', 'CSV')}
+                    : item({ tipo: 'csv', indice: 0 }, 'Datos', textoDeFormato(politica, 'csv'))}
                 </>
               ) : null}
               {(extra ?? []).map((descarga) => (
@@ -345,10 +408,21 @@ export function DownloadMenu({
                   className="menu-item"
                   href={descarga.href}
                   download
-                  onClick={() => cerrar(false)}
+                  aria-disabled={ocupado !== null}
+                  onClick={(evento) => {
+                    // Clic con modificador (otra pestaña, guardar como…): el navegador lo resuelve solo.
+                    if (evento.button !== 0 || evento.metaKey || evento.ctrlKey || evento.shiftKey || evento.altKey) {
+                      cerrar(false);
+                      return;
+                    }
+                    evento.preventDefault();
+                    if (ocupado === null) void ejecutarExtra(descarga);
+                  }}
                 >
-                  <span>{descarga.etiqueta}</span>
-                  <span className="menu-item-note">{descarga.nota ?? ''}</span>
+                  <span>{ocupado === `extra-${descarga.href}` ? 'Preparando…' : descarga.etiqueta}</span>
+                  <span className="menu-item-note" style={{ maxWidth: '17rem', textAlign: 'right' }}>
+                    {[descarga.nota, etiquetaDeRuta(politica, descarga.href)].filter(Boolean).join(' · ')}
+                  </span>
                 </a>
               ))}
               {item({ tipo: 'enlace' }, 'Copiar enlace al panel', '')}
