@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
  * la verdad sobre cuántas filas se lleva.
  *
  * Liviano a propósito: sin cookie de `/cuenta` responde «gratis» sin tocar el
- * núcleo, y con ella el plan sale de la memoria de sesenta segundos de
+ * núcleo, y con ella el plan sale de la memoria de cinco segundos (`ACCOUNT_FRESH_MS`) de
  * `freshAccount`. Solo devuelve el código del plan: ni correo, ni cuenta, ni
  * vigencia. El navegador lo pide una vez por página (ver `descargas-plan-cliente`)
  * y nunca se guarda en una caché compartida, porque cambia con la cookie.
