@@ -234,6 +234,11 @@ test('con cuenta no viaja el origen; sin cuenta sí, y siempre hay ancla', () =>
 
 const sinLimite = () => ({ ok: true, retryAfter: 0 });
 const respuestaOk = (claim) => ({ ok: true, body: { data: { claim }, meta: {} } });
+const CAMPOS_PUBLICOS = [
+  'billingPeriod', 'claimId', 'claimedAt', 'listPriceBob', 'operationNumberTail', 'orderCode',
+  'paidAt', 'planCode', 'rejectionReason', 'resolvedAt', 'status',
+];
+
 const reclamoBase = {
   claimId: 'c0ffee00-1111-4222-8333-444455556666',
   orderCode: CODIGO_PEDIDO,
@@ -466,12 +471,56 @@ test('el 409 se muestra con mensaje fijo, sin usar su cuerpo, y el estado se pid
   assert.deepEqual(d.llamadas.consultar[0], { codigo: CODIGO_PEDIDO, accountId: null, serviceInquiryId: PEDIDO_ID });
 });
 
+test('el GET y el 409 pasan el reclamo por la misma lista blanca y borran el motivo del rechazo al anónimo', async () => {
+  const rechazado = {
+    ...reclamoBase, status: 'REJECTED', rejectionReason: 'No hay ese pago en la app', resolvedAt: '2026-12-06T16:00:00Z',
+    duplicate: { isDuplicate: true }, operationKey: '123456789012', operatorNote: 'nota interna',
+  };
+  const conConsulta = (extra = {}) => dobles({
+    consultar: async () => respuestaOk(rechazado),
+    radicar: async () => ({ ok: false, status: 409, code: 'CONFLICT', message: 'x', details: { reason: 'CLAIM_ALREADY_OPEN' } }),
+    ...extra,
+  });
+  // GET sin cuenta: lista blanca y sin motivo.
+  const get = await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '198.51.100.23', cliente: null }, conConsulta().deps);
+  assert.deepEqual(get.body.claim, { ...reclamoBase, status: 'REJECTED', rejectionReason: null, resolvedAt: '2026-12-06T16:00:00Z' });
+  // 409 sin cuenta (el operador rechazó entre el 409 y la consulta): el mismo resultado, sin el motivo ni lo interno.
+  const conflicto = await servicio.radicarReclamo({ cuerpo: cuerpoValido, ip: '198.51.100.23', cliente: null }, conConsulta().deps);
+  assert.equal(conflicto.status, 409);
+  assert.deepEqual(conflicto.body.claim, get.body.claim);
+  const enBruto = JSON.stringify(conflicto.body);
+  for (const filtrado of ['No hay ese pago en la app', 'duplicate', 'operationKey', 'nota interna']) assert.ok(!enBruto.includes(filtrado), filtrado);
+  // El titular (con cuenta) ve el motivo, también en el 409, y tampoco ve lo interno.
+  const deTitular = (extra = {}) => dobles({
+    buscarPedido: async () => ({ ok: true, valor: { serviceInquiryId: PEDIDO_ID, planCode: 'profesional' } }),
+    cuentaDelPedido: async () => ({ ok: true, valor: CUENTA_ID }),
+    consultar: async () => respuestaOk(rechazado),
+    radicar: async () => ({ ok: false, status: 409, code: 'CONFLICT', message: 'x', details: { reason: 'CLAIM_ALREADY_OPEN' } }),
+    ...extra,
+  });
+  const titularGet = await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '198.51.100.23', cliente }, deTitular().deps);
+  assert.equal(titularGet.body.claim.rejectionReason, 'No hay ese pago en la app');
+  assert.deepEqual(Object.keys(titularGet.body.claim).sort(), CAMPOS_PUBLICOS);
+  const titularConflicto = await servicio.radicarReclamo({ cuerpo: cuerpoValido, ip: '198.51.100.23', cliente }, deTitular().deps);
+  assert.equal(titularConflicto.status, 409);
+  assert.equal(titularConflicto.body.claim.rejectionReason, 'No hay ese pago en la app');
+  assert.deepEqual(Object.keys(titularConflicto.body.claim).sort(), CAMPOS_PUBLICOS);
+});
+
 test('al cliente nunca se le dice si un número de operación ya lo usó otro', async () => {
-  const conDuplicado = { ...reclamoBase, duplicate: { isDuplicate: true, ofPaymentId: 'p1' }, operationKey: '123456789012' };
+  const conDuplicado = { ...reclamoBase, duplicate: { isDuplicate: true, ofPaymentId: 'p1' }, operationKey: '123456789012', resolvedBy: 'operador-7', subscriberAccountId: 'otra-cuenta' };
   const d = dobles({ radicar: async () => respuestaOk(conDuplicado) });
-  // Lo que sale es el reclamo público del núcleo; el servicio no agrega nada sobre duplicados.
+  // Aunque el núcleo mande de más, al navegador salen SOLO los once campos públicos.
   const salida = await servicio.radicarReclamo({ cuerpo: cuerpoValido, ip: '198.51.100.23', cliente: null }, d.deps);
   assert.equal(salida.status, 201);
+  assert.deepEqual(salida.body, { claim: reclamoBase }, 'el cuerpo de salida es exactamente el reclamo público');
+  assert.deepEqual(Object.keys(salida.body.claim).sort(), CAMPOS_PUBLICOS);
+  const enBruto = JSON.stringify(salida.body);
+  for (const filtrado of ['duplicate', 'isDuplicate', 'operationKey', '123456789012', 'resolvedBy', 'operador-7', 'subscriberAccountId', 'otra-cuenta']) {
+    assert.ok(!enBruto.includes(filtrado), `no debe salir ${filtrado} al navegador`);
+  }
+  // Lo que se guarda para el correo del operador no se recorta (es del servidor, no del navegador).
+  assert.equal(salida.nuevo.claim.operationKey, '123456789012');
   for (const fuente of ['reclamo-servicio.ts', 'reclamo-puro.ts']) {
     const codigo = readFileSync(new URL(`../../src/lib/cuenta/${fuente}`, import.meta.url), 'utf8');
     // `duplicate` solo se lee en la cola del operador (marcasDeReclamo), nunca en lo que va al cliente.
@@ -1027,6 +1076,25 @@ test('ÍNDICE: mil códigos distintos cuestan UNA lectura de la tabla, no mil', 
   const conocido = await instancia.buscar(cobro.orderCode(filas[1_234].id).toLowerCase());
   assert.deepEqual(conocido, { ok: true, valor: { serviceInquiryId: filas[1_234].id, planCode: 'analista' } });
   assert.equal(estado.lecturas.length, 1);
+});
+
+test('ÍNDICE: el código de cada fila se calcula UNA sola vez al agregarla (no dos)', async () => {
+  // Un identificador que cuenta cuántas veces se lo recorre: orderCode lee `length` y `charCodeAt` de cada carácter.
+  const lecturasDe = [];
+  const idEspia = (n) => {
+    const texto = `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const cuenta = { charCodeAt: 0 };
+    lecturasDe.push(cuenta);
+    return { length: texto.length, charCodeAt: (i) => { cuenta.charCodeAt += 1; return texto.charCodeAt(i); }, texto };
+  };
+  const filas = Array.from({ length: 200 }, (_, i) => {
+    const id = idEspia(i);
+    return { id, planCode: 'analista', creadoEn: new Date(Date.UTC(2026, 11, 6, 12, i % 59)) };
+  });
+  const { instancia } = indiceDePrueba(filas);
+  assert.equal((await instancia.buscar('DB-ZZZZ-ZZZZ')).ok, true);
+  assert.equal(instancia.estado().pedidos, 200);
+  for (const cuenta of lecturasDe) assert.equal(cuenta.charCodeAt, 36, 'cada identificador se recorre una sola vez');
 });
 
 test('ÍNDICE: un pedido nuevo aparece en segundos y solo se leen los pedidos nuevos (con solape), no la tabla', async () => {

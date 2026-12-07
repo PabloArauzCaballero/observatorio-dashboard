@@ -56,6 +56,29 @@ export interface ReclamoPublico {
   rejectionReason: string | null;
 }
 
+/**
+ * Lo que el navegador recibe de un reclamo: SOLO los once campos de `ReclamoPublico`,
+ * copiados uno a uno (lista blanca). Lo que el núcleo agregue mañana a su respuesta
+ * (marcas de duplicado, claves de operación, quién resolvió) no llega al cliente por
+ * descuido. El motivo del rechazo solo sale con `conMotivo` (quien tiene la cuenta);
+ * al anónimo, que se identifica con el código del pedido, se le borra siempre.
+ */
+export function reclamoParaElNavegador(claim: ReclamoPublico, conMotivo: boolean): ReclamoPublico {
+  return {
+    claimId: claim.claimId,
+    orderCode: claim.orderCode,
+    status: claim.status,
+    planCode: claim.planCode,
+    billingPeriod: claim.billingPeriod,
+    listPriceBob: claim.listPriceBob,
+    operationNumberTail: claim.operationNumberTail,
+    paidAt: claim.paidAt ?? null,
+    claimedAt: claim.claimedAt,
+    resolvedAt: claim.resolvedAt ?? null,
+    rejectionReason: conMotivo ? (claim.rejectionReason ?? null) : null,
+  };
+}
+
 /** El reclamo de la cola del operador (`GET /admin/subscriptions/claims`). */
 export interface ReclamoAdmin extends ReclamoPublico {
   operationNumber: string;

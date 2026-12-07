@@ -8,6 +8,7 @@ import {
   normalizarCodigo,
   origenCanonico,
   planAdmiteAviso,
+  reclamoParaElNavegador,
   reclamoRefusal,
   validarFecha,
   validarOperacion,
@@ -195,7 +196,9 @@ export async function radicarReclamo(entrada: EntradaDeReclamo, deps: ReclamoDep
     if (rechazo.code === 'CLAIM_ALREADY_OPEN') {
       // Mensaje fijo: no se usa el cuerpo del 409 (el núcleo lo manda pelado salvo a su dueño). El estado se consulta por GET con la misma compuerta.
       const actual = await deps.consultar(codigo, { accountId, serviceInquiryId: accountId ? null : serviceInquiryId });
-      const claim = actual.ok ? (actual.body.data?.claim ?? null) : null;
+      // Pasa por la misma proyección que el GET: lista blanca y, sin cuenta, sin el motivo del rechazo (un operador puede rechazar entre el 409 y esta consulta).
+      const previo = actual.ok ? (actual.body.data?.claim ?? null) : null;
+      const claim = previo ? reclamoParaElNavegador(previo, accountId !== null) : null;
       return error(409, rechazo.code, rechazo.message, { body: { claim } });
     }
     console.error('[reclamo] el núcleo rechazó el aviso', resultado.status, resultado.code);
@@ -208,7 +211,8 @@ export async function radicarReclamo(entrada: EntradaDeReclamo, deps: ReclamoDep
   if (!claim) return error(503, 'CORE_UNAVAILABLE', 'No se pudo registrar el aviso en este momento. Volver a intentar en unos minutos.');
   return {
     status: 201,
-    body: { claim },
+    // Al navegador, solo los campos públicos; `nuevo.claim` (para el correo del operador) conserva lo que mandó el núcleo.
+    body: { claim: reclamoParaElNavegador(claim, accountId !== null) },
     nuevo: {
       claim,
       operacion: operacion.valor,
@@ -254,8 +258,8 @@ export async function estadoDelReclamo(
   if (!resultado.ok) return sinAviso;
   const claim = resultado.body.data?.claim ?? null;
   if (!claim) return sinAviso;
-  // Sin la cuenta, el motivo del rechazo no sale de aquí.
-  return { status: 200, body: { claim: acceso.accountId ? claim : { ...claim, rejectionReason: null } } };
+  // Solo los campos públicos y, sin la cuenta, sin el motivo del rechazo.
+  return { status: 200, body: { claim: reclamoParaElNavegador(claim, acceso.accountId !== null) } };
 }
 
 /**
