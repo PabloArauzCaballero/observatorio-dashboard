@@ -169,8 +169,10 @@ export function tamanoLegible(bytes: number): string {
 
 /**
  * La versión que se muestra junto a las descargas: la del OpenAPI y, si el
- * despliegue la declara (`SOURCE_COMMIT`, que Coolify pone al construir), la
- * compilación. Sin ella no se inventa nada: se muestra solo la versión.
+ * despliegue la declara, la compilación. `SOURCE_COMMIT` llega como `ARG` del
+ * Dockerfile (Coolify lo pasa al construir) y se lee en el build, porque la
+ * página que lo muestra se prerenderiza allí. Sin él no se inventa nada: se
+ * muestra solo la versión.
  */
 export function etiquetaDeVersion(version: string, commit?: string | null): string {
   const corto = commit && /^[0-9a-f]{7,40}$/iu.test(commit) ? commit.slice(0, 7).toLowerCase() : null;

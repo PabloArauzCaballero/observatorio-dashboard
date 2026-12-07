@@ -34,8 +34,10 @@ export async function GET(request: Request): Promise<Response> {
       'Cache-Control': 'no-store', 'X-Total-Count': String(page.total),
       ...(note && cut ? { 'X-Plan-Limit': String(cut.tope) } : {}),
     } });
+    // `plan_gratuito` conserva su nombre por compatibilidad con /api/export; `plan` dice qué plan aplicó el corte.
     const body = format === 'json' && cut ? { ...page, articles: cut.filas, ...(note && cut ? { plan_gratuito: { tope: cut.tope, plan: descarga?.politica.plan, aviso: note } } : {}) } : page;
-    return jsonResponse(request, body, { headers: { 'Cache-Control': 'private, max-age=60',
+    // La descarga JSON depende del plan del lector: nada de caché del navegador (quien se suscribe un minuto después recibiría el recorte). La vista de la página sí se guarda.
+    return jsonResponse(request, body, { headers: { 'Cache-Control': format === 'json' ? 'no-store' : 'private, max-age=60',
       ...(format === 'json' ? { 'Content-Disposition': 'attachment; filename="noticias-abi.json"' } : {}) } });
   } catch (error) {
     if (error instanceof Error && error.message === 'ABI_EXPORT_TOO_LARGE')

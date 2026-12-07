@@ -26,6 +26,11 @@ export interface AlmacenDePlan {
   /** Espera la respuesta (una sola llamada compartida) y devuelve la política. */
   obtener: () => Promise<PoliticaDeDescarga>;
   suscribir: (aviso: () => void) => () => void;
+  /**
+   * Olvida lo sabido: la sesión cambió (se ingresó o se salió) y el plan de antes ya no es el de
+   * quien mira. Una respuesta que estaba en vuelo se descarta; la próxima consulta vuelve a preguntar.
+   */
+  invalidar: () => void;
   /** Cuántas llamadas hizo; para las pruebas. */
   llamadas: () => number;
 }
@@ -45,12 +50,15 @@ export function crearAlmacenDePlan(
   let fallidoEn = 0;
   let enCurso: Promise<PoliticaDeDescarga> | null = null;
   let llamadas = 0;
+  /** Sube cada vez que la sesión cambia; una respuesta de una generación anterior no vale. */
+  let generacion = 0;
   const avisos = new Set<() => void>();
 
   const politica = (): PoliticaDeDescarga => politicaDeDescarga(plan);
 
   const preguntar = (): Promise<PoliticaDeDescarga> => {
     llamadas += 1;
+    const mia = generacion;
     const tarea = (async () => {
       // Siempre asíncrono: `enCurso` se asigna antes de que el `finally` lo limpie.
       await null;
@@ -62,16 +70,23 @@ export function crearAlmacenDePlan(
             : { credentials: 'same-origin' },
         );
         if (!respuesta.ok) throw new Error('plan no disponible');
-        plan = planDeLaRespuesta(await respuesta.json());
-        sabidoEn = ahora();
-        fallidoEn = 0;
+        const llegado = planDeLaRespuesta(await respuesta.json());
+        if (mia === generacion) {
+          plan = llegado;
+          sabidoEn = ahora();
+          fallidoEn = 0;
+        }
       } catch {
         // Sin saberlo se muestra y se recorta como gratis; el servidor decide de verdad al entregar.
-        if (plan === null) plan = 'gratis';
-        fallidoEn = ahora();
+        if (mia === generacion) {
+          if (plan === null) plan = 'gratis';
+          fallidoEn = ahora();
+        }
       } finally {
-        enCurso = null;
+        if (mia === generacion) enCurso = null;
       }
+      // La sesión cambió mientras esperaba: lo que llegó es de la sesión de antes; se pregunta de nuevo.
+      if (mia !== generacion) return obtener();
       for (const aviso of avisos) aviso();
       return politica();
     })();
@@ -88,6 +103,15 @@ export function crearAlmacenDePlan(
     return preguntar();
   };
 
+  const invalidar = (): void => {
+    generacion += 1;
+    plan = null;
+    sabidoEn = 0;
+    fallidoEn = 0;
+    enCurso = null;
+    for (const aviso of avisos) aviso();
+  };
+
   return {
     leer: () => plan,
     politica,
@@ -96,6 +120,7 @@ export function crearAlmacenDePlan(
       avisos.add(aviso);
       return () => void avisos.delete(aviso);
     },
+    invalidar,
     llamadas: () => llamadas,
   };
 }

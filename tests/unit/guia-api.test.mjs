@@ -303,6 +303,19 @@ test('la versión sale del OpenAPI y la compilación solo si el despliegue la de
   assert.doesNotMatch(read('src/lib/api-v1/guia.ts'), /new Date\(|Date\.now\(/u);
 });
 
+test('la compilación que muestra la página llega del Dockerfile: ARG y ENV de SOURCE_COMMIT antes del build', () => {
+  // La página se prerenderiza en `npm run build`: lo que no esté declarado ahí, la guía no lo ve (era código muerto).
+  const dockerfile = read('Dockerfile');
+  const arg = dockerfile.search(/^ARG SOURCE_COMMIT=""\s*$/mu);
+  const env = dockerfile.search(/^ENV SOURCE_COMMIT=\$SOURCE_COMMIT\s*$/mu);
+  const build = dockerfile.search(/npm run build/u);
+  assert.ok(arg >= 0 && env > arg && build > env, 'ARG, ENV y luego el build');
+  // Vacío o con basura, la etiqueta no inventa una compilación.
+  assert.equal(etiquetaDeVersion('1.0.0', ''), 'Versión 1.0.0');
+  assert.equal(etiquetaDeVersion('1.0.0', undefined), 'Versión 1.0.0');
+  assert.equal(etiquetaDeVersion('1.0.0', '9f2c1ab3d4e5f60718293a4b5c6d7e8f90a1b2c3'), 'Versión 1.0.0 · compilación 9f2c1ab');
+});
+
 test('tamanoLegible escribe bytes, KB y MB con coma decimal', () => {
   assert.equal(tamanoLegible(900), '900 B');
   assert.equal(tamanoLegible(2048), '2,0 KB');
@@ -464,4 +477,54 @@ test('lo que entregan las rutas es lo de la guía: Markdown idéntico, PDF váli
   assert.ok(pdf.paginas >= 8);
   const coleccion = JSON.parse(Buffer.from(respuestas['postman.json'].base64, 'base64').toString('utf8'));
   assert.deepEqual(coleccion, JSON.parse(JSON.stringify(coleccionPostman(doc))));
+});
+
+/* ----------------------------------------------- el camino de fallo -------- */
+
+const hijoFallo = spawnSync(
+  process.execPath,
+  ['--experimental-transform-types', '--no-warnings', 'tests/unit/helpers/guia-hijo-fallo.mjs'],
+  { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+);
+const fallo = hijoFallo.status === 0 ? JSON.parse(hijoFallo.stdout) : null;
+
+test('con el contrato caído, las tres rutas responden 503 en texto plano y sin caché', () => {
+  assert.equal(hijoFallo.status, 0, hijoFallo.stderr);
+  for (const ruta of ['guia.md', 'guia.pdf', 'postman.json']) {
+    const respuesta = fallo.caidas[ruta];
+    assert.equal(respuesta.status, 503, ruta);
+    assert.equal(respuesta.headers['content-type'], 'text/plain; charset=utf-8', ruta);
+    assert.equal(respuesta.headers['cache-control'], 'no-store', ruta);
+    assert.ok(!('content-disposition' in respuesta.headers), `${ruta}: un error no se baja como archivo`);
+    assert.match(respuesta.texto, /^No fue posible generar la (guía|colección)\. Intentar de nuevo en unos minutos\.\n$/u, ruta);
+    // Sin el detalle interno: ni la pila ni el mensaje del fallo.
+    assert.doesNotMatch(respuesta.texto, /contrato no disponible|Error|at /u, ruta);
+  }
+});
+
+test('un fallo al componer no se queda en la memoria: cada pedido lo intenta de nuevo y el siguiente que puede, responde', () => {
+  // Cada una de las tres rutas caídas volvió a leer el contrato (no reutilizó el fallo).
+  assert.equal(fallo.lecturasTrasLasCaidas, 3);
+  assert.equal(fallo.recuperada.status, 200);
+  assert.equal(fallo.recuperada.headers['content-type'], 'text/markdown; charset=utf-8');
+  assert.equal(fallo.recuperada.bytes, Buffer.byteLength(md, 'utf8'));
+  // Ya compuesta se queda en la memoria: ni la página ni otra ruta vuelven a leer el contrato.
+  // Tres rutas caídas + el bloque de la página caído + la composición que sí salió; la página recuperada no lee más.
+  assert.equal(fallo.lecturasTrasRecuperar, fallo.lecturasTrasLasCaidas + 1 + 1);
+  assert.equal(fallo.otraVez.status, 200, 'el PDF sale de la memoria aunque el contrato vuelva a fallar');
+  assert.equal(fallo.lecturasFinales, fallo.lecturasTrasRecuperar, 'la guía en memoria no relee el contrato');
+  assert.ok(fallo.errores >= 4, 'cada fallo queda en el registro del servidor');
+});
+
+test('el bloque «Descargar la guía» sin la guía: los cuatro enlaces salen igual, sin tamaño ni versión', () => {
+  assert.equal(fallo.paginaCaida.version, null);
+  assert.deepEqual(fallo.paginaCaida.descargas.map((descarga) => descarga.id), ['pdf', 'markdown', 'openapi', 'postman']);
+  for (const descarga of fallo.paginaCaida.descargas) {
+    assert.equal(descarga.tamano, null, descarga.id);
+    assert.match(descarga.ruta, /^\//u, descarga.id);
+    assert.ok(descarga.archivo && descarga.formato, descarga.id);
+  }
+  // Recuperada, la misma página ya trae versión y tamaños.
+  assert.equal(fallo.paginaRecuperada.version, 'Versión 1.0.0');
+  for (const descarga of fallo.paginaRecuperada.descargas) assert.match(descarga.tamano, /^\d+(,\d)? (B|KB|MB)$/u, descarga.id);
 });

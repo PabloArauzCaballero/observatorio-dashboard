@@ -387,9 +387,8 @@ export function PaymentForm({
   const comparison = parsed.ok ? cotejarMonto(parsed.value, list) : null;
   const differs = comparison === 'distinto' || coreList !== null;
   const listForText = coreList ?? list?.monto ?? null;
-  // Anular un pago libera su número de operación: solo cuentan los pagos que siguen en pie.
-  const standing = known === null ? null : buildLedger(known).lines.filter((line) => line.kind === 'PAYMENT' && !line.voided).map((line) => line.item);
-  const repeated = standing !== null && referenciaRepetida(reference, standing);
+  // Anular un pago libera su número de operación (lo decide `referenciaRepetida`): solo cuentan los pagos en pie.
+  const repeated = known !== null && referenciaRepetida(reference, known);
   const planName = PLANS.find((plan) => plan.code === planCode)?.nombre ?? planCode;
   const periodWord = period === 'ANNUAL' ? 'anual' : 'mensual';
 

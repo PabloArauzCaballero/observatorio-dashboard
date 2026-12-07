@@ -151,6 +151,8 @@ test('el JSON-LD se arma de los planes que recibe y no ofrece un plan sin precio
   assert.equal(ld.itemListElement[0].item.offers[0].price, 999);
   // Un plan sin precio fijo no se ofrece: no hay oferta que anunciar.
   assert.equal(planesJsonLd('https://x.test', [{ ...porCodigo('analista'), anual: null }]).itemListElement.length, 0);
+  // Un plan «desde» (precio piso) tampoco: publicaría el piso como si fuera el precio.
+  assert.equal(planesJsonLd('https://x.test', [{ ...porCodigo('analista'), desde: true }]).itemListElement.length, 0);
 });
 
 test('el JSON-LD para <script> no deja pasar «</script>»', () => {
@@ -161,37 +163,122 @@ test('el JSON-LD para <script> no deja pasar «</script>»', () => {
 
 /* ------------------------------------------------------ páginas y textos */
 
-const PAGINAS = [
-  'src/app/servicios/page.tsx',
-  'src/components/planes-escalera.tsx',
-  'src/components/servicios-form.tsx',
-  'src/app/terminos/page.tsx',
-  'src/app/cuenta/page.tsx',
-  'src/lib/plans.ts',
-  'src/lib/cuenta/avisos-puro.ts',
-  'src/lib/cuenta/puro.ts',
-  'src/app/servicios/api/page.tsx',
-  'src/app/api/v1/openapi.json/route.ts',
-  'src/lib/api-v1/guia.ts',
-  'src/lib/api-v1/guia-fuentes.ts',
-];
+/**
+ * Todo el código de `src/`: la barrida «solo Yape» y la de «ningún precio a mano»
+ * recorren el árbol entero y no una lista de archivos que se queda atrás cuando
+ * nace un archivo nuevo. Lo que NO se mira está en las dos listas de abajo, con
+ * su motivo; una exclusión que ya no hace falta (el archivo no existe o ya no
+ * tiene lo que la justificaba) falla la prueba para que la lista no se pudra.
+ */
+const EXTENSIONES = /\.(?:tsx?|mjs|js|json|css)$/u;
+function archivosDeSrc(carpeta = 'src') {
+  return fs.readdirSync(path.join(RAIZ, carpeta), { withFileTypes: true }).flatMap((entrada) => {
+    const ruta = `${carpeta}/${entrada.name}`;
+    if (entrada.isDirectory()) return archivosDeSrc(ruta);
+    return EXTENSIONES.test(entrada.name) ? [ruta] : [];
+  });
+}
+const ARCHIVOS = archivosDeSrc();
 
-test('ninguna página escribe un precio a mano: salen de la constante', () => {
-  for (const ruta of ['src/app/servicios/page.tsx', 'src/components/planes-escalera.tsx', 'src/components/servicios-form.tsx']) {
-    const sin = leer(ruta).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-    assert.doesNotMatch(sin, /\bBs\s*\d/, `${ruta} escribe un monto en bolivianos`);
+/** `true`: el archivo entero no se mira; una expresión: se permiten las líneas que la cumplan. Cada una con su motivo. */
+const EXCLUIDOS_YAPE = new Map([
+  // Conjuntos de datos y ruido de nombres: nada de cobro.
+  ['src/data/', true], // datasets (macro, clima, automotor, personas) y no textos del sitio
+  ['src/app/globals.css', /clima-stripes/u], // «stripes» de las franjas climáticas
+  ['src/components/climate-figures.tsx', true], // ClimateStripes
+  ['src/components/climate-page.tsx', /stripe/iu], // ClimateStripes
+  // Macro, BCB y fiscal: «transferencias», «depósitos» y «efectivo» como conceptos económicos.
+  ['src/lib/bcb-titles.ts', true],
+  ['src/components/accounts-panorama.tsx', true],
+  ['src/lib/public-accounts-board.ts', true],
+  ['src/lib/institutions-board.ts', true],
+  ['src/lib/indicator-glossary.ts', true],
+  ['src/lib/tax-norms.ts', true],
+  ['src/lib/environment-board.ts', /efectivo/iu],
+  ['src/components/environment-explorer.tsx', true],
+  ['src/components/automotive-study-page.tsx', /costo efectivo/iu],
+  // Vocabularios de comercio de terceros (ventas en vivo, aduana): las formas de pago DE ELLOS, no las del sitio.
+  ['src/lib/live-commerce-board.ts', true],
+  ['src/components/trade-vocabulary.ts', true],
+  // Palabras clave y variables: «depósito» de logística, `glosa` como nombre de variable.
+  ['src/lib/place-sectors.ts', /DEPOSITO/u],
+  ['src/lib/asistente/alcance.ts', /depositos/u],
+  ['src/lib/asistente/paquetes.ts', /\bglosa\b/u],
+  // «Efectivo» en el sentido de «vigente»: estado efectivo, tema efectivo.
+  ['src/components/admin/clientes.tsx', /estado guardado, no el efectivo/u],
+  ['src/components/theme-toggle.tsx', /tema efectivo/u],
+  ['src/lib/cuenta/admin.ts', /estado efectivo/u],
+  ['src/app/admin/(private)/downloads/page.tsx', /transferencia completa/u],
+]);
+
+/** Montos en bolivianos que el sitio escribe como DATO (macro, impuestos, fletes), no como precio de un plan. */
+const EXCLUIDOS_PRECIO = new Map([
+  ['src/data/', true],
+  ['src/components/accounts-panorama.tsx', true], // gasto público y PIB
+  ['src/components/accounts-revenue.tsx', true], // cuadro de ingresos del Estado
+  ['src/lib/public-accounts-board.ts', true],
+  ['src/components/business-owners-explorer.tsx', true], // umbral del impuesto a las grandes fortunas y tipo de cambio
+  ['src/components/freight-references.tsx', true], // fletes citados de la prensa
+  ['src/lib/tax-norms.ts', true], // normas impositivas
+]);
+
+/** Las líneas de `texto` que cumplen `buscado` y que la exclusión de `ruta` no permite. */
+function lineasQue(ruta, texto, buscado, excluidos) {
+  const excepcion = [...excluidos].find(([prefijo]) => ruta === prefijo || (prefijo.endsWith('/') && ruta.startsWith(prefijo)))?.[1];
+  if (excepcion === true) return [];
+  return texto
+    .split('\n')
+    .map((linea, i) => ({ linea, numero: i + 1 }))
+    .filter(({ linea }) => buscado.test(linea) && !(excepcion instanceof RegExp && excepcion.test(linea)));
+}
+
+const sinComentarios = (texto) => texto.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+/** Cada exclusión debe seguir existiendo y seguir haciendo falta. */
+function exclusionesVigentes(excluidos, buscado, preparar = (texto) => texto) {
+  const obsoletas = [];
+  for (const [prefijo, permiso] of excluidos) {
+    const archivos = ARCHIVOS.filter((ruta) => ruta === prefijo || (prefijo.endsWith('/') && ruta.startsWith(prefijo)));
+    if (archivos.length === 0) obsoletas.push(`${prefijo}: ya no existe`);
+    else if (!archivos.some((ruta) => preparar(leer(ruta)).split('\n').some((linea) => buscado.test(linea)))) {
+      obsoletas.push(`${prefijo}: ya no tiene nada que excluir`);
+    }
+  }
+  return obsoletas;
+}
+
+const BS_CON_CIFRA = /\bBs\s*\d/u;
+const PROHIBIDO_EN_COBRO =
+  /transferencia|dep[oó]sito|cuenta bancaria|tarjeta de (?:cr[eé]dito|d[eé]bito)|stripe|paypal|efectivo|formas? de pago|PAGO_BANCO|\bglosa\b/iu;
+
+test('la barrida recorre todo src/: hay cientos de archivos y los de cobro están dentro', () => {
+  assert.ok(ARCHIVOS.length > 300, `solo ${ARCHIVOS.length} archivos`);
+  for (const ruta of ['src/app/servicios/page.tsx', 'src/lib/cobro-puro.ts', 'src/app/api/servicios/contacto/route.ts', 'src/lib/plans.ts']) {
+    assert.ok(ARCHIVOS.includes(ruta), ruta);
   }
 });
 
-/** Las notas de docs/ pueden decir que NO hay transferencia; el código y los textos del sitio no la nombran. */
-test('solo Yape: ningún texto de cobro nombra transferencia, depósito, tarjeta, Stripe, PayPal, efectivo ni formas de pago', () => {
-  const prohibido =
-    /transferencia|dep[oó]sito|cuenta bancaria|tarjeta de (?:cr[eé]dito|d[eé]bito)|stripe|paypal|efectivo|formas? de pago|PAGO_BANCO|\bglosa\b/iu;
-  for (const ruta of PAGINAS) {
-    const texto = leer(ruta);
-    const linea = texto.split('\n').findIndex((l) => prohibido.test(l));
-    assert.equal(linea, -1, `${ruta}:${linea + 1} → ${texto.split('\n')[linea]?.trim()}`);
+test('ninguna página ni módulo de src/ escribe un precio a mano: salen de la constante', () => {
+  const infractores = [];
+  for (const ruta of ARCHIVOS.filter((r) => /\.tsx?$/u.test(r))) {
+    for (const { linea, numero } of lineasQue(ruta, sinComentarios(leer(ruta)), BS_CON_CIFRA, EXCLUIDOS_PRECIO)) {
+      infractores.push(`${ruta}:${numero} → ${linea.trim().slice(0, 120)}`);
+    }
   }
+  assert.deepEqual(infractores, [], 'un monto en bolivianos escrito a mano (si es un dato y no un precio, agregarlo a EXCLUIDOS_PRECIO con su motivo)');
+  assert.deepEqual(exclusionesVigentes(EXCLUIDOS_PRECIO, BS_CON_CIFRA, sinComentarios), []);
+});
+
+/** Las notas de docs/ pueden decir que NO hay transferencia; el código y los textos del sitio no la nombran. */
+test('solo Yape: ningún archivo de src/ nombra transferencia, depósito, tarjeta, Stripe, PayPal, efectivo ni formas de pago', () => {
+  const infractores = [];
+  for (const ruta of ARCHIVOS) {
+    for (const { linea, numero } of lineasQue(ruta, leer(ruta), PROHIBIDO_EN_COBRO, EXCLUIDOS_YAPE)) {
+      infractores.push(`${ruta}:${numero} → ${linea.trim().slice(0, 120)}`);
+    }
+  }
+  assert.deepEqual(infractores, [], 'otro medio de pago nombrado (si es ruido de otro tema, agregarlo a EXCLUIDOS_YAPE con su motivo)');
+  assert.deepEqual(exclusionesVigentes(EXCLUIDOS_YAPE, PROHIBIDO_EN_COBRO), []);
 });
 
 test('/servicios no promete «sin tope», «desde», «cotización» ni garantías de devolución', () => {

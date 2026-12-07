@@ -136,13 +136,25 @@ test('POST fuera de producción y sin SITE_ORIGIN: 503 ORIGIN_NOT_CONFIGURED, na
   assert.ok(vistoPorGet.findings.some((f) => f.level === 'bad' && /SITE_ORIGIN/.test(f.message)));
 });
 
-test('POST en producción sin SITE_ORIGIN SÍ corre (el predeterminado es producción)', async () => {
+test('POST con producción DECLARADA y sin SITE_ORIGIN SÍ corre (el predeterminado es producción)', async () => {
+  todoConfigurado();
+  delete process.env.SITE_ORIGIN;
+  process.env.NODE_ENV = 'production';
+  process.env.ADMIN_ENVIRONMENT_LABEL = 'produccion';
+  responder(json({ data: { items: [] } }));
+  const res = await POST();
+  assert.equal(res.status, 200);
+});
+
+test('POST en producción SIN etiqueta (entorno desconocido) y sin SITE_ORIGIN: 503, nada se reclama (falla cerrado)', async () => {
   todoConfigurado();
   delete process.env.SITE_ORIGIN;
   process.env.NODE_ENV = 'production';
   responder(json({ data: { items: [] } }));
   const res = await POST();
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 503);
+  assert.equal(await codigo(res), 'ORIGIN_NOT_CONFIGURED');
+  assert.equal(llamadas.length, 0);
 });
 
 test('POST con todo en orden y sin candidatas: 200 con cifras, y la corrida queda anotada', async () => {
@@ -364,11 +376,47 @@ test('linkOriginRefusal: 503 ORIGIN_NOT_CONFIGURED fuera de producción con el o
   // Con variable: nada que rechazar.
   process.env.SITE_ORIGIN = 'https://test.datosbolivia.com';
   assert.equal(admin.linkOriginRefusal(desdeElPortal), null);
-  // En producción real el predeterminado ES el origen.
+  // Producción declarada explícitamente: el predeterminado ES el origen.
   delete process.env.SITE_ORIGIN;
   process.env.NODE_ENV = 'production';
+  process.env.ADMIN_ENVIRONMENT_LABEL = 'produccion';
   assert.equal(admin.linkOriginRefusal(desdeElPortal), null);
+  // Producción SIN etiqueta: desconocida, se rechaza.
+  delete process.env.ADMIN_ENVIRONMENT_LABEL;
+  assert.equal((admin.linkOriginRefusal(desdeElPortal)).status, 503);
   // Contenedor de test (NODE_ENV=production con etiqueta): se rechaza.
   process.env.ADMIN_ENVIRONMENT_LABEL = 'test';
   assert.equal(admin.linkOriginRefusal(desdeElPortal).status, 503);
+});
+
+/* --------------------- El contador de 401 tiene tope --------------------- */
+
+const conIp = (ip, portador = 'otra-clave') =>
+  new Request('http://localhost:3000/api/servicios/avisos', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${portador}`, 'x-forwarded-for': ip },
+  });
+
+test('401: una ráfaga de una misma dirección responde 401 siempre, pero solo cuenta los primeros 10 por hora', async () => {
+  todoConfigurado();
+  for (let i = 0; i < 40; i += 1) assert.equal((await ruta.POST(conIp('203.0.113.7'))).status, 401);
+  assert.equal(latido.heartbeatSnapshot().unauthorized.count, 10);
+  // Otra dirección aún cuenta (el tope es por dirección), y GET comparte el mismo tope.
+  assert.equal((await ruta.POST(conIp('203.0.113.8'))).status, 401);
+  assert.equal(latido.heartbeatSnapshot().unauthorized.count, 11);
+  assert.equal((await ruta.GET(new Request('http://localhost:3000/api/servicios/avisos', {
+    headers: { authorization: 'Bearer mala', 'x-forwarded-for': '203.0.113.7' },
+  }))).status, 401);
+  assert.equal(latido.heartbeatSnapshot().unauthorized.count, 11);
+});
+
+test('401: el tope total por hora (100) frena a quien rota de dirección', async () => {
+  todoConfigurado();
+  for (let i = 1; i <= 120; i += 1) assert.equal((await ruta.POST(conIp(`192.0.2.${i}`))).status, 401);
+  // El cupo total vive en la memoria del proceso y las pruebas de arriba ya gastaron parte: nunca pasa de 100.
+  const contados = latido.heartbeatSnapshot().unauthorized.count;
+  assert.ok(contados <= 100 && contados < 120, `contados ${contados}`);
+  // Agotado el total, una dirección nueva responde 401 pero ya no suma.
+  assert.equal((await ruta.POST(conIp('192.0.2.200'))).status, 401);
+  assert.equal(latido.heartbeatSnapshot().unauthorized.count, contados);
 });

@@ -199,13 +199,15 @@ export function checkEnvironment(env: ConfigEnv, probes: ConfigProbes = {}): Con
   }
   if ((coreOk || mailOk) && resolved.source === 'default') {
     const blocked = linkOriginProblem(resolved, env);
+    // Falla cerrado: sin SITE_ORIGIN y sin etiqueta de producción explícita no
+    // se emite ningún enlace (activar, recuperar, invitar, avisos).
     if (blocked) {
       add('origin-default', 'error', blocked);
     } else {
       add(
         'origin-default',
         'warn',
-        `SITE_ORIGIN no está definida: los enlaces de correo (activar, recuperar, invitar, avisos) apuntan a ${resolved.origin}. Se toma este entorno por PRODUCCIÓN (NODE_ENV=production y sin ADMIN_ENVIRONMENT_LABEL, o con «producción»); si es test, fijar SITE_ORIGIN o ADMIN_ENVIRONMENT_LABEL=test para que no se emitan enlaces a producción.`,
+        `SITE_ORIGIN no está definida: los enlaces de correo (activar, recuperar, invitar, avisos) apuntan a ${resolved.origin}, porque ADMIN_ENVIRONMENT_LABEL declara producción. Fijar SITE_ORIGIN lo hace explícito.`,
       );
     }
   } else if (

@@ -19,7 +19,7 @@ Las dos arrancan, comprueban su propia configuración y escriben en el registro 
 
 | Variable | Quién | Para qué | Si falta |
 |---|---|---|---|
-| `SITE_ORIGIN` | P y A | Origen público de los enlaces de correo y del `canonical` (sección 2) | en producción los enlaces caen en `https://datosbolivia.com`; **fuera de producción no se emite ningún enlace** (503 `ORIGIN_NOT_CONFIGURED`) |
+| `SITE_ORIGIN` | P y A | Origen público de los enlaces de correo y del `canonical` (sección 2) | **Obligatoria en TODOS los despliegues** (o `ADMIN_ENVIRONMENT_LABEL=produccion` en producción). Sin ninguna de las dos **no se emite ningún enlace** (503 `ORIGIN_NOT_CONFIGURED`; la recuperación de clave da su 202 mudo) |
 | `CORE_API_URL` | P y A | Dirección del núcleo | cuentas «no disponibles», avisos 503, el consumo de la API no se cuenta (sin error visible) |
 | `ADMIN_JWT_PRIVATE_KEY` | P y A | Llave RSA privada con la que el tablero firma tokens de 120 s para el núcleo (los saltos de línea pueden ir como `\n`). Va siempre con `CORE_API_URL` | lo mismo, y se apaga el tracking del portal. No quitarla de una aplicación que ya la tiene |
 | `ADMIN_JWT_KEY_ID`, `ADMIN_JWT_ISSUER`, `ADMIN_JWT_AUDIENCE` | P y A | Opcionales; por omisión el id sale de la llave, `observatorio-dashboard` y `observatorio-economico-core`. Deben coincidir con `AUTH_*` del núcleo | se usan los valores por omisión |
@@ -29,7 +29,7 @@ Las dos arrancan, comprueban su propia configuración y escriben en el registro 
 | `ADMIN_OPERATORS` | A | Lista de operadores (sección 4) | el portal queda sin operadores |
 | `ADMIN_HOST` | A | Host del portal, sin esquema | el middleware no hace nada |
 | `ADMIN_PUBLIC_ORIGIN` | A | `https://<ADMIN_HOST>` exacto, sin barra final | no se verifica el origen de las acciones; solo el token CSRF |
-| `ADMIN_ENVIRONMENT_LABEL` | P y A | Etiqueta de la cabecera del portal (`test`, `dev`…). El compose la pasa a las dos aplicaciones, y es lo que separa a test de producción para los enlaces: vacía o «producción» = producción; cualquier otra = pruebas (sección 2) | la cabecera dice «por confirmar» y el entorno se toma por producción si `NODE_ENV=production` |
+| `ADMIN_ENVIRONMENT_LABEL` | P y A | Etiqueta de la cabecera del portal (`test`, `dev`…). El compose la pasa a las dos aplicaciones, y es lo que separa a test de producción para los enlaces: solo una etiqueta de producción **explícita** (`produccion`, `production`, `prod`, `prd`) cuenta como producción; vacía = entorno desconocido, y cualquier otra (`test`, `dev`…) = pruebas (sección 2) | la cabecera dice «por confirmar» y el entorno se toma por **desconocido**: sin `SITE_ORIGIN` no se emiten enlaces |
 | `RESEND_API_KEY` + `SERVICIOS_CORREO_REMITENTE` | P y A | Correo por Resend. Van juntas; el remitente debe estar verificado | no sale ningún correo: el alta de cuenta muestra el enlace para copiarlo, la recuperación de clave no emite enlace, los avisos responden 503 y no reclaman nada |
 | `AVISOS_SECRET` | P (y A para ver el latido) | Portador de la tarea de avisos (`openssl rand -base64 32`). El portal solo lo manda a una dirección `https://` o a `localhost`: nunca en claro por `http://` a otra máquina | la ruta responde 503 `NOT_CONFIGURED`, ningún aviso sale, y `/admin/health` lo marca |
 | `SERVICIOS_WHATSAPP`, `SERVICIOS_CORREO` | P | Contacto de ventas. **Opcionales**: si existen se muestran | el botón o el enlace no aparecen; el cobro no depende de ellos |
@@ -54,16 +54,16 @@ Un valor válido es una dirección `https://…` (o `http://…`, para una IP cr
 Sin ninguna válida:
 
 - el portal (operador autenticado) usa el host por el que llegó el operador, **salvo** que sea `ADMIN_HOST`: un enlace al dominio del portal llevaría al cliente al formulario de operadores;
-- todo lo demás cae en `https://datosbolivia.com` (`source: 'default'`). **En producción** es lo correcto y el arranque solo avisa (`origin-default`, aviso). **Fuera de producción falla cerrado**: no se emite el enlace (ver abajo) y el arranque escribe `origin-default` como **error** si hay núcleo o correo configurados.
+- todo lo demás cae en `https://datosbolivia.com` (`source: 'default'`). Eso solo sale en un enlace si el entorno **declara** ser producción (`NODE_ENV=production` y `ADMIN_ENVIRONMENT_LABEL` = `produccion`/`production`/`prod`/`prd`); entonces el arranque avisa (`origin-default`, aviso) de que conviene fijar `SITE_ORIGIN`. En cualquier otro caso —test, desarrollo **o una etiqueta vacía (entorno desconocido)**— **falla cerrado**: no se emite el enlace (ver abajo) y el arranque y `/admin/health` escriben `origin-default` como **error**, con el texto de lo que hay que fijar, si hay núcleo o correo configurados.
 
-**En test hay que fijar `SITE_ORIGIN=https://test.datosbolivia.com` en las dos aplicaciones.** Sin eso, recuperar la clave y las invitaciones mandarían al cliente a producción, donde su cuenta no existe (cada servidor tiene su base).
+**`SITE_ORIGIN` es obligatoria en TODOS los despliegues, producción incluida** (alternativa solo en producción: `ADMIN_ENVIRONMENT_LABEL=produccion`). En test, `SITE_ORIGIN=https://test.datosbolivia.com` en las dos aplicaciones. Sin eso, recuperar la clave y las invitaciones mandarían al cliente a producción, donde su cuenta no existe (cada servidor tiene su base): por eso no se emite nada.
 
-**Qué es «producción» y qué pasa si no lo es.** Las imágenes de test y de producción corren las dos con `NODE_ENV=production`, así que ese valor solo descarta el desarrollo local. Lo que separa a test de producción es `ADMIN_ENVIRONMENT_LABEL` (el compose la pasa a las dos aplicaciones): vacía o «producción» es producción; cualquier otra etiqueta (`test`, `dev`…) es un entorno de pruebas. Con el origen predeterminado fuera de producción:
+**Qué es «producción» y qué pasa si no lo es.** Las imágenes de test y de producción corren las dos con `NODE_ENV=production`, así que ese valor solo descarta el desarrollo local. Lo que separa a test de producción es `ADMIN_ENVIRONMENT_LABEL` (el compose la pasa a las dos aplicaciones): solo una etiqueta de producción explícita (`produccion`, `production`, `prod`, `prd`) es producción; una etiqueta vacía es un entorno desconocido y cualquier otra (`test`, `dev`…) es un entorno de pruebas. Con el origen predeterminado y sin esa declaración:
 
 - `POST /api/servicios/avisos` responde 503 `ORIGIN_NOT_CONFIGURED` **antes de reclamar nada**, y el latido lo marca como falla;
 - `/admin/clientes` (crear cuenta, emitir enlace), la invitación de miembros y la recuperación de clave **no emiten** el enlace (503 `ORIGIN_NOT_CONFIGURED`, o el 202 genérico en la recuperación, que registra el motivo): se comprueba antes de crear la cuenta o pedir el token, porque emitirlo anula el anterior.
 
-Un test sin `SITE_ORIGIN` **y sin etiqueta** se toma por producción: fijar una de las dos. La petición anónima nunca decide el origen: un `Host` alterado haría que el enlace de recuperación de otra persona apuntara a un sitio ajeno.
+Un despliegue sin `SITE_ORIGIN` **y sin etiqueta de producción explícita** (test, o producción mal configurada) no emite enlaces: fijar una de las dos. La petición anónima nunca decide el origen: un `Host` alterado haría que el enlace de recuperación de otra persona apuntara a un sitio ajeno.
 
 El `Dockerfile` declara `ARG SITE_ORIGIN` y `ARG NEXT_PUBLIC_SITE_URL` en la etapa de construcción, vacíos por omisión, para que una página que Next llegara a prerenderizar no fije su `canonical` con producción y para que `NEXT_PUBLIC_SITE_URL` pueda llegar al `docker build`. Los enlaces de correo no dependen de eso. No son secretos y no se debe declarar ningún secreto como `ARG`.
 
@@ -110,12 +110,12 @@ Tres avisos salen solos, cada uno una vez por periodo: consumo al 80 % de la API
 La imagen (`node:22.16.0-bookworm-slim`) **no trae `curl`**; el `HEALTHCHECK` ya usa `node -e fetch(...)` por eso. En **Coolify → aplicación del sitio público → Scheduled Tasks**, contenedor `web`, frecuencia `0 * * * *` (cada hora):
 
 ```sh
-node -e "fetch('http://localhost:3000/api/servicios/avisos',{method:'POST',headers:{authorization:'Bearer '+process.env.AVISOS_SECRET},signal:AbortSignal.timeout(280000)}).then(async r=>{console.log(r.status,await r.text());process.exit(r.ok?0:1)}).catch(e=>{console.error('avisos: fallo la llamada',e&&e.name);process.exit(1)})"
+node -e "fetch('http://127.0.0.1:3000/api/servicios/avisos',{method:'POST',headers:{authorization:'Bearer '+process.env.AVISOS_SECRET},signal:AbortSignal.timeout(280000)}).then(async r=>{console.log(r.status,await r.text());process.exit(r.ok?0:1)}).catch(e=>{console.error('avisos: fallo la llamada',e&&e.name);process.exit(1)})"
 ```
 
 Es el comando que propuso la auditoría con dos ajustes: un plazo de 280 s (la corrida espera 0,6 s entre correos para no rozar el límite de Resend) y `catch`, para que un fallo de red también termine en código 1. `AVISOS_SECRET` se lee del entorno del contenedor, no se escribe en el comando. La tarea va en el sitio público, no en el portal. Si el plazo de la tarea en Coolify es menor que 280 s, igualarlo.
 
-La ruta responde un resumen JSON solo con cifras, sin correos ni identificadores: `candidates`, `due`, `alreadySent`, `sent`, `mailFailed`, `claimFailed` (cada uno por tipo de aviso) y `durationMs`. Códigos de error: 503 `NOT_CONFIGURED` (falta `AVISOS_SECRET`), 503 `CORE_NOT_CONFIGURED`, 503 `MAIL_NOT_CONFIGURED`, 503 `ORIGIN_NOT_CONFIGURED` (fuera de producción sin `SITE_ORIGIN`), 502 `CORE_UNAVAILABLE`, 500 `RUN_FAILED` (una excepción: se anota con ese código, sin su mensaje), 401 portador incorrecto.
+La ruta responde un resumen JSON solo con cifras, sin correos ni identificadores: `candidates`, `due`, `alreadySent`, `sent`, `mailFailed`, `claimFailed` (cada uno por tipo de aviso) y `durationMs`. Códigos de error: 503 `NOT_CONFIGURED` (falta `AVISOS_SECRET`), 503 `CORE_NOT_CONFIGURED`, 503 `MAIL_NOT_CONFIGURED`, 503 `ORIGIN_NOT_CONFIGURED` (sin `SITE_ORIGIN` y sin etiqueta de producción explícita), 502 `CORE_UNAVAILABLE`, 500 `RUN_FAILED` (una excepción: se anota con ese código, sin su mensaje), 401 portador incorrecto.
 
 ### Qué pasa si Resend falla (se reintenta)
 
@@ -123,7 +123,7 @@ El aviso se reclama en el núcleo antes de mandar el correo, para que dos corrid
 
 ### El latido y la alerta
 
-- Cada corrida deja anotado en memoria: hora, resultado, código HTTP, duración y totales. Las que fallan por configuración o por el núcleo se anotan con su código (prueba de que la tarea llega y por qué no avanza). Los 401 no entran como corrida, pero **se cuentan** (solo cuenta y hora, sin IP ni cabeceras): si la tarea llega con una clave distinta, el latido dice «la ruta SÍ recibió N peticiones con credencial no válida» en lugar de «la tarea no llega».
+- Cada corrida deja anotado en memoria: hora, resultado, código HTTP, duración y totales. Las que fallan por configuración o por el núcleo se anotan con su código (prueba de que la tarea llega y por qué no avanza). Los 401 no entran como corrida, pero **se cuentan** (solo cuenta y hora, sin IP ni cabeceras; con tope de 10 por hora y por dirección y 100 por hora en total, para que una ráfaga ajena no infle el contador ni tape a la tarea legítima): si la tarea llega con una clave distinta, el latido dice «la ruta SÍ recibió N peticiones con credencial no válida» en lugar de «la tarea no llega».
 - `GET /api/servicios/avisos` con el mismo portador devuelve ese latido y sus hallazgos ya evaluados. Sin `AVISOS_SECRET` responde 503.
 - `/admin/health` (panel «Cuentas, correo y avisos») muestra: última corrida, **falla si hace más de 3 h**, falta de `AVISOS_SECRET` o de núcleo o correo, y el último rechazo de Resend con fecha y código HTTP (`401/403` llave, `402/429` saldo o límite, `422` dominio del remitente). Nunca guarda ni muestra destinatarios.
 - El portal es otra aplicación y no ve la memoria del sitio público: le pregunta con `GET /api/servicios/avisos`, con su propio `AVISOS_SECRET` (el mismo valor) y `SITE_ORIGIN`. Si falta cualquiera de los dos, el panel lo dice en lugar de callar (como «Revisar», sin repetir un «ninguna corrida» que sería un falso positivo: el portal no es quien corre la tarea). Tampoco manda `AVISOS_SECRET` por `http://` a una dirección que no sea esta misma máquina (la IP cruda de Contabo por el 3050 es `http`): en ese caso el panel dice por qué no consulta; usar una dirección `https://` para el sitio público.
@@ -132,10 +132,20 @@ Límites:
 
 - El latido vive en memoria y se pierde en cada reinicio o despliegue. Sin corrida anotada, el reloj de las 3 h parte del arranque del proceso; no reemplaza al historial de la tarea en Coolify.
 - Nada **avisa activamente** (no manda correo ni mensaje): hay que abrir `/admin/health`. Quien quiera una alerta activa puede consultar el `GET` desde una sonda externa y alertar si algún hallazgo trae `"level":"bad"`.
-- Solo el consumo de la API genera el aviso del 80 %. El mes del cupo y de la llave del aviso es el de **La Paz** (UTC-4), el mismo que cuenta el núcleo: entre las 00:00 y las 04:00 UTC del día 1 todavía es el mes anterior.
+- Solo el consumo de la API genera el aviso del 80 %. El mes del cupo y de la llave del aviso es el de **La Paz** (UTC-4), el mismo que cuenta el núcleo **solo cuando el núcleo desplegado lleva el cambio DIN-06 (mes de La Paz)**. Hoy el núcleo de `dev` cuenta el mes con `date_trunc('month', now() AT TIME ZONE 'UTC')` y solo ese cambio (en el PR #153 del núcleo, en espera) lo pasa a La Paz: sin él, entre las 00:00 y las 04:00 UTC del día 1 el tablero ya está en el mes nuevo y el núcleo todavía en el anterior (desfase de 4 h). **Dependencia declarada: el mes de La Paz del tablero (#27 y las ramas que la contienen) requiere el núcleo con DIN-06 desplegado**; desplegar el tablero antes solo afecta a ese borde de 4 h al inicio de cada mes.
 - La ventana de gracia es de 5 días: si la tarea no corre, el cliente pasa a gratis sin aviso previo.
 
 ## 6. Qué comprobar en test tras desplegar
+
+### Orden de despliegue de variables (acción del USUARIO, antes de fusionar o desplegar #27/#28)
+
+Con la política «falla cerrado» (sección 2), un despliegue sin `SITE_ORIGIN` y sin etiqueta de producción explícita **deja de emitir enlaces desde el primer arranque**: `/admin/clientes` (crear cuenta, emitir enlace) y la invitación de miembros responden 503 `ORIGIN_NOT_CONFIGURED`, la recuperación de clave responde su 202 mudo sin enviar nada, y la ruta de avisos responde 503 sin reclamar ninguno. Por eso las variables van **antes** que el código, y en este orden:
+
+1. En Coolify, aplicación del **sitio público** y aplicación del **portal**, de test: `SITE_ORIGIN=https://test.datosbolivia.com`. En producción: `SITE_ORIGIN=https://datosbolivia.com` (o `ADMIN_ENVIRONMENT_LABEL=produccion`). Se leen al arrancar: basta reiniciar, sin reconstruir.
+2. Recién entonces fusionar y desplegar el tablero.
+3. Tras el despliegue, el registro de arranque no debe traer `origin-default` en nivel error, y `/admin/health` no debe mostrarlo.
+
+Lista de lo que debe fijar el usuario (el repositorio no puede hacerlo ni comprobarlo): `SITE_ORIGIN` en las dos aplicaciones de **cada** despliegue (test y producción); `ADMIN_ENVIRONMENT_LABEL` (`test` en test, `produccion` en producción) en las dos; `AVISOS_SECRET` (mismo valor en el sitio y en el portal), `CORE_API_URL` + `ADMIN_JWT_PRIVATE_KEY`, y `RESEND_API_KEY` + `SERVICIOS_CORREO_REMITENTE` donde se quiera que salgan correos; la tarea programada de avisos (sección 5).
 
 No se pudo verificar nada de esto desde el repositorio (Coolify no es legible desde aquí):
 
@@ -161,9 +171,34 @@ El único medio de pago es el QR de Yape. No hay variable de banco: la que exist
 
 El compose pasa las tres primeras **con su valor por omisión**, para que una variable vacía en Coolify no tape al valor del código. Los valores por omisión viven en el código de cobro (`cobro-puro.ts`, rama `fix/cobro-ui`); `DEFAULT_QR_URL` en `src/lib/admin/config-check.ts` debe coincidir con él.
 
-**Renovación del QR.** El QR vigente vence el **06-dic-2028**: reemplazar `public/cobro/yape-qr-tarjeta.png` antes de esa fecha. El archivo lo agrega la rama de cobro, no este PR; mientras no esté, el bloque de pago dice «Pago en configuración» y `/admin/health` lo informa como nota.
+**Renovación del QR.** El QR vigente vence el **06-dic-2028**: reemplazar `public/cobro/yape-qr-tarjeta.png` antes de esa fecha. El archivo ya viene en esta rama (`public/cobro/yape-qr-tarjeta.png`); si faltara, el bloque de pago diría «Pago en configuración» y `/admin/health` lo informaría como nota.
 
-## 8. «Ya pagué»: reclamo de pago con verificación del operador
+**Avisos del pedido.** El aviso al operador por pedido nuevo tiene un tope de 30 por hora en total; pasado el tope sale UN resumen por hora («se pasó el tope de avisos») y los pedidos se siguen guardando en el núcleo y en `/admin/pedidos`. El acuse al cliente se limita por buzón (2 por día; `ana@gmail.com.`, los puntos de Gmail y `+etiqueta` cuentan como el mismo buzón) y por el tope global `SERVICIOS_ACUSES_POR_DIA`, que se mira antes de gastar el cupo del buzón.
+
+## 8. Orden de despliegue con el núcleo
+
+El tablero de esta cadena habla el contrato NUEVO del núcleo (los PR de pagos y de cuentas del núcleo, #153, #155 y #157). **Se despliega el núcleo primero y el tablero después.** Un tablero nuevo contra un núcleo anterior degrada así (núcleo anterior: esquemas `.strict()`, el pago con `coversUntil` obligatorio):
+
+| Acción | Contra un núcleo anterior | Qué hace el tablero |
+|---|---|---|
+| Activar la cuenta o recuperar la contraseña (`/api/cuenta/activar`) | 400 por el campo desconocido `purpose` | Reintenta UNA vez sin `purpose` (un 400 ocurre al validar, antes de gastar el token). El enlace sirve; solo se pierde la comprobación de que el enlace sea del tipo correcto, que el núcleo viejo no hace. Deja `[cuenta] el núcleo no conoce purpose…` en el registro |
+| Registrar un pago en el portal | 400 por `method` o `reason` desconocidos, o por no mandar `coversUntil` | El operador lee «El núcleo aún no soporta …: desplegar el núcleo primero (el orden es núcleo y después tablero)». No se reintenta: sin `method`/`coversUntil` el pago seguiría rechazado y con otra semántica |
+| Emitir un enlace, anular un pago, listar | Sin cambios de contrato en esta cadena | Normal |
+
+Si por un error de orden hubo clientes que vieron «El enlace no es válido», sus enlaces no se gastaron: se abren de nuevo cuando el núcleo esté al día. Lo que ESTE PR no cubre y es parte del despliegue del núcleo: `INVITE_RATE_LIMIT`, el 202 con `inviteToken` de las invitaciones, `ACCOUNT_NOT_ENTITLED` y el mes de La Paz de los precios de lista.
+
+## 9. Freno del ingreso del operador y `PROXY_SALTOS`
+
+`POST /api/admin/session` admite 5 intentos cada 15 minutos por dirección (cada intento cuenta, acierte o falle) y el sexto responde `429 TOO_MANY_ATTEMPTS` con `Retry-After`, **antes** de gastar el `scrypt` y aunque la clave sea la buena. Lo comprueba `tests/unit/admin-login-freno.test.mjs` con la ruta real.
+
+La dirección sale de `PROXY_SALTOS` (cuántos proxies propios hay delante; ver `src/lib/client-address.ts`):
+
+- **1 (por omisión)**: un solo proxy (Traefik de Coolify). Cuenta la última entrada de `X-Forwarded-For`, la que agregó el proxy; cambiar la primera no regala intentos.
+- **0**: ninguna cabecera se lee y TODOS cuentan como `sin-ip`: el contador del portal pasa a ser uno solo. Cinco intentos fallidos de cualquiera, desde cualquier lugar, **bloquean el ingreso del operador legítimo durante 15 minutos**. Es seguro frente a falsificación, pero fácil de usar como negación de servicio. En el portal, que tiene dominio propio detrás del proxy de Coolify, debe quedar en 1.
+- **Más saltos de los que hay**: se toma una entrada que escribió quien pide y el freno se puede saltar cambiando la cabecera. Con menos entradas que saltos declarados no se confía en nada (`sin-ip`).
+- Los contadores viven en la memoria del proceso: un despliegue los pone a cero, y con varias instancias cada una cuenta aparte.
+
+## 10. «Ya pagué»: reclamo de pago con verificación del operador
 
 Yape no avisa al sitio. Tras pagar el QR con el código de pedido (`DB-XXXX-XXXX`) en el mensaje, el cliente pulsa **Ya pagué** (en «Cómo pagar» tras crear el pedido y en «Mi cuenta») y escribe el número de operación de Yape. Eso crea un **reclamo** en el núcleo (migración 0111): no cambia la cuenta ni el plan. El operador lo ve en **Clientes › Pagos por verificar**, mira su app de Yape y pulsa «Verificar pago y activar plan» (el núcleo registra el pago, calcula `paid_until` y marca el reclamo en una transacción) o «Rechazar» con motivo.
 
