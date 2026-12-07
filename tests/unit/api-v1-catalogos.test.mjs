@@ -40,6 +40,7 @@ import {
   toCsv,
 } from '../../src/lib/api-v1/contrato.ts';
 import { campoCsv } from '../../src/lib/export/datos.ts';
+import { checkExample, read, routeFiles } from './helpers/ejemplos-v1.mjs';
 
 /* Las cinco grafías de Santa Cruz medidas en /api/familias (audit 2026-12-06). */
 const CITIES = [
@@ -622,29 +623,6 @@ test('warmCatalogs lee los tres grupos de a uno y nunca lanza', async () => {
 
 /* ----------------------------------------------- las rutas y la documentación */
 
-const ROOT = join(import.meta.dirname, '..', '..');
-const read = (path) => readFileSync(join(ROOT, path), 'utf8');
-const V1 = join(ROOT, 'src', 'app', 'api', 'v1');
-
-/**
- * Todas las `route.ts` de /api/v1, como la ruta pública que sirven. Los
- * comodines (`[...ruta]`, `[[...ruta]]`: el 404 de la API) no son una ruta
- * documentable y se saltan.
- */
-function routeFiles(dir = V1, prefix = '/api/v1') {
-  const found = [];
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    if (!statSync(full).isDirectory()) continue;
-    if (/^\[{1,2}\.\.\./u.test(name)) continue;
-    const dynamic = /^\[(.+)\]$/u.exec(name);
-    const segment = `${prefix}/${dynamic ? `{${dynamic[1]}}` : name}`;
-    if (readdirSync(full).includes('route.ts')) found.push(segment);
-    found.push(...routeFiles(full, segment));
-  }
-  return found;
-}
-
 test('routeFiles salta los comodines y conserva las rutas dinámicas', () => {
   const dir = mkdtempSync(join(tmpdir(), 'v1-rutas-'));
   try {
@@ -725,57 +703,9 @@ test('las rutas validan en dos pasos: parseQuery (sintaxis, síncrono) y resoluc
 
 /* ------------------------------------------------- los ejemplos de la página */
 
-function rowsOf(query) {
-  return [...new URLSearchParams(query)];
-}
-
-/** Un parámetro con el contrato real de la ruta (los mismos lectores y topes), o un error de qué falla. */
-function checkValue(folder, name, value) {
-  const limits = (route) => {
-    const file = read(`src/app/api/v1/${route}/route.ts`);
-    const num = (constant) => Number(new RegExp(`const ${constant} = (\\d+)`, 'u').exec(file)?.[1]);
-    return { cities: num('MAX_CITIES'), families: num('MAX_FAMILIES'), values: num('MAX_VALUES') };
-  };
-  const ok = (parsed) => assert.ok(parsed.ok, `${folder}?${name}=${value}: ${parsed.error}`);
-  if (name === 'pageSize') return ok(parsePageSize(value));
-  if (name === 'formato') return ok(parseFormat(value));
-  if (name === 'desde' || name === 'hasta') return ok(parseDateParam(name, value));
-  if (folder === 'lugares' && name === 'ciudad')
-    return ok(parseListParam(name, value, { limit: limits('lugares').cities, maxLength: 60 }));
-  if (folder === 'lugares' && name === 'familia') {
-    assert.match(value, /^[A-Za-z0-9_,]+$/u, `la familia «${value}» es un nombre de la base, no una frase`);
-    return ok(parseListParam(name, value, { limit: limits('lugares').families, maxLength: 60 }));
-  }
-  if (folder === 'prensa' && name === 'anio')
-    return ok(parseListParam(name, value, { limit: limits('prensa').values, pattern: /^\d{4}$/u }));
-  if (folder === 'prensa' || folder === 'empresas') return ok(parseTextParam(name, value, 120));
-}
-
-function checkExample(route, query) {
-  const [first = '', second = ''] = route.split('/');
-  const real = routeFiles();
-  let folder = first;
-  if (first === 'catalogos' && second) {
-    assert.ok(CATALOG_NAMES.includes(second), `catálogo desconocido «${second}»`);
-    folder = 'catalogos/[nombre]';
-    assert.ok(real.includes('/api/v1/catalogos/{nombre}'));
-  } else if (first === 'series' && second) {
-    folder = 'series/[codigo]';
-    assert.ok(real.includes('/api/v1/series/{codigo}'), `ruta ${route}`);
-  } else {
-    assert.ok(real.includes(`/api/v1/${first}`), `ruta ${first}`);
-  }
-  for (const [name, value] of rowsOf(query)) {
-    if (!['pageSize', 'cursor', 'formato'].includes(name)) {
-      const file = read(`src/app/api/v1/${folder}/route.ts`);
-      assert.match(file, new RegExp(`['"]${name}['"]`, 'u'), `«${name}» no lo lee /${folder}`);
-    }
-    checkValue(first, name, value);
-  }
-}
-
 test('cada curl de /servicios/api usa una ruta y valores que el contrato admite', () => {
-  const page = read('src/app/servicios/api/page.tsx');
+  // Los ejemplos viven en `guia-fuentes.ts`: la página y la guía descargable los leen de ahí.
+  const page = read('src/lib/api-v1/guia-fuentes.ts');
   const curls = [...page.matchAll(/"\$\{BASE\}\/([^"?]+)\??([^"]*)"/gu)];
   assert.ok(curls.length >= 3, 'faltan ejemplos curl');
   for (const [, route = '', query = ''] of curls) checkExample(route, query);
@@ -785,7 +715,8 @@ test('cada curl de /servicios/api usa una ruta y valores que el contrato admite'
 });
 
 test('los ejemplos de Python y de Power Query piden valores que el contrato admite', () => {
-  const page = read('src/app/servicios/api/page.tsx');
+  // Los ejemplos viven en `guia-fuentes.ts`: la página y la guía descargable los leen de ahí.
+  const page = read('src/lib/api-v1/guia-fuentes.ts');
   const python = /todas_las_filas\("(\w+)",([^)]*)\)/u.exec(page);
   assert.ok(python, 'falta la llamada de Python');
   const kwargs = [...(python[2] ?? '').matchAll(/(\w+)=(?:"([^"]*)"|(\d+))/gu)].map(
@@ -803,7 +734,8 @@ test('los ejemplos de Python y de Power Query piden valores que el contrato admi
 });
 
 test('el JSON de muestra de lugares usa la familia real y no afirma un grupo sin medir', () => {
-  const page = read('src/app/servicios/api/page.tsx');
+  // Los ejemplos viven en `guia-fuentes.ts`: la página y la guía descargable los leen de ahí.
+  const page = read('src/lib/api-v1/guia-fuentes.ts');
   const sample = /const LUGARES = `([\s\S]*?)`;/u.exec(page)?.[1] ?? '';
   assert.match(sample, /"familia": "FARMACIA"/u);
   // El grupo de cada familia lo da el catálogo; no se pone uno como cierto sin haberlo leído.

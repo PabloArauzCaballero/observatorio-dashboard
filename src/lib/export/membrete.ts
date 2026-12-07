@@ -76,6 +76,12 @@ export interface DatosMembrete {
   fecha: string;
   /** Una línea más bajo la fecha: el código de la serie, el último dato. */
   referencia?: string | undefined;
+  /**
+   * Lo que precede a `fecha` en el membrete del PDF («Emitido el» por omisión).
+   * Un documento que no tiene fecha de emisión sino una versión —la guía de la
+   * API— pone aquí «Versión» y en `fecha` el número.
+   */
+  etiquetaDeFecha?: string | undefined;
 }
 
 export const NOMBRE = 'DatosBolivia.com';
@@ -712,7 +718,7 @@ export function membretePdf(hoja: Sheet, datos: DatosMembrete): void {
     tracking: 1.5,
   });
 
-  const lineas = [`Emitido el ${datos.fecha}`, ...(datos.referencia ? [datos.referencia] : [])];
+  const lineas = [`${datos.etiquetaDeFecha ?? 'Emitido el'} ${datos.fecha}`, ...(datos.referencia ? [datos.referencia] : [])];
   let yDoc = baseMono + 1 + lineas.length * 10.5;
   hoja.text(datos.documento.toUpperCase(), hoja.right, yDoc, {
     font: 'sans-bold',

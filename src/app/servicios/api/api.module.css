@@ -142,3 +142,59 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* Las cuatro descargas de la guía: filetes, no cajas; todo el renglón es el enlace. */
+
+.descargas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0 2rem;
+  margin: 0 0 1.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.descargaItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.75rem 0 1rem;
+  border-top: 1px solid var(--rule-strong);
+}
+
+.descarga {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.descargaNombre {
+  font-family: var(--sans);
+  font-size: var(--text-base);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 0.2em;
+}
+
+.descarga:hover .descargaNombre {
+  text-decoration-thickness: 2px;
+}
+
+.descarga:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.descargaMeta,
+.descargaPara {
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+
+.descargaMeta {
+  color: var(--ink-faint);
+}
