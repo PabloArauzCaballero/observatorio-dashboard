@@ -1,4 +1,5 @@
 import { readAutomotiveStudy } from '@/lib/automotive-study';
+import { celdaEntrecomillada } from '@/lib/csv-seguro';
 import { freeCut, freeCutNote } from '@/lib/plans';
 
 export async function GET(request: Request) {
@@ -18,10 +19,9 @@ export async function GET(request: Request) {
     const note = cut.recortado ? freeCutNote(cut.total) : null;
     const rows: Record<string, unknown>[] = note ? cut.filas.map(row => ({ ...row, aviso: note })) : cut.filas;
     const columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
-    const cell = (v: unknown) => {
-      const value = typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '');
-      return `"${(/^[=+@\-]/.test(value) ? "'" + value : value).replaceAll('"', '""')}"`;
-    };
+    // La neutralización de fórmulas es la del sitio (`lib/csv-seguro.ts`); aquí todo va entre comillas.
+    const cell = (v: unknown) =>
+      celdaEntrecomillada(typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? ''));
     return new Response('\uFEFF' + [columns.map(cell).join(';'), ...rows.map(row => columns.map(key => cell(row[key])).join(';'))].join('\r\n'), {
       headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="automotor-${name}-${payload.study.observedAt}.csv"` },
     });

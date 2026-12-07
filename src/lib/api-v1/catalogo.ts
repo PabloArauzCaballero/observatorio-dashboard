@@ -418,6 +418,50 @@ export function resolveValues(
 }
 
 /**
+ * El aviso para una ciudad pedida que es el comienzo del nombre de otra grafía
+ * MUCHO mayor del dato: «Santa Cruz» (27 filas, el departamento usado como
+ * localidad) frente a «Santa Cruz de la Sierra» (la ciudad, ~54.000) mientras el
+ * alias está apagado (`MERGE_SANTA_CRUZ_DEPARTMENT`). Sin él, quien pide la
+ * ciudad con ese nombre corto recibe 27 filas y un 200 que parece completo.
+ *
+ * Es un texto para un encabezado HTTP (`X-Aviso-Ciudad`): una línea, ASCII y sin
+ * saltos, porque un valor de encabezado con otros caracteres no es válido.
+ * `null` si ninguna ciudad pedida lo necesita (y siempre con el alias encendido,
+ * que las funde en un solo grupo).
+ */
+export function largerSpellingNotice(index: CatalogIndex, values: readonly string[]): string | null {
+  const notices: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    const found = findGroups(index, value);
+    const [group] = found;
+    if (found.length !== 1 || !group || seen.has(group.key)) continue;
+    seen.add(group.key);
+    let larger: CatalogGroup | undefined;
+    for (const other of index.groups.values()) {
+      if (other.key.startsWith(`${group.key} `) && other.weight > group.weight && (!larger || other.weight > larger.weight)) {
+        larger = other;
+      }
+    }
+    if (larger) {
+      notices.push(
+        `"${group.canonical}" trae ${group.weight} lugares y NO incluye "${larger.canonical}" (${larger.weight} lugares), que es otra grafia del dato; para esa ciudad pida ciudad=${larger.canonical}`,
+      );
+    }
+  }
+  if (notices.length === 0) return null;
+  return headerText(notices.join(' | ')).slice(0, 400);
+}
+
+/** Un texto apto para el valor de un encabezado: sin tildes y solo con ASCII imprimible. */
+function headerText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/gu, '')
+    .replace(/[^ -~]/gu, '?');
+}
+
+/**
  * Un solo valor opcional (el departamento o el municipio de las empresas): vacío
  * es «sin filtro»; lo demás, la grafía exacta del dato.
  */

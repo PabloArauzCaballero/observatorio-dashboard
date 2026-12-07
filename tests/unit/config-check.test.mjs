@@ -206,6 +206,27 @@ test('ADMIN_HOST sin ADMIN_PUBLIC_ORIGIN avisa', () => {
   );
 });
 
+test('SITE_ORIGIN con el host del portal (ADMIN_HOST o ADMIN_PUBLIC_ORIGIN): error, los enlaces de cliente saldrían al portal', () => {
+  const casos = [
+    ['mismo host que ADMIN_HOST', { SITE_ORIGIN: 'https://portal.ejemplo.com', ADMIN_HOST: 'portal.ejemplo.com' }],
+    ['ADMIN_HOST con puerto y mayúsculas', { SITE_ORIGIN: 'https://Portal.Ejemplo.com', ADMIN_HOST: 'portal.ejemplo.com:8443' }],
+    ['mismo host que ADMIN_PUBLIC_ORIGIN', { SITE_ORIGIN: 'https://portal.ejemplo.com', ADMIN_PUBLIC_ORIGIN: 'https://portal.ejemplo.com' }],
+    ['el respaldo NEXT_PUBLIC_SITE_URL', { SITE_ORIGIN: undefined, NEXT_PUBLIC_SITE_URL: 'https://portal.ejemplo.com', ADMIN_HOST: 'portal.ejemplo.com' }],
+  ];
+  for (const [nombre, extra] of casos) {
+    const hallazgo = checkEnvironment({ ...completa, ...extra }).find((f) => f.id === 'origin-is-portal');
+    assert.ok(hallazgo, nombre);
+    assert.equal(hallazgo.level, 'error', nombre);
+    assert.match(hallazgo.message, /login de operadores/, nombre);
+    assert.doesNotMatch(hallazgo.message, /portal\.ejemplo\.com/, `${nombre}: el mensaje no repite el valor`);
+  }
+  // Controles: un sitio distinto del portal, o un portal sin SITE_ORIGIN igual a él, no disparan nada.
+  const distinto = { ...completa, ADMIN_HOST: 'portal.ejemplo.com', ADMIN_PUBLIC_ORIGIN: 'https://portal.ejemplo.com' };
+  assert.ok(!ids(distinto).includes('origin-is-portal'));
+  assert.ok(!ids({ ...completa, SITE_ORIGIN: 'https://portal-ejemplo.com', ADMIN_HOST: 'portal.ejemplo.com' }).includes('origin-is-portal'));
+  assert.ok(!ids({ ADMIN_HOST: 'portal.ejemplo.com', ADMIN_PUBLIC_ORIGIN: 'https://portal.ejemplo.com' }).includes('origin-is-portal'));
+});
+
 test('ningún mensaje contiene el valor de una variable', () => {
   const env = {
     ...completa,
