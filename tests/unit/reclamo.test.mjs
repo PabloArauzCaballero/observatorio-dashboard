@@ -440,6 +440,13 @@ test('el estado de un código sin pedido contesta igual que uno sin aviso, y sin
   assert.equal((await servicio.estadoDelReclamo({ codigo: CODIGO_PEDIDO, ip: '1.1.1.1', cliente: null }, lleno.deps)).status, 429);
 });
 
+test('la consulta al núcleo usa los nombres del contrato publicado y manda UNA sola prueba, la cuenta si la hay', async () => {
+  const red = readFileSync(new URL('../../src/lib/cuenta/reclamo-red.ts', import.meta.url), 'utf8');
+  assert.match(red, /orderCode: codigo/u);
+  assert.match(red, /search\.set\('subscriberAccountId', ancla\.accountId\)/u);
+  assert.match(red, /else if \(ancla\.serviceInquiryId\) search\.set\('serviceInquiryId', ancla\.serviceInquiryId\)/u);
+});
+
 test('el 409 se muestra con mensaje fijo, sin usar su cuerpo, y el estado se pide por GET con el pedido verificado', async () => {
   const d = dobles({
     radicar: async () => ({ ok: false, status: 409, code: 'CONFLICT', message: 'x', details: { reason: 'CLAIM_ALREADY_OPEN', claimId: 'ajeno-1', claimedAt: '2026-01-01T00:00:00Z', sameOperationNumber: true } }),

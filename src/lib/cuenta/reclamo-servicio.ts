@@ -56,8 +56,8 @@ export interface ReclamoDeps {
   /**
    * El último aviso de un código. Con cuenta se pregunta por la cuenta; sin ella, por el pedido
    * (`serviceInquiryId` que el tablero ya comprobó con `orderCode(id) === código`, nunca un campo
-   * del cuerpo). DEPENDENCIA del núcleo: la 0111 publicada todavía no filtra por `serviceInquiryId`;
-   * el cambio de contrato está en curso (ver el PR del núcleo).
+   * del cuerpo). Contrato del núcleo (feat/pago-reclamos aee1bd1, endpoints.md): la propiedad la
+   * decide el núcleo; con las dos manda la cuenta, y sin prueba contesta `claim: null`.
    */
   consultar(codigo: string, ancla: { accountId: string | null; serviceInquiryId: string | null }): Promise<CoreResult<{ claim: ReclamoPublico | null }>>;
 }
