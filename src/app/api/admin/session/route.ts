@@ -5,10 +5,15 @@ import {
   SESSION_COOKIE,
   sessionCookieOptions,
 } from '@/lib/admin/session';
+import { HOUR_MS, admit, clientIp } from '@/lib/ip-limit';
 import { cookies } from 'next/headers';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+/** Intentos de ingreso por dirección y ventana; cada intento cuenta, acierte o falle. */
+const LOGIN_ATTEMPTS = 5;
+const LOGIN_WINDOW_MS = HOUR_MS / 4;
 
 interface Credentials {
   subject?: unknown;
@@ -27,6 +32,16 @@ interface Credentials {
  * browser: it is created per request, on the server, from the session.
  */
 export async function POST(request: Request): Promise<Response> {
+  // Cinco intentos cada 15 minutos por dirección, antes de gastar un scrypt: este operador registra pagos y
+  // emite enlaces de contraseña de clientes, así que adivinar su clave no puede ser gratis ni barato.
+  const admission = admit('admin-login', clientIp(request), LOGIN_ATTEMPTS, LOGIN_WINDOW_MS);
+  if (!admission.ok) {
+    return Response.json(
+      { error: { code: 'TOO_MANY_ATTEMPTS', message: 'Demasiados intentos. Esperar unos minutos antes de volver a probar.' } },
+      { status: 429, headers: { 'cache-control': 'no-store', 'retry-after': String(admission.retryAfter) } },
+    );
+  }
+
   let body: Credentials;
   try {
     body = (await request.json()) as Credentials;

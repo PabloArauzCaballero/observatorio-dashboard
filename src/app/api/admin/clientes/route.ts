@@ -5,6 +5,7 @@ import {
   coreRefusal,
   createAccount,
   linkFor,
+  linkOriginRefusal,
   mailIsConfigured,
   mailLink,
   operatorFor,
@@ -29,6 +30,9 @@ const texto = (value: unknown, max: number): string =>
 export async function POST(request: Request): Promise<Response> {
   const session = await operatorFor(request);
   if (session instanceof Response) return session;
+  // Sin origen seguro el enlace de activación apuntaría a producción: no se crea la cuenta a medias.
+  const noOrigin = linkOriginRefusal(request);
+  if (noOrigin) return noOrigin;
 
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   const email = normalizeEmail(body?.['email']);
@@ -62,7 +66,7 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const { account, activationToken, activationExpiresAt } = result.body.data;
-  const link = linkFor(request, activationToken);
+  const link = linkFor(request, activationToken, 'ACTIVATE');
   const mailConfigured = mailIsConfigured();
   const emailed = mailConfigured ? await mailLink(account.email, account.fullName, link, 'ACTIVATE') : false;
   return adminOk({ account, activationLink: link, activationExpiresAt, emailed, mailConfigured }, 201);

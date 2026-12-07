@@ -24,3 +24,12 @@ export async function readPlacesForExport() {
 export async function readPlaces(_ciudades, _familias, limite) {
   return { places: lugares.slice(0, limite), total: lugares.length };
 }
+
+// Como `readPlacesForExportChecked` de verdad: lee hasta `limite` (el techo por omision son 60.000)
+// e informa si dejo lugares fuera.
+export const EXPORT_PLACE_LIMIT = 60_000;
+
+export async function readPlacesForExportChecked(_ciudades, _familias, limite = EXPORT_PLACE_LIMIT) {
+  const leidos = lugares.slice(0, Math.min(limite, EXPORT_PLACE_LIMIT));
+  return { places: leidos, truncated: lugares.length > leidos.length };
+}

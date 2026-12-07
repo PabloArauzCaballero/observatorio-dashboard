@@ -4,14 +4,9 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import styles from '@/app/cuenta/cuenta.module.css';
+import { INVITATION_NEUTRAL as INVITACION_NEUTRAL } from '@/lib/cuenta/admin-puro';
 import type { MemberSummary } from '@/lib/cuenta/puro';
 import { Aviso, enviar, errorDe, fechaCorta, useFormulario } from './formulario';
-
-interface Invitacion {
-  nombre: string;
-  enlace: string;
-  enviado: boolean;
-}
 
 /**
  * El equipo de la cuenta, para la titular: quiénes entran con su propio correo
@@ -32,8 +27,8 @@ export function EquipoPanel({
 }) {
   const router = useRouter();
   const { formRef, setEstado, enviando, campo, aviso } = useFormulario();
-  const [invitacion, setInvitacion] = useState<Invitacion | null>(null);
-  const [copiado, setCopiado] = useState<'si' | 'no' | null>(null);
+  /** Lo que contestó el sitio a la última invitación: siempre el mismo mensaje, exista o no el correo como cliente. */
+  const [invitacion, setInvitacion] = useState<string | null>(null);
   const [quitando, setQuitando] = useState<string | null>(null);
 
   const activos = miembros.filter((miembro) => miembro.status === 'ACTIVE');
@@ -49,24 +44,14 @@ export function EquipoPanel({
     }
     if (!email) return setEstado({ tipo: 'error', mensaje: 'Escribir el correo de la persona.', campo: 'email' });
     setEstado({ tipo: 'enviando' });
-    setCopiado(null);
+    setInvitacion(null);
     const r = await enviar('/api/cuenta/miembros', { fullName, email });
     if (!r.ok) return setEstado(errorDe(r));
-    const respuesta = r.datos as { miembro: MemberSummary; enlace: string; enviado: boolean };
-    setInvitacion({ nombre: respuesta.miembro.fullName, enlace: respuesta.enlace, enviado: respuesta.enviado });
+    const respuesta = r.datos as { mensaje?: string } | null;
+    setInvitacion(respuesta?.mensaje ?? INVITACION_NEUTRAL);
     setEstado({ tipo: 'listo' });
     formulario.reset();
     router.refresh();
-  };
-
-  const copiar = async () => {
-    if (!invitacion) return;
-    try {
-      await navigator.clipboard.writeText(invitacion.enlace);
-      setCopiado('si');
-    } catch {
-      setCopiado('no');
-    }
   };
 
   const quitar = async (miembro: MemberSummary) => {
@@ -85,24 +70,15 @@ export function EquipoPanel({
     <>
       {invitacion ? (
         <div className={styles.llaveNueva} role="status">
-          <strong>
-            {invitacion.enviado
-              ? `Se envió a ${invitacion.nombre} un correo con el enlace para fijar su contraseña.`
-              : `Acceso creado para ${invitacion.nombre}. Hacerle llegar este enlace para que fije su contraseña.`}
-          </strong>
-          <code>{invitacion.enlace}</code>
+          <strong>{invitacion}</strong>
+          <p className={styles.nota}>
+            El enlace sirve una sola vez y llega solo por correo: esta pantalla no lo muestra.
+          </p>
           <div className={styles.acciones}>
-            <button className={styles.secundario} type="button" onClick={() => void copiar()}>
-              {copiado === 'si' ? 'Copiado' : 'Copiar el enlace'}
-            </button>
             <button className={styles.discreto} type="button" onClick={() => setInvitacion(null)}>
               Ocultar
             </button>
           </div>
-          {copiado === 'no' ? (
-            <p className={styles.nota}>El navegador no dejó copiarlo. Seleccionar el texto y copiarlo a mano.</p>
-          ) : null}
-          <p className={styles.nota}>El enlace sirve una sola vez. Quien lo tenga puede fijar la contraseña de esa persona.</p>
         </div>
       ) : null}
 

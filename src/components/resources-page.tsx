@@ -11,6 +11,7 @@ import {
 } from './charts';
 import type { DivergingRow, WorldLinePoint, WorldLineSeries } from './charts';
 import { BarsKey } from './chart-kind';
+import { LimiteAviso } from './limite-aviso';
 import { FilterHint, PickedCount } from './filters';
 import { Icon } from './icons';
 import type { IconName } from './icons';
@@ -897,7 +898,9 @@ function CustomsResources({ catalogue }: { catalogue: TradeCodes }) {
             loading ? 'workspace-main guest-board aduana-cargando' : 'workspace-main guest-board'
           }
         >
-          {now.failed ? (
+          {now.failed && now.limit ? (
+            <LimiteAviso aviso={now.limit} />
+          ) : now.failed ? (
             <div className="callout">
               No se pudo leer la base aduanera. Recargar la página o volver en unos minutos.
             </div>

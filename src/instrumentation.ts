@@ -1,3 +1,5 @@
+import { checkEnvironment, configEnvFromProcess, logConfigFindings } from '@/lib/admin/config-check';
+
 /**
  * El calentamiento del arranque: la primera lectura fría la paga el proceso, no
  * un visitante.
@@ -45,6 +47,15 @@ const LISTEN_DEADLINE_MS = 120_000;
 
 export function register(): void {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  // Lo que está mal puesto en cuentas, correo, avisos y portal se dice UNA vez al
+  // arrancar, en el registro del contenedor: un ADMIN_OPERATORS mal escrito dejaba
+  // el portal sin operadores sin que nada lo contara. Corre en cualquier entorno y
+  // nunca lanza: un aviso de configuración no puede tumbar un proceso que sirve.
+  try {
+    logConfigFindings(checkEnvironment(configEnvFromProcess()));
+  } catch (error) {
+    console.warn('[config] no se pudo revisar la configuración', (error as Error | null)?.message ?? '');
+  }
   if (process.env.NODE_ENV !== 'production') return;
   if (process.env.DASHBOARD_WARMUP === 'off') return;
   // `register` corre antes de que el servidor escuche: se deja ir y se espera.
@@ -64,6 +75,13 @@ async function warm(): Promise<void> {
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+
+  // Los catálogos de valores de /api/v1 se construyen aquí, fuera del ámbito de cualquier pedido
+  // (nunca nacen dentro del tope de tiempo y la señal de una llave). Nunca lanza.
+  // La guarda va en línea para que el paquete de edge no arrastre la base.
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    await (await import('@/lib/api-v1/catalogos')).warmCatalogs();
   }
 
   for (const path of WARM_PATHS) {

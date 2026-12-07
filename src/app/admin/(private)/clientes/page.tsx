@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { count, day, instant } from '@/components/admin/format';
 import { DataTable } from '@/components/admin/data-table';
 import { ClientActions, NewClientForm } from '@/components/admin/clientes';
+import { CobroAviso } from '@/components/admin/cobro-aviso';
 import { PageHeader } from '@/components/admin/page-header';
 import { EmptyNote, ProblemNote } from '@/components/admin/panel';
 import { SegmentedLinks } from '@/components/admin/segmented';
@@ -13,6 +14,7 @@ import { currentSession } from '@/lib/admin/session';
 import { ADMIN_STATUS_WORDS, isLocked, listAccounts, statusTone, type AdminAccount } from '@/lib/cuenta/admin';
 import { USAGE_KINDS, USAGE_WORDS, isUuid, type UsageRow } from '@/lib/cuenta/puro';
 import { readAccount } from '@/lib/cuenta/servidor';
+import { orderCode } from '@/lib/cobro-puro';
 import { PLANS } from '@/lib/plans';
 
 export const dynamic = 'force-dynamic';
@@ -51,6 +53,14 @@ async function findInquiry(session: NonNullable<Awaited<ReturnType<typeof curren
     if (!cursor) return null;
   }
   return null;
+}
+
+/** Cuántos pedidos esperan respuesta; `null` si el núcleo no contestó (el aviso simplemente no sale). */
+async function newInquiries(session: NonNullable<Awaited<ReturnType<typeof currentSession>>>): Promise<number | null> {
+  const search = new URLSearchParams({ pageSize: '1', status: 'NEW' });
+  const result = await callCore<InquiryReport>('/api/v1/admin/inquiries', session, { search, timeoutMs: 6_000 });
+  if (!result.ok) return null;
+  return result.body.data.summary.find((entry) => entry.status === 'NEW')?.count ?? 0;
 }
 
 /** El consumo del mes de cada cuenta: del listado si lo trae, si no, de la ficha de cada una. */
@@ -105,9 +115,10 @@ export default async function ClientsPage({
   if (cursor) search.set('cursor', cursor);
 
   const inquiryId = pick('pedido');
-  const [result, inquiry] = await Promise.all([
+  const [result, inquiry, waiting] = await Promise.all([
     listAccounts(session, search),
     isUuid(inquiryId) ? findInquiry(session, inquiryId) : Promise.resolve(null),
+    newInquiries(session),
   ]);
   const usage = result.ok ? await usageOf(result.body.data.items) : new Map<string, UsageRow[]>();
   const now = Date.now();
@@ -146,6 +157,8 @@ export default async function ClientsPage({
         }
       />
 
+      <CobroAviso nuevos={waiting} />
+
       <section className="admin-panel" aria-labelledby="nueva-cuenta">
         <h2 id="nueva-cuenta">Cuenta nueva</h2>
         {inquiryId && !inquiry ? (
@@ -153,7 +166,9 @@ export default async function ClientsPage({
         ) : null}
         {inquiry ? (
           <p className="admin-note">
-            Desde el pedido de {inquiry.fullName}, recibido el {day(inquiry.createdAt)}.
+            Desde el pedido de {inquiry.fullName}, recibido el {day(inquiry.createdAt)}. Código de pedido:{' '}
+            <strong>{orderCode(inquiry.serviceInquiryId)}</strong>: lo cita al avisar su pago. La referencia del pago
+            es el número de operación del comprobante de Yape.
           </p>
         ) : null}
         <NewClientForm
@@ -266,6 +281,8 @@ export default async function ClientsPage({
                         id={row.subscriberAccountId}
                         fullName={row.fullName}
                         planCode={row.planCode}
+                        billingPeriod={row.billingPeriod}
+                        paidUntil={row.paidUntil}
                         status={row.status}
                         lockedUntilText={isLocked(row, now) ? instant(row.lockedUntil) : null}
                         maxMembers={Math.max(0, (planOf(row.planCode)?.usuarios ?? 1) - 1)}

@@ -9,6 +9,7 @@ import type { Choice } from '@/lib/choice';
 import type { TradeCodes, TradeView } from '@/lib/trade-records';
 import type { Dimension, FilterKey } from '@/lib/trade-records-query';
 import { TradeRail } from './trade-records-rail';
+import { LimiteAviso } from './limite-aviso';
 import { useTradeViews } from './trade-records-fetch';
 import { TradeWorld } from './trade-records-world';
 import {
@@ -178,7 +179,7 @@ export function TradeRecordsExplorer({ catalogue }: { catalogue: TradeCodes }) {
     return `/api/comercio-exterior/aduana?${params.toString()}`;
   }, [flow, from, to, seriesBy, level, geo, shownClass, sameMonths, lastMonth, filters]);
 
-  const { views, loading, failed } = useTradeViews(url);
+  const { views, loading, failed, limit } = useTradeViews(url);
 
   /**
    * Para el mapa de crecimiento: un solo año por país, con los mismos filtros.
@@ -414,7 +415,9 @@ export function TradeRecordsExplorer({ catalogue }: { catalogue: TradeCodes }) {
             loading ? 'workspace-main guest-board aduana-cargando' : 'workspace-main guest-board'
           }
         >
-          {failed ? (
+          {failed && limit ? (
+            <LimiteAviso aviso={limit} />
+          ) : failed ? (
             <div className="callout">
               No se pudo leer la base aduanera. Recargar la página o volver en unos minutos.
             </div>
