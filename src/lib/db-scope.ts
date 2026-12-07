@@ -35,18 +35,36 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  *
  * 3. Las construcciones compartidas que arranca la API tienen tope propio,
  *    separado del de los pedidos (`SHARED_READ_LIMITS`): 2 a la vez en el
- *    proceso, una por cuenta, 3 conexiones entre todas, y el `statement_timeout`
- *    del sitio (30 s). SIN COLA: sin lugar se rechaza al instante con
- *    `ScopeBusy`. Eso es lo que impide que la saturación de una cuenta se
- *    propague: una espera que acabara en `ScopeBusy` quedaría en la promesa
- *    que comparten los visitantes del sitio, mientras que un rechazo inmediato
- *    ocurre antes de publicar la entrada (`held` y `remembered` descartan lo
- *    que falla). Quien se une a una construcción ya en curso no gasta lugar.
- *    Los visitantes del sitio no usan estos lugares.
- *    Límites conocidos: una cuenta con la clave fija (`codes`, tableros) puede
- *    verse rechazada si los dos lugares están tomados por otras cuentas (503
- *    contado); el peor caso de conexiones de la API es 4 (consultas de
- *    pedidos) + 3 (construcciones compartidas) de las 10 del pool.
+ *    proceso (más 1 reservada para claves fijas, hoy solo `codes`), una por
+ *    cuenta, 3 conexiones entre todas, y el `statement_timeout` del sitio
+ *    (30 s). SIN COLA: sin lugar se rechaza al instante con `ScopeBusy`.
+ *    Invariantes (cada una tiene su prueba en `api-v1-limites.test.mjs`):
+ *      a. El lugar se pide ANTES de publicar la entrada de `held`/`remembered`
+ *         (`sharedReadNow` lanza `ScopeBusy` de forma sincrónica): un visitante
+ *         del sitio o de otra cuenta nunca llega a ver un rechazo ajeno, ni
+ *         siquiera reanudado entre dos microtareas. Un `ScopeBusy` que sale de
+ *         una lectura compartida significa SIEMPRE «rechazada antes de
+ *         publicar».
+ *      b. Lo que falle DESPUÉS de admitida (la base saturada: `acquireMs` de
+ *         30 s, como el pool del sitio) se entrega como `SharedReadFailed`, no
+ *         como `ScopeBusy`: la promesa compartida no guarda un rechazo que
+ *         parezca de otra cuenta. `serve` lo contesta igual (503).
+ *      c. Una lectura compartida que arranca dentro de otra (`views:*` →
+ *         `codes`) no pide lugar: ya corre en el ámbito compartido (`shared`)
+ *         y hereda sus topes. Sin esto una sola petición fría de aduana
+ *         ocupaba los dos lugares, y dos cuentas se rechazaban entre sí.
+ *      d. Quien se une a una construcción ya en curso no gasta lugar. Los
+ *         visitantes del sitio no usan estos lugares.
+ *    Límites conocidos (no los cierra este módulo):
+ *      - Dos cuentas con `views:*`/`search:*`/`pressPage:*` distintas ocupan
+ *        los dos lugares y la tercera cuenta recibe un 503 contado hasta que
+ *        terminen (≤ 30 s). La clave fija `codes` tiene su lugar reservado y no
+ *        sufre eso; el resto de claves escogidas por el cliente, sí.
+ *      - Una cuenta con varias llaves ocupa a lo sumo un lugar de construcción
+ *        aquí y, en `ConcurrencyGate`, `concurrentPerAccount` pedidos pesados.
+ *      - El peor caso de conexiones de la API es 4 (consultas de pedidos) + 3
+ *        (construcciones compartidas) = 7 de las 10 del pool; el sitio
+ *        conserva tres como mínimo.
  *
  * Puro respecto de `pg` (recibe el pool como argumento) y sin `server-only`,
  * para probarlo con `node --test` con un pool de mentira.
@@ -66,6 +84,11 @@ export interface QueryScope {
   slots?: QuerySlots;
   /** Quién origina el pedido (la cuenta de la llave), para limitar lo que cada una arranca de lecturas compartidas. */
   owner?: string;
+  /**
+   * Verdadero en el ámbito de una lectura compartida (`sharedRead`): una lectura
+   * compartida que arranca dentro de otra corre aquí mismo, sin pedir otro lugar.
+   */
+  shared?: boolean;
   /** Verdadero cuando el ámbito terminó: lo que quede corriendo ya no lo usa. */
   closed: boolean;
 }
@@ -156,6 +179,7 @@ export function runInScope<T>(
     signal?: AbortSignal | undefined;
     slots?: QuerySlots | undefined;
     owner?: string | undefined;
+    shared?: boolean | undefined;
   },
   work: () => Promise<T>,
 ): Promise<T> {
@@ -166,6 +190,7 @@ export function runInScope<T>(
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.slots ? { slots: options.slots } : {}),
     ...(options.owner ? { owner: options.owner } : {}),
+    ...(options.shared ? { shared: true } : {}),
   };
   return storage.run(scope, async () => {
     try {
@@ -199,8 +224,11 @@ export function outsideScope<T>(build: () => T): T {
  *  - `builds`: construcciones simultáneas en todo el proceso. No hacen cola:
  *    sin lugar libre se rechaza AL INSTANTE (`ScopeBusy`), porque una espera
  *    que termina en `ScopeBusy` quedaría guardada en la promesa que comparten
- *    los visitantes del sitio y les propagaría el error. Rechazada al instante,
- *    la entrada de `held`/`remembered` ni llega a publicarse.
+ *    los visitantes del sitio y les propagaría el error. Rechazada al instante
+ *    (y de forma sincrónica, ver `sharedReadNow`), la entrada de
+ *    `held`/`remembered` ni llega a publicarse.
+ *  - `reservedBuilds`: un lugar más, solo para claves fijas (`reserved`, hoy
+ *    `codes`): dos cuentas con claves escogidas no pueden dejarlas sin él.
  *  - Una por cuenta: una llave no puede ocupar los lugares de todas.
  *  - `queries`: conexiones que esas construcciones tienen ocupadas a la vez
  *    (cada una puede abrir varias consultas). Solo compiten entre ellas.
@@ -209,6 +237,7 @@ export function outsideScope<T>(build: () => T): T {
  */
 export const SHARED_READ_LIMITS = {
   builds: 2,
+  reservedBuilds: 1,
   queries: 3,
   timeoutMs: 30_000,
   acquireMs: 30_000,
@@ -216,16 +245,39 @@ export const SHARED_READ_LIMITS = {
 
 interface SharedReadState {
   builds: QuerySlots;
+  reserved: QuerySlots;
   queries: QuerySlots;
   owners: Set<string>;
 }
 
 const sharedHolder = globalThis as unknown as { __sharedReadState?: SharedReadState };
 
+/** Lo que falla en una lectura compartida YA admitida (no es un rechazo de admisión). */
+export class SharedReadFailed extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super('La lectura compartida no consiguió conexión a la base a tiempo.', options);
+    this.name = 'SharedReadFailed';
+  }
+}
+
+/** Un `ScopeBusy` tardío (dentro de la lectura) no se publica como rechazo de admisión. */
+function notAdmissionBusy(error: unknown): never {
+  throw error instanceof ScopeBusy ? new SharedReadFailed({ cause: error }) : error;
+}
+
+export interface SharedReadOptions {
+  /** Clave fija (no la escoge el cliente): puede usar el lugar reservado. */
+  reserved?: boolean;
+}
+
 /**
- * Construye una lectura que comparten varios pedidos (`held`, `remembered`).
+ * Construye una lectura que comparten varios pedidos (`held`, `remembered`),
+ * pidiendo el lugar de forma SINCRÓNICA: sin lugar lanza `ScopeBusy` aquí
+ * mismo, antes de que quien llama publique nada.
  *
  * - Desde el sitio (sin ámbito): corre sin ámbito, con el pool de siempre.
+ * - Dentro de otra lectura compartida (ámbito `shared`): corre ahí mismo, sin
+ *   pedir otro lugar (`views:*` lee `codes` mientras se construye).
  * - Desde un pedido de la API: NO hereda el ámbito del pedido (ni su tope de
  *   diez segundos ni su señal: el visitante que espere la misma promesa no debe
  *   recibir el `ScopeAborted` de un pedido ajeno), pero tampoco se libra de
@@ -234,18 +286,20 @@ const sharedHolder = globalThis as unknown as { __sharedReadState?: SharedReadSt
  *   freno con claves que ella escoge (`views:*`, `search:*`, `pressPage:*`), o
  *   saturar los lugares y hacer fallar a las demás y al sitio.
  */
-export function sharedRead<T>(build: () => Promise<T>): Promise<T> {
+export function sharedReadNow<T>(build: () => Promise<T>, options: SharedReadOptions = {}): Promise<T> {
   const caller = currentScope();
   if (!caller) return outsideScope(build);
+  if (caller.shared) return build().catch(notAdmissionBusy);
   const state = (sharedHolder.__sharedReadState ??= {
     builds: new QuerySlots(SHARED_READ_LIMITS.builds),
+    reserved: new QuerySlots(SHARED_READ_LIMITS.reservedBuilds),
     queries: new QuerySlots(SHARED_READ_LIMITS.queries),
     owners: new Set<string>(),
   });
   const owner = caller.owner;
-  if (owner && state.owners.has(owner)) return Promise.reject(new ScopeBusy());
-  const give = state.builds.tryTake();
-  if (!give) return Promise.reject(new ScopeBusy());
+  if (owner && state.owners.has(owner)) throw new ScopeBusy();
+  const give = state.builds.tryTake() ?? (options.reserved ? state.reserved.tryTake() : null);
+  if (!give) throw new ScopeBusy();
   if (owner) state.owners.add(owner);
   const done = () => {
     give();
@@ -257,10 +311,22 @@ export function sharedRead<T>(build: () => Promise<T>): Promise<T> {
         timeoutMs: SHARED_READ_LIMITS.timeoutMs,
         acquireMs: SHARED_READ_LIMITS.acquireMs,
         slots: state.queries,
+        shared: true,
       },
       build,
     ),
-  ).finally(done);
+  )
+    .catch(notAdmissionBusy)
+    .finally(done);
+}
+
+/** Como `sharedReadNow`, pero el rechazo de admisión llega como promesa rechazada. */
+export function sharedRead<T>(build: () => Promise<T>, options: SharedReadOptions = {}): Promise<T> {
+  try {
+    return sharedReadNow(build, options);
+  } catch (error) {
+    return Promise.reject(error);
+  }
 }
 
 /** El ámbito vigente, o `undefined` si no hay uno o ya se cerró. */
@@ -378,6 +444,9 @@ export async function scopedQuery(
   try {
     // Una sola ida y vuelta: sin parámetros, el protocolo simple admite dos sentencias.
     await client.query(`BEGIN; SET LOCAL statement_timeout = ${ms}`);
+    // El pedido se cortó entre el BEGIN y el envío de la consulta: `pg_cancel_backend`
+    // ya se pidió sobre un backend ocioso y no la alcanzaría; no se envía.
+    if (scope.signal?.aborted) throw new ScopeAborted();
     const result = await client.query(...args);
     await client.query('COMMIT');
     return result;

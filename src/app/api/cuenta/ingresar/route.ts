@@ -1,4 +1,4 @@
-import { admit, clientIp, remaining, reserve } from '@/lib/ip-limit';
+import { admit, claveCompuesta, clientIp, remaining, reserve } from '@/lib/ip-limit';
 import { normalizeEmail, safeReturnPath } from '@/lib/cuenta/puro';
 import {
   accountsAreConfigured,
@@ -55,7 +55,8 @@ export async function POST(request: Request): Promise<Response> {
     return refuse(400, 'VALIDATION_ERROR', 'Escribir la contraseña.', { field: 'password' });
   }
 
-  const clave = `${email}|${ip}`;
+  // Resumida y no concatenada: una clave `correo|ip` se recortaría a 64 caracteres.
+  const clave = claveCompuesta(email, ip);
   if (remaining('cuenta-ingresar-correo', clave, 5, QUINCE_MINUTOS) === 0) return tooMany(QUINCE_MINUTOS / 1000);
   const intento = reserve('cuenta-ingresar-correo', clave, 1, QUINCE_MINUTOS);
 

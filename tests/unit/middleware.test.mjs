@@ -71,23 +71,41 @@ test('el matcher excluye los estáticos de Next', () => {
 
 /* ---------------------------- Contrato con #25 ---------------------------- */
 
+// Se EJECUTA el middleware real: lo que importa es qué responde, no cómo está escrito.
+
+test('/api/v1 con un método que no lee: 405 JSON con Allow, sea cual sea el host', () => {
+  for (const metodo of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    const res = conPortal(undefined, () => middleware(pedir('/api/v1/series', {}, metodo)));
+    assert.equal(res.status, 405, metodo);
+    assert.equal(res.headers.get('allow'), 'GET, HEAD, OPTIONS', metodo);
+    assert.match(res.headers.get('content-type') ?? '', /application\/json/u, metodo);
+  }
+  // `/api/v1` a secas también.
+  assert.equal(conPortal(undefined, () => middleware(pedir('/api/v1', {}, 'POST'))).status, 405);
+});
+
+test('el 405 de /api/v1 va ANTES de decidir lo del portal: en el host del portal sigue siendo 405, no un redirect', () => {
+  const res = conPortal(PORTAL, () => middleware(pedir('/api/v1/series', enElPortal(), 'POST')));
+  assert.equal(res.status, 405);
+  assert.equal(res.headers.get('location'), null);
+  // Control: el mismo camino con GET en el host del portal SÍ lo decide el portal (no es ruta del portal).
+  const lectura = conPortal(PORTAL, () => middleware(pedir('/api/v1/series', enElPortal(), 'GET')));
+  assert.equal(lectura.status, 307);
+  assert.equal(lectura.headers.get('location'), `https://${PORTAL}/admin/login`);
+});
+
+test('/api/v1 con GET, HEAD y OPTIONS no se toca fuera del portal; y otras rutas no reciben el 405', () => {
+  for (const metodo of ['GET', 'HEAD', 'OPTIONS']) {
+    const res = conPortal(undefined, () => middleware(pedir('/api/v1/series', {}, metodo)));
+    assert.equal(res.headers.get('x-middleware-next'), '1', metodo);
+  }
+  // Un POST a otra ruta (la cuenta, el portal) no es asunto del 405 de la API.
+  const otra = conPortal(undefined, () => middleware(pedir('/api/cuenta/recuperar', {}, 'POST')));
+  assert.equal(otra.headers.get('x-middleware-next'), '1');
+});
+
+// El comentario del contrato no se puede ejecutar: es lectura del archivo, y es la única prueba de texto que queda.
 const fuente = readFileSync(new URL('../../src/middleware.ts', import.meta.url), 'utf8');
-
-test('la firma admite una Response de la API (405 de /api/v1) además de NextResponse', () => {
-  assert.match(fuente, /middleware\(request: NextRequest\): NextResponse \| Response/);
-});
-
-test('el 405 de /api/v1, si ya está integrado, es la PRIMERA sentencia y va antes del portal', () => {
-  const cuerpo = fuente.slice(fuente.indexOf('export function middleware'));
-  const alPortal = cuerpo.indexOf('portalDecisionFor');
-  assert.ok(alPortal > 0, 'el middleware llama a portalDecisionFor');
-  const el405 = cuerpo.indexOf('methodNotAllowedResponse(request.method)');
-  if (el405 === -1) return; // #25 todavía no está integrada: solo rige la firma y el comentario del contrato.
-  assert.ok(el405 < alPortal, 'el 405 de /api/v1 va antes de decidir lo del portal');
-  const antes = cuerpo.slice(cuerpo.indexOf('{') + 1, el405);
-  // Nada ejecutable entre la apertura de la función y el 405, salvo sacar la ruta.
-  assert.doesNotMatch(antes.replace(/const \{ pathname: path \} = request\.nextUrl;/u, ''), /portalDecisionFor|NextResponse\./u);
-});
 
 test('el comentario documenta el contrato para quien integre las dos ramas', () => {
   assert.match(fuente, /CONTRATO con la rama `fix\/api-v1-limites`/);
