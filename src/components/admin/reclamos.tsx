@@ -271,7 +271,7 @@ function ClaimItem({
           ) : null}
 
           <p className="admin-cliente-hint">
-            Mirar el pago en la app de Yape (monto, glosa con {reclamo.orderCode} y número de operación). Si coincide, el núcleo calcula
+            Mirar el pago en la app de Yape (monto, mensaje con {reclamo.orderCode} y número de operación). Si coincide, el núcleo calcula
             la vigencia{suggestedCover ? `: cubriría hasta alrededor del ${dateOnly(suggestedCover)}` : ''}.
           </p>
           <PaymentForm
