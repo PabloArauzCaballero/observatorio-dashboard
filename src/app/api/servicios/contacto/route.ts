@@ -1,6 +1,6 @@
 import { after } from 'next/server';
 import { acusesPorDia, operatorMailbox, pagoConfigurado } from '@/lib/cobro';
-import { acuseCorreo, avisoOperadorCorreo, claveCorreo, lineaDePrecio, orderCode } from '@/lib/cobro-puro';
+import { acuseCorreo, avisoOperadorCorreo, claveCorreo, lineaDePrecio, orderCode, resumenOperadorCorreo } from '@/lib/cobro-puro';
 import { mailIsConfigured, sendMail } from '@/lib/cuenta/correo';
 import { checkInquiry, type InquiryInput } from '@/lib/inquiry';
 import { DAY_MS, HOUR_MS, admit, clientIp } from '@/lib/ip-limit';
@@ -29,6 +29,13 @@ import { inquiriesAreConfigured, recordInquiry } from '@/lib/servicios';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
+/**
+ * Cuántos avisos individuales por pedido recibe el operador por hora, de cualquier
+ * dirección. El tope por IP (5 por hora) no basta contra quien tiene muchas: pasado
+ * este tope se manda UN resumen por hora y los pedidos siguen guardándose en el núcleo.
+ */
+const AVISOS_OPERADOR_POR_HORA = 30;
+
 const SENT = { ok: true, mensaje: 'Pedido recibido. La respuesta llega por correo en un día hábil.' };
 
 /** Los correos de un pedido nuevo: el aviso al operador y el acuse al cliente. Ninguno puede romper la respuesta. */
@@ -37,34 +44,44 @@ async function notifyInquiry(input: InquiryInput, codigo: string): Promise<void>
   try {
     const operador = operatorMailbox();
     if (operador) {
-      await sendMail({
-        to: operador,
-        ...avisoOperadorCorreo({
-          codigo,
-          nombre: input.fullName,
-          correo: input.email,
-          organizacion: input.organization,
-          telefono: input.phone,
-          planNombre,
-          mensaje: input.message,
-        }),
-      });
+      if (admit('servicios-aviso-operador', 'todos', AVISOS_OPERADOR_POR_HORA, HOUR_MS).ok) {
+        await sendMail({
+          to: operador,
+          ...avisoOperadorCorreo({
+            codigo,
+            nombre: input.fullName,
+            correo: input.email,
+            organizacion: input.organization,
+            telefono: input.phone,
+            planNombre,
+            mensaje: input.message,
+          }),
+        });
+      } else if (admit('servicios-aviso-resumen', 'todos', 1, HOUR_MS).ok) {
+        // Pasado el tope, un solo correo por hora avisa que hay más pedidos de los que se avisan uno a uno.
+        await sendMail({ to: operador, ...resumenOperadorCorreo(AVISOS_OPERADOR_POR_HORA) });
+      }
     }
-    // Al correo que escribió quien llena el formulario: dos acuses al día por buzón y un tope diario global.
-    if (
-      mailIsConfigured() &&
-      admit('servicios-acuse', claveCorreo(input.email), 2, DAY_MS).ok &&
-      admit('servicios-acuse-global', 'todos', acusesPorDia(), DAY_MS).ok
-    ) {
-      await sendMail({
-        to: input.email,
-        ...acuseCorreo({
-          codigo,
-          planNombre,
-          precio: lineaDePrecio(PLANS, input.planCode),
-          pago: pagoConfigurado(),
-        }),
-      });
+    // Al correo que escribió quien llena el formulario: un tope diario global y dos acuses al día por buzón.
+    // El tope global se mira PRIMERO: con el cupo de un buzón gastado antes, un pedido que el tope global
+    // rechaza le quitaría su acuse a quien sí lo merece; y si el buzón ya agotó los suyos, se devuelve el global.
+    if (mailIsConfigured()) {
+      const cupoDia = admit('servicios-acuse-global', 'todos', acusesPorDia(), DAY_MS);
+      if (cupoDia.ok) {
+        if (!admit('servicios-acuse', claveCorreo(input.email), 2, DAY_MS).ok) {
+          cupoDia.deshacer?.();
+        } else {
+          await sendMail({
+            to: input.email,
+            ...acuseCorreo({
+              codigo,
+              planNombre,
+              precio: lineaDePrecio(PLANS, input.planCode),
+              pago: pagoConfigurado(),
+            }),
+          });
+        }
+      }
     }
   } catch {
     console.error('[servicios] no se pudieron mandar los correos del pedido');

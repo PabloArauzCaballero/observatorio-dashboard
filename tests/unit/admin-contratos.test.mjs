@@ -274,6 +274,18 @@ test('el cuerpo del pago lleva coversUntil solo si el operador lo escribió, con
   assert.ok(!('confirmAmountMismatch' in buildPaymentBody({ amountBob: 1, reference: 'ABC12345', confirmAmountMismatch: false })));
 });
 
+test('un motivo SIN fecha no viaja: el núcleo exige 5 a 300 letras y un motivo suelto de 1 a 4 sería un 400 sin explicación', () => {
+  for (const reason of ['x', 'abc', 'ok', 'un motivo largo sin fecha que corregir']) {
+    const body = buildPaymentBody({ amountBob: 150, reference: 'ABC12345', reason });
+    assert.ok(!('reason' in body), `«${reason}»`);
+    assert.ok(!('coversUntil' in body));
+  }
+  // Con fecha, el motivo sí viaja y la validación de 5 a 300 la hace coverageOverrideProblem ANTES de enviar.
+  assert.equal(buildPaymentBody({ amountBob: 150, reference: 'ABC12345', coversUntil: '2027-01-31', reason: 'cinco' }).reason, 'cinco');
+  assert.match(coverageOverrideProblem('2027-01-31', 'abc', '2026-12-06') ?? '', /al menos 5 letras/u);
+  assert.equal(coverageOverrideProblem('2027-01-31', 'cinco', '2026-12-06'), null);
+});
+
 test('el número de operación pide al menos 6 letras o cifras tras normalizar, y solo avisa', () => {
   assert.equal(OPERATION_MIN, 6);
   assert.match(operationProblem('') ?? '', /número de operación de Yape/u);
@@ -519,6 +531,47 @@ test('tras registrar un pago y olvidar la cuenta con sus miembros, el plan nuevo
   assert.equal(seen.value.entitled, true);
   assert.equal((await members.through('B/m1', member.read, 5)).cached, true);
   assert.equal((await members.through('A/m1', member.read, 5)).cached, false);
+});
+
+test('un olvido que llega MIENTRAS la lectura espera la red no deja reinstalada la cuenta vieja', async () => {
+  const memory = createFreshMemory();
+  const core = nucleo({ planCode: 'analista', entitled: false });
+  // La lectura sale hacia el núcleo con la cuenta de ANTES del pago y tarda en volver.
+  let release;
+  const slow = async () => {
+    const before = { ok: true, value: { ...core.state } };
+    await new Promise((resolve) => (release = resolve));
+    return before;
+  };
+  const pending = memory.through('A', slow, 0);
+  // Mientras espera, se registra el pago y se olvida la cuenta.
+  core.state.planCode = 'profesional';
+  core.state.entitled = true;
+  memory.forget('A');
+  release();
+  const late = await pending;
+  assert.equal(late.ok, true);
+  assert.equal(late.cached, false);
+  assert.equal(memory.size(), 0, 'la lectura vieja se entrega a quien la pidió pero NO se guarda');
+  // La siguiente lectura va al núcleo y ve el plan nuevo, no la cuenta vieja durante 5 s.
+  const next = await memory.through('A', core.read, 10);
+  assert.equal(next.cached, false);
+  assert.equal(next.value.planCode, 'profesional');
+  assert.equal(next.value.entitled, true);
+  // Con forgetPrefix pasa lo mismo.
+  const members = createFreshMemory();
+  const pendingMember = members.through('A/m1', async () => {
+    await new Promise((resolve) => (release = resolve));
+    return { ok: true, value: { status: 'ACTIVE' } };
+  }, 0);
+  members.forgetPrefix('A/');
+  release();
+  await pendingMember;
+  assert.equal(members.size(), 0);
+  // Sin olvido de por medio, la lectura sí se guarda.
+  const quiet = createFreshMemory();
+  await quiet.through('A', core.read, 0);
+  assert.equal(quiet.size(), 1);
 });
 
 test('una respuesta mala o sin forma no se guarda, y 404 se distingue de núcleo caído', async () => {

@@ -117,7 +117,8 @@ const PREGUNTAS: ReadonlyArray<{ pregunta: string; respuesta: string }> = [
  * ninguna promesa que los datos no cumplan. Las cifras de cada plan salen de
  * `src/lib/plans.ts`, que es también lo que aplican las descargas y el chat, así
  * que lo que se anuncia aquí y lo que el sitio hace no pueden separarse. Los
- * X
+ * precios son fijos, en bolivianos y por Yape; el pedido de un plan viaja por
+ * el formulario de esta página y se paga con el código de pedido que se devuelve.
  */
 export default async function ServiciosPage({
   searchParams,

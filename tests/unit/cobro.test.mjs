@@ -304,14 +304,27 @@ test('una referencia repetida se reconoce sin importar mayúsculas, espacios ni 
   assert.equal(referenciaRepetida('--', pagos), false, 'una referencia sin letras ni dígitos no se compara');
 });
 
-test('la fila de un reverso no cuenta como referencia gastada; la del pago anulado, sí', () => {
+test('la fila de un reverso no cuenta como referencia gastada, y tampoco el pago anulado: el núcleo la libera', () => {
+  // El libro como lo manda el núcleo: el reverso nombra al pago (`reversesPaymentId`) y el pago a su reverso.
   const pagos = [
-    { reference: 'OP-123456', kind: 'PAYMENT' },
-    { reference: 'OP-123456', kind: 'REVERSAL' },
-    { reference: 'ANULACION-9', kind: 'REVERSAL' },
+    { subscriberPaymentId: 'p1', reference: 'OP-123456', kind: 'PAYMENT', reversedByPaymentId: 'r1' },
+    { subscriberPaymentId: 'r1', reference: 'OP-123456', kind: 'REVERSAL', reversesPaymentId: 'p1' },
+    { subscriberPaymentId: 'r2', reference: 'ANULACION-9', kind: 'REVERSAL' },
+    { subscriberPaymentId: 'p2', reference: 'OP-777777', kind: 'PAYMENT' },
   ];
-  assert.equal(referenciaRepetida('op123456', pagos), true, 'el pago anulado sigue gastando su referencia');
-  assert.equal(referenciaRepetida('anulacion9', pagos), false);
+  assert.equal(referenciaRepetida('op123456', pagos), false, 'el pago anulado libera su referencia: puede registrarse de nuevo');
+  assert.equal(referenciaRepetida('anulacion9', pagos), false, 'la fila del reverso no es un pago');
+  assert.equal(referenciaRepetida('op777777', pagos), true, 'un pago en pie sí gasta su referencia');
+});
+
+test('un pago anulado solo por lo que dice su reverso (sin marca propia) tampoco gasta su referencia', () => {
+  const pagos = [
+    { subscriberPaymentId: 'p1', reference: 'OP-555555', kind: 'PAYMENT' },
+    { subscriberPaymentId: 'r1', reference: 'OP-555555', kind: 'REVERSAL', reversesPaymentId: 'p1' },
+  ];
+  assert.equal(referenciaRepetida('OP-555555', pagos), false);
+  // Si otro pago en pie usó la misma referencia, sigue repetida (no puede pasar en el núcleo, pero el aviso no se calla).
+  assert.equal(referenciaRepetida('OP-555555', [...pagos, { subscriberPaymentId: 'p3', reference: 'op 555555', kind: 'PAYMENT' }]), true);
 });
 
 /* ------------------------------------------------------- portapapeles */
@@ -354,6 +367,9 @@ test('la clave del correo junta las variantes de un mismo buzón', () => {
   assert.equal(claveCorreo('ana​@empresa.com'), 'ana@empresa.com');
   assert.equal(claveCorreo('ＡＮＡ@empresa.com'), 'ana@empresa.com', 'NFKC');
   assert.equal(claveCorreo('sin-arroba'), 'sin-arroba');
+  assert.equal(claveCorreo('ana@gmail.com.'), 'ana@gmail.com', 'el punto final del dominio (forma absoluta) es el mismo buzón');
+  assert.equal(claveCorreo('Ana@GoogleMail.com..'), 'ana@gmail.com');
+  assert.equal(claveCorreo('ana@empresa.com.'), 'ana@empresa.com');
   assert.equal(claveCorreo('+solo@x.com'), '+solo@x.com', 'un «+» al comienzo no es una etiqueta');
 });
 
@@ -379,7 +395,7 @@ test('la fecha sugerida parte del mayor entre hoy y la vigencia actual', () => {
 /* ------------------------------------------------------------- correos */
 
 test('el acuse es texto fijo más el código: nada de lo escrito en el formulario entra al cuerpo', () => {
-  const base = { codigo: 'DB-AB23-CD45', planNombre: 'Analista', precio: 'Bs 350 por mes', pago: pagoEstado({}) };
+  const base = { codigo: 'DB-AB23-CD45', planNombre: 'Analista', precio: 'Bs 150 por mes', pago: pagoEstado({}) };
   const limpio = acuseCorreo(base);
   // Aunque un llamador pase datos de quien llenó el formulario, el acuse no los lee.
   const contaminado = acuseCorreo({
@@ -392,11 +408,11 @@ test('el acuse es texto fijo más el código: nada de lo escrito en el formulari
   assert.ok(limpio.subject.includes('DB-AB23-CD45'));
   assert.ok(limpio.text.includes('Código de pedido: DB-AB23-CD45'));
   assert.ok(limpio.text.includes('Pago por Yape a nombre de Pablo Arauz Caballero'));
-  assert.ok(limpio.text.includes('Bs 350 por mes'));
+  assert.ok(limpio.text.includes('Bs 150 por mes'));
 });
 
 test('el acuse nombra solo las vías de contacto que están configuradas', () => {
-  const base = { codigo: 'DB-AB23-CD45', planNombre: 'Analista', precio: 'Bs 350 por mes' };
+  const base = { codigo: 'DB-AB23-CD45', planNombre: 'Analista', precio: 'Bs 150 por mes' };
   const sin = acuseCorreo({ ...base, pago: pagoEstado({}) });
   assert.ok(!sin.text.includes('WhatsApp'));
   assert.ok(!sin.text.includes('null'));
