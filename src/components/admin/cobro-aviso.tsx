@@ -1,5 +1,7 @@
 import Link from 'next/link';
 import { operatorMailbox, pagoConfigurado } from '@/lib/cobro';
+import { PAGO_DEFAULTS } from '@/lib/cobro-puro';
+import { paymentSetupProblems } from '@/lib/cuenta/admin-puro';
 
 /**
  * Lo que el operador debe saber antes de cobrar: si los datos de pago están
@@ -13,12 +15,27 @@ import { operatorMailbox, pagoConfigurado } from '@/lib/cobro';
 export function CobroAviso({ nuevos, enlazar = true }: { nuevos: number | null; enlazar?: boolean }) {
   const pago = pagoConfigurado();
   const buzon = operatorMailbox();
+  // Un QR que es un archivo del sitio y no está en `public/` no es una variable mal escrita: se nombra el archivo.
+  const falta = pago.configurado
+    ? null
+    : paymentSetupProblems(pago.faltan, (process.env.SERVICIOS_QR_URL ?? '').trim() || PAGO_DEFAULTS.qrUrl);
   return (
     <>
-      {!pago.configurado ? (
+      {falta ? (
         <p className="admin-aviso-cobro" role="alert">
-          <strong>Configuración de cobro incompleta.</strong> El sitio muestra «Pago en configuración» a los clientes. En esta
-          aplicación faltan o son inválidas: <code>{pago.faltan.join(', ')}</code>.
+          <strong>Configuración de cobro incompleta.</strong> El sitio muestra «Pago en configuración» a los clientes.
+          {falta.missingFile ? (
+            <>
+              {' '}
+              El archivo del QR de Yape (<code>{falta.missingFile}</code>) no está en esta aplicación.
+            </>
+          ) : null}
+          {falta.variables.length > 0 ? (
+            <>
+              {' '}
+              En esta aplicación faltan o son inválidas: <code>{falta.variables.join(', ')}</code>.
+            </>
+          ) : null}
         </p>
       ) : null}
       {nuevos !== null && nuevos > 0 ? (

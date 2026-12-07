@@ -1,3 +1,4 @@
+import { REASON_MAX, REASON_MIN } from '@/lib/cuenta/admin-puro';
 import { BILLING_PERIODS, PAID_PLAN_CODES, isUuid } from '@/lib/cuenta/puro';
 import { OPERATOR_STATUSES, adminError, adminOk, coreRefusal, operatorFor, updateAccount } from '@/lib/cuenta/admin';
 
@@ -47,12 +48,21 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (limpio.length > max) return invalid(`Un dato de la cuenta pasa de ${max} caracteres.`);
     changes[campo] = limpio || null;
   }
+  // Por qué cambia el plan o el estado: el núcleo lo guarda en el historial de la cuenta.
+  const reason = body['reason'];
+  if (reason !== undefined && reason !== null && reason !== '') {
+    const clean = typeof reason === 'string' ? reason.replace(/\s+/gu, ' ').trim() : '';
+    if (clean.length < REASON_MIN || clean.length > REASON_MAX) {
+      return invalid(`El motivo debe tener entre ${REASON_MIN} y ${REASON_MAX} caracteres.`);
+    }
+    changes['reason'] = clean;
+  }
   const unlock = body['unlock'];
   if (unlock !== undefined) {
     if (unlock !== true) return invalid('El desbloqueo no es válido.');
     changes['unlock'] = true;
   }
-  if (Object.keys(changes).length === 0) return invalid('No hay cambios.');
+  if (Object.keys(changes).filter((key) => key !== 'reason').length === 0) return invalid('No hay cambios.');
 
   const result = await updateAccount(session, id, changes);
   if (!result.ok) return coreRefusal('actualizar cuenta', result);

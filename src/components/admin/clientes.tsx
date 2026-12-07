@@ -1,15 +1,27 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { day, instant } from '@/components/admin/format';
+import { StateBadge } from '@/components/admin/state-badge';
 import {
-  coberturaSugerida,
+  buildLedger,
+  buildPaymentBody,
+  coverageOverrideProblem,
+  eventLine,
+  operationProblem,
+  REASON_MAX,
+  REASON_MIN,
+  type EventItem,
+  type LedgerItem,
+  type LedgerLine,
+} from '@/lib/cuenta/admin-puro';
+import {
+  copiarTexto,
   cotejarMonto,
   diaDeLaPaz,
   formatAmount,
-  orderCode,
   parseAmount,
   precioDeLista,
   referenciaRepetida,
@@ -32,19 +44,35 @@ export const PLAN_OPTIONS = [
   { value: 'institucional', label: 'Institucional' },
 ] as const;
 
-/** Los estados que el operador fija a mano; el servidor valida la misma lista (`OPERATOR_STATUSES`). */
+/**
+ * Los estados a los que el operador lleva una cuenta; el servidor valida la
+ * misma lista (`OPERATOR_STATUSES`). Prueba y Pendiente no son destino: una
+ * cuenta no vuelve a ellos, y «Activa» exige un pago registrado.
+ */
 export const STATUS_OPTIONS = [
-  { value: 'TRIAL', label: 'Prueba' },
   { value: 'ACTIVE', label: 'Activa' },
   { value: 'SUSPENDED', label: 'Suspendida' },
   { value: 'CANCELLED', label: 'Cancelada' },
 ] as const;
 
-type Outcome = { ok: true; data: Record<string, unknown> | null } | { ok: false; message: string };
+/** Lo que contestó el tablero: los datos, o el mensaje en español y, si lo trae, el código y los datos del rechazo. */
+type Failure = { ok: false; message: string; code: string | null; details: Record<string, unknown> | null };
+type Outcome = { ok: true; data: Record<string, unknown> | null } | Failure;
 
 const messageOf = (data: Record<string, unknown> | null, status: number): string =>
   (data?.['error'] as { message?: string } | undefined)?.message ??
   (status === 401 ? 'La sesión venció. Volver a ingresar al portal.' : 'No se pudo completar la acción.');
+
+const failureOf = (data: Record<string, unknown> | null, status: number): Failure => {
+  const error = data?.['error'] as { code?: unknown; details?: unknown } | undefined;
+  const details = error?.details && typeof error.details === 'object' ? (error.details as Record<string, unknown>) : null;
+  return {
+    ok: false,
+    message: messageOf(data, status),
+    code: typeof error?.code === 'string' ? error.code : null,
+    details,
+  };
+};
 
 async function send(url: string, method: 'POST' | 'PATCH', csrf: string, body?: unknown): Promise<Outcome> {
   try {
@@ -54,9 +82,9 @@ async function send(url: string, method: 'POST' | 'PATCH', csrf: string, body?: 
       body: JSON.stringify(body ?? {}),
     });
     const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-    return response.ok ? { ok: true, data } : { ok: false, message: messageOf(data, response.status) };
+    return response.ok ? { ok: true, data } : failureOf(data, response.status);
   } catch {
-    return { ok: false, message: 'Sin conexión con el servidor. Volver a intentar.' };
+    return { ok: false, message: 'Sin conexión con el servidor. Volver a intentar.', code: null, details: null };
   }
 }
 
@@ -74,30 +102,49 @@ async function read<T>(url: string): Promise<{ ok: true; items: T[] } | { ok: fa
 /** Una fecha `YYYY-MM-DD` leída al mediodía, para que el huso de La Paz no la corra un día. */
 const dateOnly = (value: string): string => day(/^\d{4}-\d{2}-\d{2}$/u.test(value) ? `${value}T12:00:00Z` : value);
 
-const BOB = new Intl.NumberFormat('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const bolivianos = (value: string): string => {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? `Bs ${BOB.format(parsed)}` : `Bs ${value}`;
-};
-
 interface IssuedLink {
   link: string;
   emailed: boolean;
   mailConfigured: boolean;
+  /** Cuándo vence el enlace, tal como lo dijo el núcleo. */
+  expiresAt: string | null;
 }
 
-function LinkBox({ link, emailed, mailConfigured }: IssuedLink) {
+/** Copia con `navigator.clipboard` si existe (no en http, como Contabo por IP) y, si no, con un campo temporal. */
+function copyFromBrowser(value: string): Promise<boolean> {
+  return copiarTexto(value, {
+    clipboard: typeof navigator === 'undefined' ? null : navigator.clipboard,
+    execCommand: (text) => {
+      const field = document.createElement('textarea');
+      field.value = text;
+      field.setAttribute('readonly', '');
+      field.style.position = 'fixed';
+      field.style.top = '0';
+      field.style.opacity = '0';
+      document.body.appendChild(field);
+      field.select();
+      try {
+        return document.execCommand('copy');
+      } finally {
+        document.body.removeChild(field);
+      }
+    },
+  });
+}
+
+function LinkBox({ link, emailed, mailConfigured, expiresAt }: IssuedLink) {
   const id = useId();
   const [copy, setCopy] = useState<'idle' | 'done' | 'failed'>('idle');
   return (
     <div className="admin-cliente-enlace" role="status">
       <p>
-        <strong>Enlace de un solo uso.</strong>{' '}
+        <strong>Enlace de un solo uso{expiresAt ? `, vence el ${instant(expiresAt)}` : ''}.</strong>{' '}
         {emailed
           ? 'Se mandó por correo al cliente; también queda aquí para copiarlo.'
           : mailConfigured
             ? 'El correo no salió: copiar el enlace y mandarlo a mano.'
-            : 'Este despliegue no manda correos: copiar el enlace y mandarlo a mano.'}
+            : 'Este despliegue no manda correos: copiar el enlace y mandarlo a mano.'}{' '}
+        Un enlace nuevo deja sin efecto los anteriores de esa cuenta.
       </p>
       <label className="sr-only" htmlFor={id}>
         Enlace de un solo uso
@@ -106,24 +153,28 @@ function LinkBox({ link, emailed, mailConfigured }: IssuedLink) {
       <button
         type="button"
         onClick={() => {
-          void navigator.clipboard
-            .writeText(link)
-            .then(() => setCopy('done'))
-            .catch(() => setCopy('failed'));
+          void copyFromBrowser(link).then((copied) => setCopy(copied ? 'done' : 'failed'));
         }}
       >
         {copy === 'done' ? 'Copiado' : 'Copiar el enlace'}
       </button>
+      <span role="status" className="sr-only">
+        {copy === 'done' ? 'Enlace copiado' : ''}
+      </span>
       {copy === 'failed' ? <p>No se pudo copiar: seleccionar el texto y copiarlo a mano.</p> : null}
     </div>
   );
 }
 
-const issued = (data: Record<string, unknown> | null, key: 'link' | 'activationLink'): IssuedLink => ({
-  link: String(data?.[key] ?? ''),
-  emailed: data?.['emailed'] === true,
-  mailConfigured: data?.['mailConfigured'] === true,
-});
+const issued = (data: Record<string, unknown> | null, key: 'link' | 'activationLink'): IssuedLink => {
+  const expires = data?.[key === 'link' ? 'expiresAt' : 'activationExpiresAt'];
+  return {
+    link: String(data?.[key] ?? ''),
+    emailed: data?.['emailed'] === true,
+    mailConfigured: data?.['mailConfigured'] === true,
+    expiresAt: typeof expires === 'string' ? expires : null,
+  };
+};
 
 export function NewClientForm({
   csrf,
@@ -217,14 +268,7 @@ export function NewClientForm({
 
 /* ------------------------------ Ficha de cuenta ----------------------------- */
 
-interface PaymentItem {
-  subscriberPaymentId: string;
-  amountBob: string;
-  coversUntil: string;
-  reference: string | null;
-  recordedBy: string;
-  recordedAt: string;
-}
+type PaymentItem = LedgerItem & { amountBob: string };
 
 interface MemberItem {
   memberId: string;
@@ -274,17 +318,29 @@ function ListingNote<T>({
   return listing.items.length === 0 ? <p>{empty}</p> : null;
 }
 
+/** Lo que el formulario necesita saber de lo que contestó el tablero a un pago. */
+type PaymentOutcome = Outcome | null;
+
 /**
- * El formulario de un pago: el monto de lista del plan y el periodo ya puestos,
- * la fecha que corresponde sugerida y la referencia obligatoria.
+ * El formulario de un pago: el monto de lista del plan y el periodo ya puestos
+ * y la referencia obligatoria, que es el NÚMERO DE OPERACIÓN DE YAPE (el del
+ * comprobante), no el código de pedido: el código se repite en cada renovación,
+ * el número de operación es único por pago.
  *
- * Lo que el operador puede equivocar en dinero se le muestra antes de enviar:
- * un monto que no es el de lista, una referencia que ya está en otro pago de la
- * cuenta y una fecha que ya pasó. Las dos primeras no se bloquean —hay
- * descuentos, pagos partidos y correcciones legítimos— pero se confirman, y
- * solo una diferencia de monto confirmada viaja como `confirmAmountMismatch`.
+ * La vigencia NO se pide: la calcula el núcleo (un mes o un año desde el mayor
+ * entre hoy y la vigencia actual). Solo si hay que corregirla a mano se abre
+ * «Cubre hasta», con su motivo; mandarla siempre marcaría cada pago como
+ * corregido y haría fallar la renovación anual anticipada.
+ *
+ * Lo que el operador puede equivocar en dinero se le avisa antes de enviar: un
+ * monto que no es el de lista y un número de operación que ya figura en un pago
+ * de la cuenta. El segundo es solo un aviso —quien decide si una referencia es
+ * única es el núcleo, con un índice sobre todo el libro—; el primero se
+ * confirma, y esa confirmación viaja como `confirmAmountMismatch`. Si el núcleo
+ * ve una diferencia que el formulario no vio (el precio de lista es suyo), la
+ * muestra con su precio y pide la misma confirmación.
  */
-function PaymentForm({
+export function PaymentForm({
   accountId,
   planCode,
   period,
@@ -293,75 +349,84 @@ function PaymentForm({
   busy,
   idle,
   onSubmit,
+  initial,
 }: {
   accountId: string;
   planCode: string;
   period: Periodo;
+  /** Hasta cuándo está vigente hoy; solo se muestra, el núcleo hace la cuenta. */
   paidUntil: string | null;
   /** Los pagos ya registrados; `null` mientras se cargan. */
   known: readonly PaymentItem[] | null;
   busy: boolean;
   idle: boolean;
-  onSubmit: (body: Record<string, unknown>, reset: () => void) => void;
+  onSubmit: (body: Record<string, unknown>, reset: () => void) => Promise<PaymentOutcome> | PaymentOutcome;
+  /** Para abrirlo ya lleno, como una cola de pagos por verificar: monto y número de operación. */
+  initial?: { amount?: string; reference?: string };
 }) {
   const formId = useId();
   const list = precioDeLista(PLANS, planCode, period);
   const expected = list?.monto != null ? formatAmount(list.monto) : '';
-  const suggested = coberturaSugerida(paidUntil, period, Date.now());
-  const [amount, setAmount] = useState(expected);
-  const [covers, setCovers] = useState(suggested);
-  const [reference, setReference] = useState('');
+  const [amount, setAmount] = useState(initial?.amount ?? expected);
+  const [reference, setReference] = useState(initial?.reference ?? '');
+  const [covers, setCovers] = useState('');
+  const [reason, setReason] = useState('');
   const [confirmDifference, setConfirmDifference] = useState(false);
-  const [confirmRepeat, setConfirmRepeat] = useState(false);
+  const [coreList, setCoreList] = useState<number | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
-  // Tras un pago, o al cambiar el plan, la cuenta cambia: el monto y la fecha vuelven a ser los de lista.
+  // Al cambiar el plan o el periodo, el monto vuelve a ser el de lista.
   useEffect(() => {
-    setAmount(expected);
-    setCovers(suggested);
-  }, [expected, suggested]);
+    setAmount(initial?.amount ?? expected);
+  }, [expected, initial?.amount]);
 
-  const accountCode = orderCode(accountId);
   const parsed = parseAmount(amount);
   const comparison = parsed.ok ? cotejarMonto(parsed.value, list) : null;
-  const repeated = known !== null && referenciaRepetida(reference, known);
+  const differs = comparison === 'distinto' || coreList !== null;
+  const listForText = coreList ?? list?.monto ?? null;
+  // Anular un pago libera su número de operación: solo cuentan los pagos que siguen en pie.
+  const standing = known === null ? null : buildLedger(known).lines.filter((line) => line.kind === 'PAYMENT' && !line.voided).map((line) => line.item);
+  const repeated = standing !== null && referenciaRepetida(reference, standing);
   const planName = PLANS.find((plan) => plan.code === planCode)?.nombre ?? planCode;
   const periodWord = period === 'ANNUAL' ? 'anual' : 'mensual';
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setProblem(null);
     if (!parsed.ok) return setProblem(parsed.reason);
-    const ref = reference.replace(/\s+/gu, ' ').trim();
-    if (ref.length < 3) {
-      return setProblem('Falta la referencia: el código de pedido del cliente o el número de la transacción.');
-    }
-    if (!/^\d{4}-\d{2}-\d{2}$/u.test(covers) || covers < diaDeLaPaz(Date.now())) {
-      return setProblem('«Cubre hasta» debe ser una fecha de hoy en adelante.');
-    }
-    if (comparison === 'distinto' && !confirmDifference) {
+    const missing = operationProblem(reference);
+    if (missing) return setProblem(missing);
+    const override = coverageOverrideProblem(covers, reason, diaDeLaPaz(Date.now()));
+    if (override) return setProblem(override);
+    if (differs && !confirmDifference) {
       return setProblem('El monto no es el de lista: confirmar la diferencia o corregir el monto.');
     }
-    if (repeated && !confirmRepeat) {
-      return setProblem('Esa referencia ya está en otro pago de la cuenta: confirmar que es un pago distinto o corregirla.');
-    }
-    onSubmit(
-      {
+    const outcome = await onSubmit(
+      buildPaymentBody({
         amountBob: parsed.value,
+        reference,
         coversUntil: covers,
-        reference: ref,
-        ...(comparison === 'distinto' && confirmDifference ? { confirmAmountMismatch: true } : {}),
-      },
+        reason,
+        confirmAmountMismatch: differs && confirmDifference,
+      }),
       () => {
         setReference('');
+        setCovers('');
+        setReason('');
         setConfirmDifference(false);
-        setConfirmRepeat(false);
+        setCoreList(null);
       },
     );
+    // El núcleo vio una diferencia con su precio de lista que el formulario no vio: se muestra y se pide confirmar.
+    if (outcome && !outcome.ok && outcome.code === 'PAYMENT_AMOUNT_MISMATCH') {
+      const listed = Number(outcome.details?.['listPriceBob']);
+      setCoreList(Number.isFinite(listed) ? listed : (list?.monto ?? 0));
+      setConfirmDifference(false);
+    }
   };
 
   return (
-    <form className="admin-cliente-form" onSubmit={submit} aria-busy={busy} noValidate>
+    <form className="admin-cliente-form" onSubmit={(event) => void submit(event)} aria-busy={busy} noValidate>
       <label>
         Monto (Bs)
         <input
@@ -375,55 +440,71 @@ function PaymentForm({
           onChange={(event) => {
             setAmount(event.target.value);
             setConfirmDifference(false);
+            setCoreList(null);
           }}
           aria-describedby={`${formId}-lista`}
         />
       </label>
       <label>
-        Cubre hasta
-        <input name="coversUntil" type="date" required value={covers} onChange={(event) => setCovers(event.target.value)} />
-      </label>
-      <label>
-        Referencia o código de pedido
+        N.º de operación de Yape
         <input
           name="reference"
           type="text"
           required
-          minLength={3}
+          minLength={6}
           maxLength={200}
           autoComplete="off"
-          placeholder="DB-XXXX-XXXX"
+          placeholder="el número del comprobante"
           value={reference}
-          onChange={(event) => {
-            setReference(event.target.value);
-            setConfirmRepeat(false);
-          }}
+          onChange={(event) => setReference(event.target.value)}
+          aria-describedby={`${formId}-operacion`}
         />
       </label>
       <p className="admin-cliente-hint" id={`${formId}-lista`}>
         {list?.monto != null
           ? `Precio de lista: Bs ${formatAmount(list.monto)}${list.desde ? ' o más' : ''} (${planName}, ${periodWord}). `
           : `${planName} ${periodWord}: precio a convenir, no hay monto de lista con qué compararlo. `}
-        Fecha sugerida: un {period === 'ANNUAL' ? 'año' : 'mes'} desde el mayor entre hoy y la vigencia actual.
+        {paidUntil ? `Hoy la cuenta está vigente hasta el ${day(paidUntil)}. ` : 'Hoy la cuenta no tiene vigencia. '}
+        El núcleo calcula lo que cubre el pago: un {period === 'ANNUAL' ? 'año' : 'mes'} desde el mayor entre hoy y esa fecha.
       </p>
-      <p className="admin-cliente-hint">
-        Referencia: preferible el código de pedido que el cliente puso en la glosa. Código de esta cuenta:{' '}
-        <code>{accountCode}</code>{' '}
-        <button type="button" onClick={() => setReference(accountCode)} disabled={reference === accountCode}>
-          Usarlo
-        </button>
+      <p className="admin-cliente-hint" id={`${formId}-operacion`}>
+        El número de operación identifica el pago y no puede registrarse dos veces. Se copia del comprobante de Yape del
+        cliente o de la app de Yape del negocio; el código de pedido no sirve aquí.
       </p>
-      {comparison === 'distinto' && parsed.ok ? (
+      {repeated ? (
+        <p className="admin-cliente-alerta" role="status">
+          Ese número ya figura en un pago de esta cuenta: el núcleo lo va a rechazar como repetido.
+        </p>
+      ) : null}
+      <details>
+        <summary>Corregir la vigencia (solo si hace falta)</summary>
+        <label>
+          Cubre hasta
+          <input name="coversUntil" type="date" value={covers} onChange={(event) => setCovers(event.target.value)} />
+        </label>
+        <label>
+          Motivo
+          <input
+            name="reason"
+            type="text"
+            maxLength={REASON_MAX}
+            autoComplete="off"
+            placeholder="por qué la fecha no es la que calcula el núcleo"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </label>
+        <p className="admin-cliente-hint">
+          Dejar la fecha vacía es lo normal. Escrita, reemplaza al cálculo del núcleo (no puede pasar de 13 meses) y el
+          motivo queda en el historial.
+        </p>
+      </details>
+      {differs && parsed.ok ? (
         <label className="admin-cliente-alerta admin-cliente-check" role="alert">
           <input type="checkbox" checked={confirmDifference} onChange={(event) => setConfirmDifference(event.target.checked)} />
-          El monto (Bs {formatAmount(parsed.value)}) no es el de lista (Bs {formatAmount(list?.monto ?? 0)}
-          {list?.desde ? ' o más' : ''}). Confirmo que es correcto.
-        </label>
-      ) : null}
-      {repeated ? (
-        <label className="admin-cliente-alerta admin-cliente-check" role="alert">
-          <input type="checkbox" checked={confirmRepeat} onChange={(event) => setConfirmRepeat(event.target.checked)} />
-          Esa referencia ya está en un pago de esta cuenta. Confirmo que es un pago distinto.
+          El monto (Bs {formatAmount(parsed.value)}) no es el de lista
+          {listForText !== null ? ` (Bs ${formatAmount(listForText)}${list?.desde && coreList === null ? ' o más' : ''})` : ''}.
+          Confirmo que es correcto.
         </label>
       ) : null}
       {problem ? (
@@ -435,6 +516,91 @@ function PaymentForm({
         {busy ? 'Registrando…' : known === null ? 'Comprobando pagos anteriores…' : 'Registrar pago'}
       </button>
     </form>
+  );
+}
+
+/** Un pago del libro: el pago, su reverso o un pago anulado, con el botón de anular en el último vigente. */
+function LedgerRow({
+  line,
+  voiding,
+  voidReason,
+  busy,
+  idle,
+  onAsk,
+  onReason,
+  onCancel,
+  onConfirm,
+}: {
+  line: LedgerLine;
+  voiding: boolean;
+  voidReason: string;
+  busy: boolean;
+  idle: boolean;
+  onAsk: () => void;
+  onReason: (value: string) => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const { item } = line;
+  const reasonId = useId();
+  return (
+    <li>
+      {line.kind === 'REVERSAL' ? (
+        <>
+          <StateBadge tone="warn" label="Reverso" /> anula {line.amountLabel}
+          {item.reason ? <> · Motivo: {item.reason}</> : null}
+        </>
+      ) : (
+        <>
+          {line.voided ? <s>{line.amountLabel}</s> : <strong>{line.amountLabel}</strong>}
+          {line.voided ? (
+            <>
+              {' '}
+              <StateBadge tone="unknown" label="Anulado" />
+            </>
+          ) : null}
+          , cubre hasta el {dateOnly(item.coversUntil)}
+          {item.reference ? <> · N.º {item.reference}</> : null}
+          {item.reason ? <> · {item.reason}</> : null}
+        </>
+      )}
+      <br />
+      <small>
+        Registrado el {instant(item.recordedAt)} por {item.recordedBy}
+      </small>
+      {line.canVoid && !voiding ? (
+        <>
+          {' '}
+          <button type="button" disabled={!idle} onClick={onAsk}>
+            Anular pago
+          </button>
+        </>
+      ) : null}
+      {line.canVoid && voiding ? (
+        <div className="admin-cliente-form" role="group" aria-label="Anular este pago">
+          <label htmlFor={reasonId}>Motivo de la anulación</label>
+          <input
+            id={reasonId}
+            type="text"
+            maxLength={REASON_MAX}
+            autoComplete="off"
+            placeholder="por qué se anula (queda en el historial)"
+            value={voidReason}
+            onChange={(event) => onReason(event.target.value)}
+          />
+          <p className="admin-cliente-hint">
+            El pago no se borra: se agrega un reverso y la vigencia se recalcula con lo que queda. Su número de operación
+            queda libre para registrarlo de nuevo si el pago era bueno.
+          </p>
+          <button type="button" disabled={!idle || voidReason.trim().length < REASON_MIN} onClick={onConfirm}>
+            {busy ? 'Anulando…' : 'Confirmar la anulación'}
+          </button>{' '}
+          <button type="button" disabled={!idle} onClick={onCancel}>
+            No anular
+          </button>
+        </div>
+      ) : null}
+    </li>
   );
 }
 
@@ -456,7 +622,7 @@ export function ClientActions({
   planCode: string;
   /** `MONTHLY` o `ANNUAL`: con el plan fija el monto de lista del pago. */
   billingPeriod: string;
-  /** Hasta cuándo está vigente hoy; el pago nuevo se suma desde ahí. */
+  /** Hasta cuándo está vigente hoy. */
   paidUntil: string | null;
   /** El estado guardado, no el efectivo: es el que el operador cambia. */
   status: string;
@@ -467,12 +633,29 @@ export function ClientActions({
 }) {
   const router = useRouter();
   const formId = useId();
+  const root = useRef<HTMLDetailsElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Failure | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [link, setLink] = useState<IssuedLink | null>(null);
+  const [voiding, setVoiding] = useState<string | null>(null);
+  const [voidReason, setVoidReason] = useState('');
   const [payments, loadPayments] = useListing<PaymentItem>(`/api/admin/clientes/${id}/pagos`);
   const [members, loadMembers] = useListing<MemberItem>(`/api/admin/clientes/${id}/miembros`);
+  const [events, loadEvents] = useListing<EventItem>(`/api/admin/clientes/${id}/eventos`);
+
+  // Un enlace a `#cuenta-<id>` (el de «esa operación ya está en otra cuenta») abre la ficha.
+  useEffect(() => {
+    const open = () => {
+      if (window.location.hash === `#cuenta-${id}` && root.current) {
+        root.current.open = true;
+        root.current.scrollIntoView({ block: 'center' });
+      }
+    };
+    open();
+    window.addEventListener('hashchange', open);
+    return () => window.removeEventListener('hashchange', open);
+  }, [id]);
 
   const run = async (
     what: string,
@@ -480,7 +663,7 @@ export function ClientActions({
     method: 'POST' | 'PATCH',
     body: unknown,
     after?: (data: Record<string, unknown> | null) => void,
-  ) => {
+  ): Promise<Outcome> => {
     setBusy(what);
     setProblem(null);
     setDone(null);
@@ -488,19 +671,39 @@ export function ClientActions({
     const result = await send(url, method, csrf, body);
     setBusy(null);
     if (!result.ok) {
-      setProblem(result.message);
-      return;
+      setProblem(result);
+      return result;
     }
     after?.(result.data);
     router.refresh();
+    return result;
+  };
+
+  const untilText = (answer: Record<string, unknown> | null): string => {
+    const until = (answer?.['account'] as { paidUntil?: string | null } | undefined)?.paidUntil;
+    return until ? `La cuenta queda vigente hasta el ${day(until)}.` : 'La cuenta queda sin vigencia.';
   };
 
   const pay = (body: Record<string, unknown>, reset: () => void) =>
-    void run('pago', `/api/admin/clientes/${id}/pagos`, 'POST', body, (answer) => {
+    run('pago', `/api/admin/clientes/${id}/pagos`, 'POST', body, (answer) => {
       reset();
-      const until = (answer?.['account'] as { paidUntil?: string | null } | undefined)?.paidUntil;
-      setDone(until ? `Pago registrado. La cuenta queda vigente hasta el ${day(until)}.` : 'Pago registrado.');
+      const notice = answer?.['notice'] as { code?: string; status?: string } | null | undefined;
+      const warning =
+        notice?.code === 'ACCOUNT_NOT_REACTIVATED'
+          ? ' Ojo: la cuenta no se reactivó sola (está suspendida o cancelada); reactivarla en «Plan y estado» si corresponde.'
+          : '';
+      setDone(`Pago registrado. ${untilText(answer)}${warning}`);
       void loadPayments();
+      void loadEvents();
+    });
+
+  const voidPay = (paymentId: string) =>
+    void run('anular', `/api/admin/clientes/${id}/pagos/${paymentId}/anular`, 'POST', { reason: voidReason }, (answer) => {
+      setVoiding(null);
+      setVoidReason('');
+      setDone(`Pago anulado. ${untilText(answer)}`);
+      void loadPayments();
+      void loadEvents();
     });
 
   const change = (event: FormEvent<HTMLFormElement>) => {
@@ -509,17 +712,22 @@ export function ClientActions({
     const body: Record<string, string> = {};
     const nextPlan = String(data.get('planCode') ?? '');
     const nextStatus = String(data.get('status') ?? '');
+    const why = String(data.get('reason') ?? '').trim();
     if (nextPlan && nextPlan !== planCode) body['planCode'] = nextPlan;
     if (nextStatus && nextStatus !== status) body['status'] = nextStatus;
     if (Object.keys(body).length === 0) {
       setDone(null);
-      setProblem('No hay cambios que guardar.');
+      setProblem({ ok: false, message: 'No hay cambios que guardar.', code: null, details: null });
       return;
     }
+    if (why) body['reason'] = why;
     if (body['status'] === 'CANCELLED' && !window.confirm(`¿Cancelar la cuenta de ${fullName}? Pierde el acceso al plan.`)) {
       return;
     }
-    void run('cambio', `/api/admin/clientes/${id}`, 'PATCH', body, () => setDone('Cuenta actualizada.'));
+    void run('cambio', `/api/admin/clientes/${id}`, 'PATCH', body, () => {
+      setDone('Cuenta actualizada.');
+      void loadEvents();
+    });
   };
 
   const unlock = () =>
@@ -539,9 +747,14 @@ export function ClientActions({
 
   const field = (name: string): string => `${formId}-${name}`;
   const idle = busy === null;
+  const ledger = payments.state === 'ready' ? buildLedger(payments.items) : null;
+  const existingAccount =
+    problem?.code === 'PAYMENT_REFERENCE_DUPLICATE' ? String(problem.details?.['existingSubscriberAccountId'] ?? '') : '';
 
   return (
     <details
+      ref={root}
+      id={`cuenta-${id}`}
       className="admin-cliente-acciones"
       onToggle={(event) => {
         if (!event.currentTarget.open) return;
@@ -611,6 +824,14 @@ export function ClientActions({
               ))}
             </select>
           </label>
+          <label>
+            Motivo (opcional)
+            <input name="reason" type="text" maxLength={REASON_MAX} autoComplete="off" />
+          </label>
+          <p className="admin-cliente-hint">
+            «Activa» exige un pago registrado: para dar acceso a una cuenta pendiente se registra su pago, que la activa. Una
+            cuenta no vuelve a Prueba ni a Pendiente.
+          </p>
           <button type="submit" disabled={!idle}>
             {busy === 'cambio' ? 'Guardando…' : 'Guardar plan y estado'}
           </button>
@@ -619,9 +840,19 @@ export function ClientActions({
 
       {done ? <p role="status">{done}</p> : null}
       {problem ? (
-        <p className="admin-inquiry-problem" role="alert">
-          {problem}
-        </p>
+        <>
+          <p className="admin-inquiry-problem" role="alert">
+            {problem.message}
+          </p>
+          {existingAccount === id ? (
+            <p>Ese pago es de esta cuenta: está en «Pagos registrados», más abajo.</p>
+          ) : existingAccount ? (
+            <p>
+              <a href={`#cuenta-${existingAccount}`}>Abrir la cuenta que ya tiene ese pago</a> (si no aparece en esta página,
+              buscarla en las otras páginas del listado).
+            </p>
+          ) : null}
+        </>
       ) : null}
 
       <section aria-labelledby={field('pagos')}>
@@ -632,20 +863,65 @@ export function ClientActions({
           empty="Sin pagos registrados."
           retry={() => void loadPayments()}
         />
-        {payments.state === 'ready' && payments.items.length > 0 ? (
-          <ul>
-            {payments.items.map((payment) => (
-              <li key={payment.subscriberPaymentId}>
-                <strong>{bolivianos(payment.amountBob)}</strong>, cubre hasta el {dateOnly(payment.coversUntil)}
-                {payment.reference ? <> · {payment.reference}</> : null}
-                <br />
-                <small>
-                  Registrado el {instant(payment.recordedAt)} por {payment.recordedBy}
-                </small>
-              </li>
-            ))}
-          </ul>
+        {ledger && ledger.lines.length > 0 ? (
+          <>
+            <ul>
+              {ledger.lines.map((line) => (
+                <LedgerRow
+                  key={line.item.subscriberPaymentId}
+                  line={line}
+                  voiding={voiding === line.item.subscriberPaymentId}
+                  voidReason={voidReason}
+                  busy={busy === 'anular'}
+                  idle={idle}
+                  onAsk={() => {
+                    setVoiding(line.item.subscriberPaymentId);
+                    setVoidReason('');
+                  }}
+                  onReason={setVoidReason}
+                  onCancel={() => setVoiding(null)}
+                  onConfirm={() => voidPay(line.item.subscriberPaymentId)}
+                />
+              ))}
+            </ul>
+            <p>
+              Neto cobrado: <strong>{ledger.netLabel}</strong>
+              {ledger.hasReversals ? ' (pagos menos reversos)' : ''}
+            </p>
+          </>
         ) : null}
+      </section>
+
+      <section aria-labelledby={field('historial')}>
+        <h3 id={field('historial')}>Historial de la cuenta</h3>
+        {events.state === 'idle' ? (
+          <button type="button" onClick={() => void loadEvents()}>
+            Ver el historial
+          </button>
+        ) : (
+          <>
+            <ListingNote
+              listing={events}
+              loading="Cargando el historial…"
+              empty="Sin cambios registrados."
+              retry={() => void loadEvents()}
+            />
+            {events.state === 'ready' && events.items.length > 0 ? (
+              <ul>
+                {events.items.map((event) => (
+                  <li key={event.subscriberAccountEventId}>
+                    {eventLine(event)}
+                    {event.reason ? <> · {event.reason}</> : null}
+                    <br />
+                    <small>
+                      {instant(event.occurredAt)} · {event.actor}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        )}
       </section>
 
       <section aria-labelledby={field('miembros')}>
