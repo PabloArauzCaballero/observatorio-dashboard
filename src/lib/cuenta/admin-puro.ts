@@ -57,6 +57,90 @@ export function reasonOf(failure: CoreFailure): string | null {
   return failure.code === 'ACCOUNT_NOT_ENTITLED' ? 'ACCOUNT_NOT_ENTITLED' : null;
 }
 
+/* ---------------------------------------------- núcleo anterior al tablero */
+
+/*
+ * DEPENDENCIA DE DESPLIEGUE. Este tablero habla el contrato nuevo del núcleo
+ * (`purpose` al activar; `method`, `reason` y un pago SIN `coversUntil` al
+ * registrar). Un núcleo anterior valida con `.strict()` y contesta 400
+ * `VALIDATION_ERROR` con `details.issues` (`unrecognized_keys`, o `invalid_type`
+ * en `coversUntil`). Quien llama sabe qué mandó; estas funciones reconocen ese
+ * 400 para degradar con un mensaje que diga la causa y no «revisar los datos».
+ * El orden de despliegue es NÚCLEO primero y TABLERO después
+ * (docs/operacion-cuentas-y-avisos.md, §8).
+ */
+
+interface CoreIssue {
+  readonly code: string;
+  readonly path: readonly string[];
+  readonly message: string;
+}
+
+/** Las incidencias de validación del núcleo (`details.issues`), tal como las proyecta su filtro de errores. */
+function validationIssues(failure: CoreFailure): CoreIssue[] {
+  const issues = failure.details?.['issues'];
+  if (!Array.isArray(issues)) return [];
+  return issues.flatMap((raw): CoreIssue[] => {
+    if (!raw || typeof raw !== 'object') return [];
+    const issue = raw as Record<string, unknown>;
+    return [
+      {
+        code: typeof issue['code'] === 'string' ? issue['code'] : '',
+        path: Array.isArray(issue['path']) ? issue['path'].map(String) : [],
+        message: typeof issue['message'] === 'string' ? issue['message'] : '',
+      },
+    ];
+  });
+}
+
+/**
+ * Los campos que el núcleo rechazó por desconocidos (`unrecognized_keys`), o
+ * `null` si el rechazo no es de esa clase. Un 400 que no los nombra (un núcleo
+ * que no repite los campos) devuelve una lista vacía: es de esa clase, pero no
+ * se sabe cuál.
+ */
+export function unknownFieldsOf(failure: CoreFailure): string[] | null {
+  if (failure.status !== 400 && failure.status !== 422) return null;
+  const unknown = validationIssues(failure).filter((issue) => issue.code === 'unrecognized_keys');
+  if (unknown.length === 0) return null;
+  const names = new Set<string>();
+  for (const issue of unknown) {
+    for (const match of issue.message.matchAll(/["']([A-Za-z_][A-Za-z0-9_]*)["']/gu)) names.add(match[1] as string);
+  }
+  return [...names];
+}
+
+/** Si un 400 dice que el núcleo no conoce el campo `field` (no si lo rechazó por otro motivo). */
+export function refusesUnknownField(failure: CoreFailure, field: string): boolean {
+  const fields = unknownFieldsOf(failure);
+  return fields !== null && (fields.length === 0 || fields.includes(field));
+}
+
+/** Si un 400 dice que el núcleo exige `coversUntil` (un núcleo anterior: el pago nuevo no lo manda). */
+function requiresCoversUntil(failure: CoreFailure): boolean {
+  return (
+    (failure.status === 400 || failure.status === 422) &&
+    validationIssues(failure).some((issue) => issue.code === 'invalid_type' && issue.path[0] === 'coversUntil')
+  );
+}
+
+/** El rechazo de un núcleo anterior al tablero, con el orden de despliegue que lo arregla; `null` si no lo es. */
+export function outdatedCoreRefusal(failure: CoreFailure): Refusal | null {
+  const unknown = unknownFieldsOf(failure);
+  let what: string | null = null;
+  if (unknown !== null) {
+    what = unknown.length > 0 ? `los campos ${unknown.map((name) => `«${name}»`).join(', ')}` : 'los campos que este tablero manda';
+  } else if (requiresCoversUntil(failure)) {
+    what = 'registrar un pago sin «Cubre hasta» (el cálculo de la vigencia)';
+  }
+  if (what === null) return null;
+  return {
+    status: 502,
+    code: 'CORE_OUTDATED',
+    message: `El núcleo aún no soporta ${what}: desplegar el núcleo primero (el orden es núcleo y después tablero) y volver a intentar.`,
+  };
+}
+
 const text = (value: unknown, max = 80): string | null =>
   typeof value === 'string' && value.trim() !== '' ? value.trim().slice(0, max) : null;
 
@@ -98,6 +182,9 @@ export function adminRefusal(
 ): Refusal {
   const reason = reasonOf(failure);
   const { details } = failure;
+
+  const outdated = outdatedCoreRefusal(failure);
+  if (outdated) return outdated;
 
   if (failure.status === 409 && reason === 'PAYMENT_REFERENCE_DUPLICATE') {
     const existing: Record<string, string> = {};
@@ -349,7 +436,7 @@ export interface PaymentInput {
   readonly reference: string;
   /** Solo si el operador corrige la vigencia a mano; vacío o ausente la calcula el núcleo. */
   readonly coversUntil?: string | undefined;
-  /** El motivo de la corrección de la vigencia, o una nota del pago. */
+  /** El motivo de la corrección de la vigencia. Solo viaja con `coversUntil`: el formulario no tiene otra nota de pago. */
   readonly reason?: string | undefined;
   readonly confirmAmountMismatch?: boolean | undefined;
 }
@@ -358,7 +445,10 @@ export interface PaymentInput {
  * El cuerpo de un pago para el tablero y para el núcleo. `coversUntil` NO viaja
  * salvo que el operador lo haya escrito (con motivo): mandarlo siempre marcaría
  * toda vigencia como corregida a mano y haría fallar la renovación anual
- * anticipada. `method` viaja siempre: Yape es el único medio.
+ * anticipada. `method` viaja siempre: Yape es el único medio. `reason` viaja solo
+ * con `coversUntil` (es el motivo de esa corrección y ahí se valida de 5 a 300
+ * letras en `coverageOverrideProblem`): un motivo suelto de 1 a 4 letras haría
+ * fallar al núcleo (exige 5 a 300) con un 400 genérico y sin fecha que lo explique.
  */
 export function buildPaymentBody(input: PaymentInput): Record<string, unknown> {
   const coversUntil = input.coversUntil?.trim() ?? '';
@@ -368,7 +458,7 @@ export function buildPaymentBody(input: PaymentInput): Record<string, unknown> {
     reference: cleanReference(input.reference),
     method: PAYMENT_METHOD,
     ...(coversUntil ? { coversUntil } : {}),
-    ...(reason ? { reason: reason.slice(0, REASON_MAX) } : {}),
+    ...(coversUntil && reason ? { reason: reason.slice(0, REASON_MAX) } : {}),
     ...(input.confirmAmountMismatch === true ? { confirmAmountMismatch: true } : {}),
   };
 }
@@ -408,7 +498,7 @@ export interface LedgerLine {
   readonly voided: boolean;
   /** El monto en valor absoluto, en centavos: un reverso no se muestra como «Bs -350». */
   readonly cents: number;
-  /** El texto «Bs 350,00». */
+  /** El texto «Bs 150,00». */
   readonly amountLabel: string;
   /** Este pago se puede anular ahora: es el que cubre el último día entre los pagos en pie. */
   readonly canVoid: boolean;

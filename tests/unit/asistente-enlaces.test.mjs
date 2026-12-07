@@ -8,9 +8,11 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { DESTINO_DE_PAQUETE, PESTANAS, enlacesPara } from '../../src/lib/asistente/guia.ts';
-import { MAX_FILAS, aCsv, aMarkdown, nombreDeArchivo, tabla } from '../../src/lib/asistente/tabla.ts';
+const { MAX_FILAS, aCsv, aMarkdown, nombreDeArchivo, tabla } = await import('../../src/lib/asistente/tabla.ts');
 import { hrefDe, indicePorSlug, slug } from '../../src/lib/enlace-tablero.ts';
 import { SITE } from '../../src/lib/site-map.ts';
+
+import './_api-v1-harness.mjs';
 
 const leer = (ruta) => readFileSync(new URL(`../../${ruta}`, import.meta.url), 'utf8');
 
