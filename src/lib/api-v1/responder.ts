@@ -1,5 +1,5 @@
 import 'server-only';
-import { QuerySlots, runInScope, ScopeAborted, ScopeBusy } from '@/lib/db-scope';
+import { QuerySlots, runInScope, ScopeAborted, ScopeBusy, SharedReadFailed } from '@/lib/db-scope';
 import { jsonResponse } from '@/lib/respond';
 import { CORS_HEADERS, apiError, authorize, type ApiCaller } from './auth';
 import {
@@ -220,7 +220,8 @@ export async function serve<Q = undefined>(
         caller.headers,
       );
     }
-    if (error instanceof ScopeBusy) {
+    // `SharedReadFailed`: la lectura compartida, ya admitida, no consiguió conexión (db-scope.ts).
+    if (error instanceof ScopeBusy || error instanceof SharedReadFailed) {
       console.warn(`[observatorio] api-v1 ${route}: sin conexión libre a la base`);
       return apiError(503, 'El servicio está ocupado. Conviene reintentar en unos segundos.', {
         ...caller.headers,

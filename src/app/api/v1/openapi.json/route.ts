@@ -83,7 +83,7 @@ const errors = {
     content: errorContent,
   },
   '429': {
-    description: `Cuatro causas, distinguibles por el campo \`error\`. Llaves rechazadas: más de ${FAILED_KEYS_PER_WINDOW} llaves mal escritas, desconocidas o revocadas desde una misma dirección en diez minutos (la misma llave repetida cuenta a ritmo menor); no se pregunta al núcleo hasta que pase \`Retry-After\` (una llave que el núcleo aceptó en las últimas horas no se frena por esto). Concurrencia: la misma llave ya tiene una consulta de datos en curso (se atiende una a la vez); no descuenta cupo. Ritmo: más consultas por minuto de las que admite el plan (${porMinuto}); una llave que el sitio todavía no verificó en el último minuto va con ${DEFAULT_BURST_PER_MINUTE}. Un pedido frenado por ritmo no llega al núcleo ni descuenta cupo. Cupo: se agotó el cupo mensual; \`Retry-After\` cuenta hasta el reinicio y el campo \`planes\` lleva a Servicios.`,
+    description: `Cuatro causas, distinguibles por el campo \`error\`. Llaves rechazadas: más de ${FAILED_KEYS_PER_WINDOW} llaves mal escritas, desconocidas o revocadas desde una misma dirección en diez minutos (la misma llave repetida cuenta a ritmo menor); no se pregunta al núcleo hasta que pase \`Retry-After\` (una llave que el núcleo aceptó en las últimas horas no se frena por esto). Concurrencia: la misma llave ya tiene una consulta de datos en curso (se atiende una a la vez), o la cuenta ya tiene dos entre todas sus llaves; no descuenta cupo si la llave ya estaba reconocida; una llave que el servicio no tenía reconocida recibe este rechazo después de verificarla y esa primera consulta SÍ cuenta (el mensaje lo dice). Ritmo: más consultas por minuto de las que admite el plan (${porMinuto}); una llave que el sitio todavía no verificó en el último minuto va con ${DEFAULT_BURST_PER_MINUTE}. Un pedido frenado por ritmo no llega al núcleo ni descuenta cupo. Cupo: se agotó el cupo mensual; \`Retry-After\` cuenta hasta el reinicio y el campo \`planes\` lleva a Servicios.`,
     headers: { ...quotaHeaders, ...retryAfter },
     content: errorContent,
   },
@@ -335,7 +335,7 @@ const DOCUMENT = {
           {
             ...list(
               'ciudad',
-              'Obligatorio. La ciudad. Las grafías que el dato trae para una misma ciudad se unifican en la canónica: `Santa Cruz`, `Municipio Santa Cruz de la Sierra` y `Santa Cruz de la Sierra` son la misma; se leen todas las grafías, ningún lugar sale dos veces y la columna `ciudad` trae la canónica.',
+              'Obligatorio. La ciudad. Las grafías que el dato trae para una misma ciudad se unifican en la canónica: `Municipio Santa Cruz de la Sierra`, `Santa Cruz de La Sierra` y `Santa Cruz de la Sierra` son la misma; se leen todas las grafías, ningún lugar sale dos veces y la columna `ciudad` trae la canónica. `Santa Cruz` a secas (el departamento, que el dato también usa como localidad: 27 filas) es una grafía propia y NO se funde con la ciudad, hasta medir el alias.',
               12,
               undefined,
               'ciudades',
