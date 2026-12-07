@@ -366,6 +366,10 @@ test('la clave del correo junta las variantes de un mismo buzón', () => {
   assert.notEqual(claveCorreo('ana@empresa.com'), claveCorreo('ana@otra.com'));
   assert.equal(claveCorreo('ana​@empresa.com'), 'ana@empresa.com');
   assert.equal(claveCorreo('ＡＮＡ@empresa.com'), 'ana@empresa.com', 'NFKC');
+  assert.equal(claveCorreo('ana@gmail。com'), 'ana@gmail.com', 'el punto ideográfico es un punto');
+  assert.equal(claveCorreo('a.na@gmail。com'), 'ana@gmail.com');
+  assert.equal(claveCorreo('ana@gmail.com\u0000'), 'ana@gmail.com', 'un NUL final no cambia de buzón');
+  assert.equal(claveCorreo('ana@gmail.com\n'), 'ana@gmail.com');
   assert.equal(claveCorreo('sin-arroba'), 'sin-arroba');
   assert.equal(claveCorreo('ana@gmail.com.'), 'ana@gmail.com', 'el punto final del dominio (forma absoluta) es el mismo buzón');
   assert.equal(claveCorreo('Ana@GoogleMail.com..'), 'ana@gmail.com');
