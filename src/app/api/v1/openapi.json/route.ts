@@ -88,7 +88,7 @@ const errors = {
   },
   '503': {
     description:
-      'No es un error de la llave. Causas: el servicio de cuentas no respondió (Retry-After: 30; no cuenta cupo); el servicio atiende ya el máximo de consultas pesadas (no descuenta cupo si la llave ya estaba reconocida); no hubo conexión libre a la base (Retry-After: 5), la lectura falló (Retry-After: 60) o la consulta pasó de 25 segundos (Retry-After: 30). Estos tres últimos SÍ cuentan cupo si el servicio de cuentas ya había verificado la llave: la consulta se suma al verificar, antes de leer.',
+      'No es un error de la llave. Causas: el servicio de cuentas no respondió (Retry-After: 30; no cuenta cupo); el servicio atiende ya el máximo de consultas pesadas (no descuenta cupo si la llave ya estaba reconocida); no hubo conexión libre a la base (Retry-After: 5; también cuando las lecturas compartidas que arranca la API —las consultas de aduana, prensa y búsquedas, que escoge quien llama— ya están ocupadas por otros clientes, o cuando una misma cuenta, con una o con varias llaves, pide a la vez dos consultas frías DISTINTAS de esas: se atiende una por cuenta y la segunda recibe este 503; reintentar tras Retry-After funciona), la lectura falló (Retry-After: 60) o la consulta pasó de 25 segundos (Retry-After: 30). Estos tres últimos SÍ cuentan cupo si el servicio de cuentas ya había verificado la llave: la consulta se suma al verificar, antes de leer.',
     headers: { ...quotaHeaders, ...retryAfter },
     content: errorContent,
   },
