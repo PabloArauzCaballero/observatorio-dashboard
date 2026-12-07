@@ -172,6 +172,8 @@ const PAGINAS = [
   'src/lib/cuenta/puro.ts',
   'src/app/servicios/api/page.tsx',
   'src/app/api/v1/openapi.json/route.ts',
+  'src/lib/api-v1/guia.ts',
+  'src/lib/api-v1/guia-fuentes.ts',
 ];
 
 test('ninguna página escribe un precio a mano: salen de la constante', () => {

@@ -2,7 +2,23 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Masthead } from '@/components/masthead';
 import { SiteFooter } from '@/components/site-footer';
-import { FAILED_KEYS_PER_WINDOW } from '@/lib/api-v1/contrato';
+import {
+  CATALOGO,
+  CATALOGO_VALORES,
+  CUPO_TEXTO,
+  CURL,
+  ENCABEZADOS,
+  ERRORES,
+  LUGARES,
+  OBSERVACIONES,
+  PAGINA,
+  POWER_QUERY,
+  PYTHON,
+  USO,
+  VALOR_DESCONOCIDO,
+  lugaresPorConsulta,
+} from '@/lib/api-v1/guia-fuentes';
+import { descargasDeLaPagina } from '@/lib/api-v1/guia-documentos';
 import { EXPORT_PLACE_LIMIT } from '@/lib/places';
 import { PLANS, SERVICES_PATH, miles } from '@/lib/plans';
 import { THEME_BOOT } from '@/lib/theme';
@@ -16,203 +32,6 @@ export const metadata: Metadata = {
     'Documentación de la API de DatosBolivia.com: series del dólar, la UFV, el Banco Central y el Banco Mundial, lugares por ciudad, prensa, empresas y comercio exterior, en JSON o CSV con una llave del plan.',
   alternates: { canonical: '/servicios/api' },
 };
-
-const BASE = 'https://datosbolivia.com/api/v1';
-const LLAVE = 'obs_live_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
-
-const CURL = `curl -H "Authorization: Bearer ${LLAVE}" \\
-  "${BASE}/series/diario.FX_OFFICIAL_USD_BOB?desde=2026-01-01"
-
-# La misma página en CSV (la familia es FARMACIA, tal como la lista el catálogo)
-curl -H "Authorization: Bearer ${LLAVE}" \\
-  "${BASE}/lugares?ciudad=La%20Paz&familia=FARMACIA&formato=csv" -o lugares.csv
-
-# Los valores que acepta cada filtro, para no adivinarlos
-curl -H "Authorization: Bearer ${LLAVE}" \\
-  "${BASE}/catalogos/familias?pageSize=5"`;
-
-const PYTHON = `import requests
-
-BASE = "${BASE}"
-CABECERA = {"Authorization": "Bearer ${LLAVE}"}
-
-def todas_las_filas(ruta, **parametros):
-    """Recorre las páginas siguiendo «siguiente» hasta que llega null."""
-    filas = []
-    while True:
-        r = requests.get(f"{BASE}/{ruta}", headers=CABECERA, params=parametros, timeout=60)
-        r.raise_for_status()
-        cuerpo = r.json()
-        filas.extend(cuerpo["data"])
-        print("Quedan", r.headers.get("X-Cupo-Restante"), "consultas este mes")
-        if cuerpo["siguiente"] is None:
-            return filas
-        parametros["cursor"] = cuerpo["siguiente"]
-
-lugares = todas_las_filas("lugares", ciudad="Santa Cruz de la Sierra", pageSize=5000)
-print(len(lugares), "lugares")`;
-
-const POWER_QUERY = `let
-    Llave = "${LLAVE}",
-    Leer = (cursor as nullable text) =>
-        let
-            Consulta = [ciudad = "Cochabamba", pageSize = "5000"]
-                & (if cursor = null then [] else [cursor = cursor]),
-            Respuesta = Json.Document(
-                Web.Contents("${BASE}/lugares", [
-                    Query = Consulta,
-                    Headers = [Authorization = "Bearer " & Llave]
-                ])
-            )
-        in
-            Respuesta,
-    Paginas = List.Generate(
-        () => Leer(null),
-        each _ <> null,
-        each if _[siguiente] = null then null else Leer(_[siguiente]),
-        each _[data]
-    ),
-    Filas = List.Combine(Paginas),
-    Tabla = Table.FromRecords(Filas)
-in
-    Tabla`;
-
-const USO = `{
-  "data": {
-    "plan": "analista",
-    "nombre": "Analista",
-    "estado": "ACTIVE",
-    "pagado_hasta": "2026-11-30",
-    "cupo_mensual": 10000,
-    "usadas": 1250,
-    "restantes": 8750,
-    "reinicio": "2026-11-01",
-    "por_minuto": 60,
-    "lugares_por_consulta": 5000
-  },
-  "siguiente": null,
-  "fuente": "DatosBolivia.com",
-  "actualizado": "2026-10-27T18:30:00.000Z"
-}`;
-
-const CATALOGO = `{
-  "data": [
-    {
-      "codigo": "diario.FX_OFFICIAL_USD_BOB",
-      "nombre": "Tipo de cambio oficial",
-      "fuente": "diario",
-      "rubro": "TIPO_DE_CAMBIO",
-      "unidad": "BOB/USD",
-      "frecuencia": "diaria",
-      "desde": "2024-07-21",
-      "hasta": "2026-10-27",
-      "observaciones": 829,
-      "editor": "Banco Central de Bolivia"
-    }
-  ],
-  "siguiente": "eyJvIjoxMDAwfQ",
-  "fuente": "DatosBolivia.com",
-  "actualizado": "2026-10-27T12:05:41.000Z"
-}`;
-
-const OBSERVACIONES = `{
-  "data": [
-    {
-      "fecha": "2024-07-22",
-      "valor": 6.96,
-      "unidad": "BOB/USD",
-      "lado": "SELL",
-      "agregacion": "POINT_IN_TIME",
-      "dispersion": null,
-      "plazas": null,
-      "variacion_pct": 0
-    }
-  ],
-  "siguiente": null,
-  "fuente": "Banco Central de Bolivia",
-  "actualizado": "2026-10-27"
-}`;
-
-const LUGARES = `{
-  "data": [
-    {
-      "id": "(identificador estable y opaco del lugar)",
-      "ciudad": "La Paz",
-      "nombre": "Farmacia Central",
-      "grupo": "(el grupo de la familia, como lo lista /api/v1/catalogos/familias)",
-      "familia": "FARMACIA",
-      "barrio": "Sopocachi",
-      "direccion": "Av. 6 de Agosto",
-      "marca": null,
-      "latitud": -16.5101,
-      "longitud": -68.1253,
-      "actividad_regulada": true,
-      "registro_que_lo_confirmaria": "AGEMED",
-      "confianza": 0.9,
-      "grado_de_calidad": "A",
-      "metodo_de_ubicacion": "PUNTO"
-    }
-  ],
-  "siguiente": "eyJvIjoxMDAwfQ",
-  "fuente": "DatosBolivia.com: catálogo de lugares (la confianza y el método van en cada fila)",
-  "actualizado": null
-}`;
-
-const CATALOGO_VALORES = `{
-  "data": [
-    {
-      "valor": "Santa Cruz de la Sierra",
-      "lugares": 53962,
-      "variantes": "Santa Cruz | Municipio Santa Cruz de la Sierra | Santa Cruz de La Sierra | Santa Cruz De La Sierra"
-    }
-  ],
-  "siguiente": "eyJvIjoxfQ",
-  "fuente": "DatosBolivia.com: catálogo de lugares (los valores que acepta /api/v1/lugares)",
-  "actualizado": null
-}`;
-
-const VALOR_DESCONOCIDO = `{
-  "error": "El parámetro «familia» no es válido: «Farmacias» no es una familia de lugares conocida (¿quisiste decir «FARMACIA»?); los valores válidos están en /api/v1/catalogos/familias.",
-  "parametro": "familia"
-}`;
-
-const ERRORES: ReadonlyArray<{ codigo: string; cuando: string; que: string }> = [
-  {
-    codigo: '400',
-    cuando: 'Un parámetro no es válido o falta uno obligatorio: un pageSize fuera de 1 a 5.000, una fecha mal escrita, un cursor ajeno o una ciudad de más. Esos errores de forma no cuentan cupo. También un valor que no existe en los datos (una ciudad, familia, tono, tema, región, medio, término, departamento o municipio mal escritos) y, en aduana, una combinación de filtros que el INE no publica: ambos solo se descubren al leer, ya autorizada la llave, y sí cuentan una consulta.',
-    que: 'Corregir el pedido. El campo «error» dice qué se espera —y, en un valor desconocido, cuáles se le parecen— y «parametro» nombra el parámetro. Las listas completas están en /api/v1/catalogos/{nombre}; el índice de los nombres, en /api/v1/catalogos.',
-  },
-  {
-    codigo: '401',
-    cuando: 'Falta el encabezado Authorization, la llave no tiene la forma obs_live_… o no se reconoce (desconocida o revocada).',
-    que: 'Revisar la llave en /cuenta o crear una nueva.',
-  },
-  {
-    codigo: '402',
-    cuando: 'El plan de la cuenta venció o no incluye la API.',
-    que: 'Renovar o cambiar de plan en Servicios.',
-  },
-  {
-    codigo: '404',
-    cuando: 'La ruta no existe en la API, o el código de serie no tiene la forma «fuente.clave» (fuentes: diario, macro, panel, bcb). Esos dos no cuentan cupo. Un código con forma válida que no está en el catálogo también es un 404, pero solo se descubre leyendo y sí cuenta.',
-    que: 'Revisar la ruta en /api/v1/openapi.json y el código en /api/v1/series.',
-  },
-  {
-    codigo: '405',
-    cuando: 'Se usó un método distinto de GET, HEAD u OPTIONS: la API es de solo lectura. El encabezado Allow dice cuáles hay.',
-    que: 'Pedir con GET.',
-  },
-  {
-    codigo: '429',
-    cuando: `Se agotó el cupo del mes; la llave pasó de las consultas por minuto de su plan; la misma llave ya tiene una consulta de datos en curso (se atiende una a la vez); o la misma dirección presentó más de ${FAILED_KEYS_PER_WINDOW} llaves rechazadas en diez minutos. Una consulta frenada así no descuenta cupo.`,
-    que: 'Esperar los segundos que indica Retry-After; para las consultas en serie, esperar a que termine la anterior.',
-  },
-  {
-    codigo: '503',
-    cuando: 'El servicio de cuentas no respondió; el servicio atiende ya el máximo de consultas pesadas o no hay conexión libre a la base; o la consulta pasó de 25 segundos. Con la llave ya reconocida, el rechazo por «servicio ocupado» no cuenta cupo. Si el servicio de cuentas ya había verificado la llave, el 503 de base ocupada o de plazo agotado SÍ cuenta: la consulta se suma al verificar la llave, antes de leer.',
-    que: 'Reintentar tras Retry-After. Una consulta que pasa del plazo conviene acotarla con filtros o pedirla en páginas más chicas.',
-  },
-];
 
 function Ruta({
   id,
@@ -259,27 +78,10 @@ function Parametros({ filas }: { filas: ReadonlyArray<[string, string]> }) {
   );
 }
 
-const ENCABEZADOS: ReadonlyArray<[string, string]> = [
-  ['X-Cupo-Limite', 'Consultas por mes del plan.'],
-  ['X-Cupo-Restante', 'Consultas que quedan este mes, ya descontada la actual.'],
-  ['X-Cupo-Reinicio', 'Día en que el cupo vuelve a cero, a medianoche hora de La Paz (AAAA-MM-DD).'],
-  ['Retry-After', 'En 429 y 503: segundos de espera antes de reintentar.'],
-  ['X-Siguiente', 'Solo en CSV: el cursor de la página siguiente; falta en la última.'],
-  ['X-Tope-Lugares', 'Solo en /api/v1/lugares, cuando el plan recortó la consulta: cuántos lugares da como máximo.'],
-  [
-    'X-Lectura-Truncada',
-    `Solo en /api/v1/lugares, cuando la consulta pasó de los ${miles(EXPORT_PLACE_LIMIT)} lugares que lee como máximo: ese techo.`,
-  ],
-];
 
-const PAGINA: ReadonlyArray<[string, string]> = [
-  ['pageSize', 'Filas por página, de 1 a 5.000. Por omisión, 1.000.'],
-  ['cursor', 'El valor de «siguiente» de la página anterior.'],
-  ['formato', '«json» (por omisión) o «csv». El CSV va en UTF-8 con BOM y el cursor de la página siguiente llega en el encabezado X-Siguiente. Una celda de texto que empieza con =, +, - o @ sale con un apóstrofo delante (\'=…) para que Excel no la ejecute como fórmula; los números no se tocan.'],
-];
-
-export default function ApiPage() {
+export default async function ApiPage() {
   const conApi = PLANS.filter((plan) => plan.apiPorMes > 0);
+  const guia = await descargasDeLaPagina();
   return (
     <main>
       <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
@@ -300,6 +102,7 @@ export default function ApiPage() {
         </header>
 
         <ul className={api.indice} aria-label="En esta página">
+          <li><a href="#guia">Descargar la guía</a></li>
           <li><a href="#llave">Llave</a></li>
           <li><a href="#cupo">Cupo</a></li>
           <li><a href="#errores">Errores</a></li>
@@ -309,6 +112,33 @@ export default function ApiPage() {
           <li><a href="#ejemplos">Ejemplos</a></li>
           <li><a href="/api/v1/openapi.json">OpenAPI</a></li>
         </ul>
+
+        <section className={styles.bloque} id="guia" aria-labelledby="guia-titulo">
+          <h2 id="guia-titulo" className={styles.subtitulo}>
+            Descargar la guía
+          </h2>
+          <div className={api.prosa}>
+            <p>
+              Esta misma documentación, para llevarla o leerla sin conexión.{' '}
+              {guia.version ? `${guia.version}. ` : ''}Los cuatro archivos se generan del mismo contrato,
+              los mismos planes y los mismos ejemplos que esta página, son públicos y no llevan llaves.
+            </p>
+          </div>
+          <ul className={api.descargas}>
+            {guia.descargas.map((descarga) => (
+              <li key={descarga.id} className={api.descargaItem}>
+                <a className={api.descarga} href={descarga.ruta} download={descarga.archivo}>
+                  <span className={api.descargaNombre}>{descarga.etiqueta}</span>
+                  <span className={api.descargaMeta}>
+                    {descarga.formato}
+                    {descarga.tamano ? ` · ${descarga.tamano}` : ''}
+                  </span>
+                </a>
+                <span className={api.descargaPara}>{descarga.para}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
 
         <section className={styles.bloque} id="llave" aria-labelledby="llave-titulo">
           <h2 id="llave-titulo" className={styles.subtitulo}>
@@ -349,16 +179,7 @@ export default function ApiPage() {
             Cupo y encabezados
           </h2>
           <div className={api.prosa}>
-            <p>
-              Cada consulta respondida cuenta una vez, sea cual sea el tamaño de la página. El cupo
-              vuelve a cero el primer día de cada mes, a medianoche hora de La Paz (UTC-4, las 04:00
-              UTC). Además, cada llave admite un número de consultas por minuto según su plan y una
-              sola consulta de datos a la vez; una consulta frenada por ese ritmo o por esa
-              concurrencia no descuenta cupo. Cada consulta cuenta cuando el servicio de cuentas
-              verifica la llave, antes de leer los datos: si la lectura después falla (503) o el
-              cliente corta (499), la consulta ya quedó contada. Toda respuesta, también las de error,
-              lleva los encabezados de cupo.
-            </p>
+            <p>{CUPO_TEXTO}</p>
           </div>
           <div className={api.tablaScroll}>
             <table className={api.tabla}>
@@ -378,9 +199,7 @@ export default function ApiPage() {
                     <td>{miles(plan.apiPorMes)}</td>
                     <td>{miles(plan.apiPorMinuto)}</td>
                     <td>
-                      {plan.lugaresPorDescarga === null
-                        ? `Sin tope del plan (techo técnico de ${miles(EXPORT_PLACE_LIMIT)})`
-                        : miles(plan.lugaresPorDescarga)}
+                      {lugaresPorConsulta(plan.lugaresPorDescarga)}
                     </td>
                     <td>{miles(plan.llaves)}</td>
                   </tr>
