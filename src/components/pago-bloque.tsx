@@ -3,6 +3,7 @@
 import { useId, useState, type ReactNode } from 'react';
 import { PLANS } from '@/lib/plans';
 import { bs, copiarTexto, montoExacto, precioDeLista, type PagoEstado, type Periodo } from '@/lib/cobro-puro';
+import { YaPague } from '@/components/ya-pague';
 import styles from '@/app/servicios/servicios.module.css';
 
 const PLANES_DE_PAGO = PLANS.filter((plan) => plan.code !== 'gratis');
@@ -269,8 +270,13 @@ export function PagoBloque({
             </>
           ) : null}
         </li>
-        <li>La cuenta se activa el mismo día hábil en que se confirma el pago.</li>
+        <li>
+          Pulsar <strong>Ya pagué</strong> y escribir ese número de operación. El equipo verifica el pago en su app {datos.medio} y
+          activa el plan el mismo día hábil: el aviso no activa nada por sí solo.
+        </li>
       </ol>
+      {/* Solo con código de pedido: sin él no hay a qué pedido atar el aviso. */}
+      {codigo ? <YaPague codigo={codigo} plan={plan} periodo={periodo} /> : null}
     </div>
   );
 }

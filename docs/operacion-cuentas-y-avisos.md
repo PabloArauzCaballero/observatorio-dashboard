@@ -162,3 +162,19 @@ El único medio de pago es el QR de Yape. No hay variable de banco: la que exist
 El compose pasa las tres primeras **con su valor por omisión**, para que una variable vacía en Coolify no tape al valor del código. Los valores por omisión viven en el código de cobro (`cobro-puro.ts`, rama `fix/cobro-ui`); `DEFAULT_QR_URL` en `src/lib/admin/config-check.ts` debe coincidir con él.
 
 **Renovación del QR.** El QR vigente vence el **06-dic-2028**: reemplazar `public/cobro/yape-qr-tarjeta.png` antes de esa fecha. El archivo lo agrega la rama de cobro, no este PR; mientras no esté, el bloque de pago dice «Pago en configuración» y `/admin/health` lo informa como nota.
+
+## 8. «Ya pagué»: reclamo de pago con verificación del operador
+
+Yape no avisa al sitio. Tras pagar el QR con el código de pedido (`DB-XXXX-XXXX`) en el mensaje, el cliente pulsa **Ya pagué** (en «Cómo pagar» tras crear el pedido y en «Mi cuenta») y escribe el número de operación de Yape. Eso crea un **reclamo** en el núcleo (migración 0111): no cambia la cuenta ni el plan. El operador lo ve en **Clientes › Pagos por verificar**, mira su app de Yape y pulsa «Verificar pago y activar plan» (el núcleo registra el pago, calcula `paid_until` y marca el reclamo en una transacción) o «Rechazar» con motivo.
+
+**Orden de despliegue: el núcleo con la 0111 antes que el tablero.** Sin ella, la cola del portal dice que el núcleo todavía no tiene los avisos y el botón del cliente recibe un 503.
+
+| Pieza | Dónde | Notas |
+|---|---|---|
+| Aviso del cliente | `POST /api/servicios/reclamo` (y `GET ?codigo=` para el estado) | Mismo origen obligatorio; 5 avisos al día por dirección, por cuenta y por pedido (`ip-limit`); el prefijo de red (`origin`) lo calcula el servidor con `clientIp()`, nunca el cuerpo |
+| Correspondencia código/pedido | `reclamo-red.ts` | El núcleo solo valida la forma del código: el tablero lee `operations.service_inquiry` (solo `service_inquiry_id` y `plan_code`) con `DASHBOARD_DATABASE_URL` y exige `orderCode(id) === código`. **Esa conexión necesita `SELECT` sobre esa tabla**; sin él el aviso da 503 y lo deja en el registro con el código de PostgreSQL |
+| Correo al operador | `SERVICIOS_CORREO_OPERADOR` + Resend | Un aviso por reclamo hasta 3 al día por origen y 20 en total; pasado el tope, UN resumen a los 15 min con `newSince` y `counts.OPEN` del núcleo. Enlace a `/admin/clientes?reclamo=<id>` con `ADMIN_PUBLIC_ORIGIN` (o `ADMIN_HOST`, o `SITE_ORIGIN`); sin origen seguro el correo sale sin enlace. Sin la variable, la cola del portal sigue y `/admin/health` lo señala |
+| Correo al cliente | Portal, al verificar o rechazar | «Pago recibido» con plan y vigencia; el rechazo lleva el motivo del operador. Solo al correo de la cuenta (o del pedido); la respuesta del portal dice si salió |
+
+El comprobante en imagen **no se admite** (decisión del núcleo): el número de operación basta y no se guarda ningún archivo.
+
