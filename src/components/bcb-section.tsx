@@ -4,7 +4,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { DatedLines, seriesTone } from './charts';
 import type { DatedLineSeries } from './charts';
 import { Icon } from './icons';
+import { LimiteAviso } from './limite-aviso';
 import { OnOpenNotice } from './on-open';
+import { avisoDeError, pedirJson, type AvisoDeLimite } from '@/lib/limite-mensajes';
 import { AUTO_DRAWN, FREQUENCY_LABEL, MAX_SELECTED, PAGE, shortLabels } from '@/lib/bcb-board';
 import type { BcbCatalogPage, BcbSeriesData, BcbSeriesInfo } from '@/lib/bcb-board';
 import { Panel } from '@/components/ui/panel';
@@ -73,11 +75,8 @@ function useDebounced<T>(value: T, ms: number): T {
   return later;
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(url);
-  return (await response.json()) as T;
-}
+/** Un 429 lanza un `LimiteError` con lo que dijo el servidor (tope y espera); ver `limite-mensajes.ts`. */
+const getJson = pedirJson;
 
 /** Un texto como parte de un identificador: «Millones de Bs» → «millones-de-bs». */
 const slug = (text: string): string =>
@@ -261,6 +260,7 @@ export function BcbSection() {
   const [page, setPage] = useState<BcbCatalogPage | null>(null);
   const [extra, setExtra] = useState<BcbSeriesInfo[]>([]);
   const [failed, setFailed] = useState(false);
+  const [limit, setLimit] = useState<AvisoDeLimite | null>(null);
   const [loading, setLoading] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [manual, setManual] = useState(false);
@@ -282,8 +282,13 @@ export function BcbSection() {
         setPage(body.page);
         setExtra([]);
         setFailed(false);
+        setLimit(null);
       })
-      .catch(() => alive && setFailed(true))
+      .catch((error: unknown) => {
+        if (!alive) return;
+        setFailed(true);
+        setLimit(avisoDeError(error));
+      })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
@@ -318,12 +323,17 @@ export function BcbSection() {
           ...Object.fromEntries(body.series.map((s) => [s.code, s])),
         }));
       })
-      .catch(() => alive && setFailed(true));
+      .catch((error: unknown) => {
+        if (!alive) return;
+        setFailed(true);
+        setLimit(avisoDeError(error));
+      });
     return () => {
       alive = false;
     };
   }, [picked, loaded]);
 
+  if (!page && limit) return <LimiteAviso aviso={limit} />;
   if (!page) return <OnOpenNotice what="las estadísticas del Banco Central" failed={failed} />;
   if (!page.families.length && !page.results.length && !family && !workbook && !text) {
     return (
@@ -387,12 +397,18 @@ export function BcbSection() {
     setManual(false);
   };
   const more = async () => {
-    const next = await getJson<{ page: BcbCatalogPage }>(`${search}&desde=${shown.length}`);
-    setExtra((old) => [...old, ...next.page.results]);
+    try {
+      const next = await getJson<{ page: BcbCatalogPage }>(`${search}&desde=${shown.length}`);
+      setExtra((old) => [...old, ...next.page.results]);
+      setLimit(null);
+    } catch (error) {
+      setLimit(avisoDeError(error));
+    }
   };
 
   return (
     <>
+      {limit ? <LimiteAviso aviso={limit} /> : null}
       <header className="page-intro">
         <h3 className="page-intro-title">Estadísticas del Banco Central de Bolivia</h3>
         <p className="page-intro-lede">

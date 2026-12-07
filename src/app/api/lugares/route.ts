@@ -1,8 +1,9 @@
 import { entitledPlan, recordUsage } from '@/lib/cuenta/servidor';
-import { HOUR_MS, admit, clientIp, remaining, reserve } from '@/lib/ip-limit';
+import { HOUR_MS, admit, clientIp, remaining, reserve, waitFor, type Admission } from '@/lib/ip-limit';
 import { readPlaces } from '@/lib/places';
 import { FREE_MAP_PER_HOUR, FREE_MAP_PLACES_PER_HOUR, MAP_VIEW_CAP, SERVICES_PATH } from '@/lib/plans';
 import { jsonResponse } from '@/lib/respond';
+import { respuestaRodeo } from '@/lib/rodeo';
 
 /**
  * The places of the chosen cities, fetched when the reader chooses them.
@@ -56,7 +57,7 @@ export async function GET(request: Request): Promise<Response> {
   // Con un plan vigente el mapa no tiene el tope por hora, ni el de lugares, ni la puerta de «todos».
   const subscriber = await entitledPlan(request);
   const ip = clientIp(request);
-  const admission = subscriber ? { ok: true, retryAfter: 0 } : admit('lugares', ip, FREE_MAP_PER_HOUR, HOUR_MS);
+  const admission: Admission = subscriber ? { ok: true, retryAfter: 0 } : admit('lugares', ip, FREE_MAP_PER_HOUR, HOUR_MS);
   /*
    * Contar pedidos no alcanza: cuatro mil por pedido, el tope de pedidos
    * dejaba llevarse la base varias veces por hora. Se cuentan también los
@@ -65,13 +66,24 @@ export async function GET(request: Request): Promise<Response> {
   const presupuesto = subscriber
     ? Number.POSITIVE_INFINITY
     : remaining('lugares-filas', ip, FREE_MAP_PLACES_PER_HOUR, HOUR_MS);
-  if (!admission.ok || presupuesto === 0) {
+  if (!admission.ok) {
     return Response.json(
       {
         error: 'Se alcanzó el límite de consultas al mapa por hora. Con un plan de DatosBolivia.com el mapa no tiene ese límite.',
         servicios: SERVICES_PATH,
       },
-      { status: 429, headers: { 'Retry-After': String(admission.ok ? 900 : admission.retryAfter) } },
+      { status: 429, headers: { 'Retry-After': String(admission.retryAfter) } },
+    );
+  }
+  if (presupuesto === 0) {
+    // Un pedido rechazado no cuenta: se quita el que `admit` anotó. La espera es la real: lo que
+    // tarda en vencer lo ya servido, desde el primer gasto de la hora (y no una cifra fija).
+    admission.deshacer?.();
+    return respuestaRodeo(
+      'filas',
+      waitFor('lugares-filas', ip, FREE_MAP_PLACES_PER_HOUR, HOUR_MS, 1),
+      { maximo: FREE_MAP_PLACES_PER_HOUR, ventana: 'hora' },
+      request,
     );
   }
 

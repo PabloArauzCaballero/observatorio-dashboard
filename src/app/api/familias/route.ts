@@ -1,4 +1,6 @@
 import { readPlaceFamilies } from '@/lib/places';
+import { puerta } from '@/lib/rodeo';
+import { RODEO } from '@/lib/rodeo-constantes';
 import { isUnaffordableRead } from '@/lib/series';
 import { jsonResponse } from '@/lib/respond';
 
@@ -18,6 +20,9 @@ import { jsonResponse } from '@/lib/respond';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request): Promise<Response> {
+  // Son 2,6 MB: el tope protege el costo de servirlos, no un dato de valor.
+  const gate = await puerta(request, RODEO.familias);
+  if (!gate.ok) return gate.response;
   try {
     return jsonResponse(
       request,
