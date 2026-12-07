@@ -20,7 +20,7 @@ import { readPressPage } from '@/lib/series';
  * cuenta). La resolución contra el catálogo es asíncrona y va dentro de
  * `produce`, ya autorizada: ese 400 SÍ cuenta una consulta mientras `verify` del
  * núcleo sume antes de leer, y `validate` no puede volverse asíncrono sin
- * reescribir `serve`. Al rebasar sobre #25: `serve(request, 'prensa', produce, parseQuery)`.
+ * reescribir `serve`. `parseQuery` se pasa como `validate` de `serve`: `serve(request, 'prensa', produce, parseQuery)`.
  */
 
 export const runtime = 'nodejs';
@@ -70,8 +70,7 @@ const parseQuery = (params: URLSearchParams): PrensaQuery => {
 };
 
 export function GET(request: Request): Promise<Response> {
-  return serve(request, 'prensa', async ({ params, offset, pageSize }) => {
-    const asked = parseQuery(params);
+  return serve(request, 'prensa', async ({ offset, pageSize, query: asked }) => {
     /** Cada filtro contra su catálogo, y solo si se pidió (sin filtro no se lee el catálogo). */
     const known = async (
       name: string,
@@ -88,7 +87,7 @@ export function GET(request: Request): Promise<Response> {
       if (!resolved.ok) throw BadParam.invalid(name, resolved.rule);
       return resolved.variants.length ? resolved.variants : undefined;
     };
-    const query = {
+    const filters = {
       year: asked.years.length ? asked.years : undefined,
       tone: await known('tono', asked.tone, 'tonos', 'un tono conocido'),
       topic: await known('tema', asked.topic, 'temas', 'un tema conocido'),
@@ -98,7 +97,7 @@ export function GET(request: Request): Promise<Response> {
       search: asked.search || undefined,
     };
     const [{ articles }, actualizado] = await Promise.all([
-      readPressPage(query, pageSize, offset),
+      readPressPage(filters, pageSize, offset),
       newestInArchive(),
     ]);
     // La lectura no cuenta el total (contarlo cuesta segundos en la vista):
@@ -122,5 +121,5 @@ export function GET(request: Request): Promise<Response> {
       fuente: 'DatosBolivia.com: archivo de prensa (el enlace a la nota va en cada fila)',
       actualizado,
     };
-  });
+  }, parseQuery);
 }

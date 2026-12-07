@@ -31,11 +31,11 @@ import { createCatalogs, type BusinessCountRow } from './catalogo';
  * una lectura sostenida que se construye DENTRO de un pedido de la API hereda su
  * plazo y su señal: si el pedido se corta, la promesa compartida falla para todos
  * los que la esperan y `catalogIndex` cae al índice vacío (filtros sin validar).
- * Por eso hay que construirlos fuera de cualquier ámbito: `warmCatalogs()` los
- * lee al arrancar (la línea que lo llama va en `warm()` de
- * `src/instrumentation.ts`, que no es de esta rama), y cuando exista el
- * ayudante de #25 para salir del ámbito (`storage.exit`) conviene envolver aquí
- * `hold`. Esa parte NO está hecha: el ayudante no existe en esta rama.
+ * Por eso se construyen fuera de cualquier ámbito, de dos maneras: `held`
+ * (`hold.ts`) ya construye con `sharedRead` de #25, que sale del ámbito del pedido
+ * (`outsideScope`) y acota las construcciones que arranca una llave; y
+ * `warmCatalogs()` los lee al arrancar desde `warm()` de `src/instrumentation.ts`,
+ * así que el primer pedido de la API ya los encuentra.
  */
 
 const catalogs = createCatalogs({

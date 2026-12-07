@@ -66,6 +66,13 @@ async function warm(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
 
+  // Los catálogos de valores de /api/v1 se construyen aquí, fuera del ámbito de cualquier pedido
+  // (nunca nacen dentro del tope de tiempo y la señal de una llave). Nunca lanza.
+  // La guarda va en línea para que el paquete de edge no arrastre la base.
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    await (await import('@/lib/api-v1/catalogos')).warmCatalogs();
+  }
+
   for (const path of WARM_PATHS) {
     const at = Date.now();
     try {
