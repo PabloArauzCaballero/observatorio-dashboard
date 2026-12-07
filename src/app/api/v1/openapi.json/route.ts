@@ -500,13 +500,14 @@ const DOCUMENT = {
             },
             'Siempre null: la lista es una lectura reciente, no una fuente con fecha.',
           ),
+          ...badRequest,
+          ...errors,
+          // El 404 de esta ruta es el suyo (un nombre de catálogo desconocido), no el genérico de `errors`.
           '404': {
             description:
               'El nombre no es uno de los nueve catálogos. `error` los lista; no cuenta consulta.',
             content: errorContent,
           },
-          ...badRequest,
-          ...errors,
         },
       },
     },
