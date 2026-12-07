@@ -94,12 +94,29 @@ test('la llave: 43 caracteres base64url detrás de obs_live_', () => {
   assert.equal(parseBearer(`Bearer obs_live_${'A'.repeat(42)}=`), null);
 });
 
-test('el cupo se reinicia el primer día del mes siguiente, en UTC', () => {
+test('el cupo se reinicia el primer día del mes siguiente a medianoche de La Paz (04:00 UTC)', () => {
   const now = new Date('2026-10-27T18:30:00Z');
-  assert.equal(nextQuotaReset(now).toISOString(), '2026-11-01T00:00:00.000Z');
-  assert.equal(nextQuotaReset(new Date('2026-12-31T23:59:59Z')).toISOString(), '2027-01-01T00:00:00.000Z');
-  assert.equal(secondsToReset(new Date('2026-10-31T23:59:30Z')), 30);
-  assert.equal(secondsToReset(new Date('2026-10-31T23:59:59.900Z')), 1);
+  assert.equal(nextQuotaReset(now).toISOString(), '2026-11-01T04:00:00.000Z');
+  assert.equal(nextQuotaReset(new Date('2026-12-31T23:59:59Z')).toISOString(), '2027-01-01T04:00:00.000Z');
+  // 23:59:30 UTC del 31 todavía es 19:59:30 en La Paz: faltan cuatro horas y medio minuto.
+  assert.equal(secondsToReset(new Date('2026-10-31T23:59:30Z')), 4 * 3600 + 30);
+  assert.equal(secondsToReset(new Date('2026-11-01T03:59:59.900Z')), 1);
+});
+
+test('entre las 00:00 y las 04:00 UTC del día 1 el cupo sigue siendo el del mes anterior (el núcleo cuenta en La Paz)', () => {
+  // 01:00 UTC del 1 de noviembre son las 21:00 del 31 de octubre en La Paz.
+  const early = new Date('2026-11-01T01:00:00Z');
+  assert.equal(nextQuotaReset(early).toISOString(), '2026-11-01T04:00:00.000Z');
+  assert.equal(secondsToReset(early), 3 * 3600);
+  assert.equal(quotaHeaders(10_000, 10_000, early)['X-Cupo-Reinicio'], '2026-11-01');
+  // Una llave agotada recibe un Retry-After de horas, no de ~30 días.
+  assert.ok(secondsToReset(early) < 24 * 3600);
+  // A las 04:00 UTC en punto ya es noviembre en La Paz: el siguiente reinicio es el 1 de diciembre.
+  const reset = new Date('2026-11-01T04:00:00Z');
+  assert.equal(nextQuotaReset(reset).toISOString(), '2026-12-01T04:00:00.000Z');
+  assert.equal(quotaHeaders(10_000, 1, reset)['X-Cupo-Reinicio'], '2026-12-01');
+  // El día 31 de diciembre en La Paz cae en el año siguiente.
+  assert.equal(nextQuotaReset(new Date('2027-01-01T03:00:00Z')).toISOString(), '2027-01-01T04:00:00.000Z');
 });
 
 test('los encabezados de cupo nunca bajan de cero', () => {

@@ -24,7 +24,7 @@
 #   RESEND_API_KEY, SERVICIOS_CORREO_REMITENTE   correo.
 #   AVISOS_SECRET           portador de la tarea programada de avisos.
 #   SERVICIOS_*             contacto y cobro (solo Yape).
-#   PROXY_SALTOS            la declara la rama fix/api-v1-limites; no se repite aqui.
+#   PROXY_SALTOS            se declara UNA sola vez, mas abajo (viene de fix/api-v1-limites).
 #   ADMIN_*                 solo si ESTA aplicacion es tambien el portal /admin.
 
 services:
@@ -47,6 +47,21 @@ services:
       HOSTNAME: 0.0.0.0
       PORT: 3000
       NEXT_TELEMETRY_DISABLED: '1'
+      # Cuantos proxies propios hay delante del tablero (uno: Traefik de Coolify).
+      # De esto depende la IP con que se cuentan los topes por direccion (mapa,
+      # asistente, llaves rechazadas de /api/v1):
+      #   1  un proxy delante (aqui: Traefik). Se toma la ultima entrada de
+      #      X-Forwarded-For, la que escribio el proxy.
+      #   2  un CDN y el proxy de Coolify. Con 1 detras de un CDN todos
+      #      compartirian la direccion del CDN.
+      #   0  ningun proxy (un puerto publicado directo, como el 3050:3000 de
+      #      Contabo por IP cruda): no se lee ninguna cabecera, porque las
+      #      escribe quien pide, y todos cuentan como `sin-ip` (un solo tope
+      #      para todo el mundo, pero sin forma de falsificarlo). Con 1 en un
+      #      puerto sin proxy, cambiar X-Forwarded-For en cada pedido se salta
+      #      los topes.
+      # Ver src/lib/client-address.ts.
+      PROXY_SALTOS: ${PROXY_SALTOS:-1}
       # Unica variable que el codigo lee para hablar con la base. Apunta a
       # `economic_observatory`, no a la base `postgres` del mismo servidor, que
       # conserva una copia antigua.
