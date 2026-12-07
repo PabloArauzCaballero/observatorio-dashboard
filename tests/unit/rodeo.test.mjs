@@ -459,6 +459,32 @@ test('contadores: 5.000 direcciones de un mismo /64 con límite 10 admiten EXACT
   }
 });
 
+test('contadores: IPv6 con cola IPv4 punteada se reduce al /64 y la IPv4 mapeada en hexadecimal no comparte clave con ::1 (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_800_657_000_000 });
+  try {
+    // 3.000 direcciones de UN /64 escritas con cola punteada, limite 10: admiten exactamente 10 y 1 entrada.
+    let admitidas = 0;
+    for (let i = 0; i < 3_000; i += 1) {
+      if (admit('t-cola-punteada', `2001:db8:1:2::${i % 250}.${Math.floor(i / 250)}.7.${i % 200}`, 10, HORA_MS).ok) admitidas += 1;
+    }
+    assert.equal(admitidas, 10, 'la cola punteada no escapa a la regla del /64');
+    assert.equal(tamanosDeContadores()['pedidos:t-cola-punteada'], 1);
+    // Mezclada con la forma hexadecimal del mismo /64, es el mismo cupo.
+    assert.equal(admit('t-cola-punteada', '2001:db8:1:2:dead:beef:0:1', 10, HORA_MS).ok, false);
+
+    // 300 IPv4 distintas escritas como mapeadas en hexadecimal: cada una es una IPv4 con su cupo, no un solo /64 «::».
+    for (let i = 0; i < 300; i += 1) {
+      const ip = `::ffff:6401:${(i + 1).toString(16)}`;
+      for (let veces = 0; veces < 10; veces += 1) assert.equal(admit('t-mapeada-hex', ip, 10, HORA_MS).ok, true, `${ip} pedido ${veces + 1}`);
+      assert.equal(admit('t-mapeada-hex', ip, 10, HORA_MS).ok, false, `${ip} su propio tope`);
+    }
+    // Y ::1 (la propia maquina, si un proxy la escribe) conserva el suyo entero.
+    for (let veces = 0; veces < 10; veces += 1) assert.equal(admit('t-mapeada-hex', '::1', 10, HORA_MS).ok, true);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test('contadores de filas: un /64 comparte UN presupuesto de filas, también al rotar direcciones (reloj falso)', () => {
   mock.timers.enable({ apis: ['Date'], now: 1_800_655_000_000 });
   try {
@@ -546,7 +572,16 @@ test('contadores: el prefijo de red agrupa IPv4 por /24 e IPv6 por /64 y no inve
   assert.equal(prefijoDe('2001:db8:abcd:12::1'), prefijoDe('2001:DB8:abcd:0012:ffff:0:0:2'));
   assert.notEqual(prefijoDe('2001:db8:abcd:12::1'), prefijoDe('2001:db8:abcd:13::1'));
   assert.equal(prefijoDe('::1'), '6:0:0:0:0');
-  for (const noEs of ['sin-ip', 'correo@ejemplo.bo', '1.2.3', '1:2:3', 'zzzz::1', '~d:3', '1::2::3']) {
+  // Cola IPv4 punteada que no es ::ffff: son los dos ultimos grupos: el prefijo es el /64.
+  assert.equal(prefijoDe('2001:db8:1:2::1.2.3.4'), prefijoDe('2001:db8:1:2::ffff:1'));
+  assert.equal(prefijoDe('2001:db8:1:2::1.2.3.4'), '6:2001:db8:1:2');
+  assert.equal(prefijoDe('2001:db8:1:2:3:4:1.2.3.4'), '6:2001:db8:1:2');
+  // IPv4 mapeada escrita en hexadecimal: 6401:1 es 100.1.0.1, no el prefijo ::/64.
+  assert.equal(prefijoDe('::ffff:6401:1'), '4:100.1.0');
+  assert.equal(prefijoDe('::FFFF:6401:1'), prefijoDe('::ffff:100.1.0.1'));
+  assert.equal(prefijoDe('0:0:0:0:0:ffff:cb00:7109'), '4:203.0.113');
+  assert.notEqual(prefijoDe('::ffff:6401:1'), prefijoDe('::1'));
+  for (const noEs of ['sin-ip', 'correo@ejemplo.bo', '1.2.3', '1:2:3', 'zzzz::1', '~d:3', '1::2::3', '2001:db8::1.2.3.300', '2001:db8::1.2.3']) {
     assert.equal(prefijoDe(noEs), null, noEs);
   }
 });
