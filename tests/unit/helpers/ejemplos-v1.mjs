@@ -11,7 +11,10 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { CATALOG_NAMES } from '../../../src/lib/api-v1/catalogo.ts';
-import {
+// `contrato.ts` importa `@/lib/csv-seguro`: se carga dinamico, con los ganchos de quien importa este
+// archivo (`_api-v1-harness.mjs` o `helpers/cargar.mjs`) ya registrados. Una importacion estatica se
+// resolveria antes de que corran.
+const {
   SERIES_SOURCES,
   parseDateParam,
   parseFormat,
@@ -19,7 +22,7 @@ import {
   parsePageSize,
   parseTextParam,
   parseYearParam,
-} from '../../../src/lib/api-v1/contrato.ts';
+} = await import('../../../src/lib/api-v1/contrato.ts');
 import { DIMENSIONS } from '../../../src/lib/trade-records-query.ts';
 
 export const ROOT = join(import.meta.dirname, '..', '..', '..');
