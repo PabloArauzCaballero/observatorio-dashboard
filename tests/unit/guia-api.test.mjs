@@ -14,10 +14,12 @@ import { spawnSync } from 'node:child_process';
 import { inflateSync } from 'node:zlib';
 import { test } from 'node:test';
 
-import { API_KEY_PATTERN, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, parseSeriesCode } from '../../src/lib/api-v1/contrato.ts';
 import { CATALOG_NAMES } from '../../src/lib/api-v1/catalogo.ts';
-import { ROOT, checkExample, comprobarEjemplos, fuenteDeRuta, read, routeFiles } from './helpers/ejemplos-v1.mjs';
 import './helpers/cargar.mjs';
+import { ROOT, checkExample, comprobarEjemplos, fuenteDeRuta, read, routeFiles } from './helpers/ejemplos-v1.mjs';
+
+// contrato.ts importa `@/lib/csv-seguro`: dinamico, tras registrar los ganchos de cargar.mjs.
+const { API_KEY_PATTERN, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, parseSeriesCode } = await import('../../src/lib/api-v1/contrato.ts');
 
 const plans = await import('../../src/lib/plans.ts');
 const guiaMod = await import('../../src/lib/api-v1/guia.ts');
