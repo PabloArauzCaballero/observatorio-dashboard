@@ -86,8 +86,10 @@ export function crearIndiceDePedidos(opciones: OpcionesDelIndice): IndiceDePedid
   const agregar = (filas: readonly FilaDePedido[]): void => {
     for (const fila of filas) {
       // Del más viejo al más nuevo: si dos pedidos comparten código, queda el más reciente.
-      porCodigo.delete(orderCode(fila.id));
-      porCodigo.set(orderCode(fila.id), { serviceInquiryId: fila.id, planCode: fila.planCode });
+      // El código se calcula UNA vez por fila (es un hash de 64 bits en BigInt: cuesta).
+      const codigo = orderCode(fila.id);
+      porCodigo.delete(codigo);
+      porCodigo.set(codigo, { serviceInquiryId: fila.id, planCode: fila.planCode });
       if (ultimoCreado === null || fila.creadoEn > ultimoCreado) ultimoCreado = fila.creadoEn;
     }
     // Tope de tamaño: el `Map` conserva el orden de inserción, así que lo primero es lo más viejo.
