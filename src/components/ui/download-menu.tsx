@@ -24,6 +24,7 @@ import {
   cortarPorPlan,
   etiquetaDeRuta,
   mensajeDeRechazo,
+  nombreLegible,
   textoDeFormato,
   type PoliticaDeDescarga,
 } from '@/lib/descargas-plan';
@@ -320,7 +321,7 @@ export function DownloadMenu({
         /filename\*?=(?:UTF-8'')?"?([^";]+)"?/iu.exec(disposicion)?.[1] ??
         descarga.href.split('?')[0]?.split('/').pop() ??
         'datosbolivia';
-      entregar(blob, decodeURIComponent(nombre), 'panel-extra');
+      entregar(blob, nombreLegible(nombre), 'panel-extra');
       cerrar(true);
     } catch (error) {
       console.error('Descarga del servidor', descarga.href, error);
