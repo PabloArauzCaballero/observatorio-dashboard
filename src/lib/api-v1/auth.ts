@@ -132,7 +132,7 @@ const planByCode = (code: string | undefined): Plan | undefined =>
  *     freno por llave, y sin esta cuenta haría trabajar al núcleo sin fin. Una
  *     llave aceptada antes no pasa por ella (M1), y la misma llave rechazada
  *     cuenta una sola vez: lo que se frena es probar llaves, no insistir.
- *  4. El tope de concurrencia (429 por llave, 503 global). Para una llave que
+ *  4. El tope de concurrencia (429 por llave o por cuenta, 503 global). Para una llave que
  *     el núcleo aceptó en las últimas horas va antes de contar cupo: un pedido
  *     rechazado por «hay otro corriendo» no gasta nada. Para una llave que no se
  *     recuerda va después del paso 6 (si el núcleo la aceptó): una llave
@@ -204,7 +204,8 @@ export async function authorize(
   if (refused) return { ok: false, response: refused };
 
   let ticket: FailureTicket | null = null;
-  const wasTrusted = trusted.recall(keyHash, now.getTime()) !== undefined;
+  const trustedEntry = trusted.recall(keyHash, now.getTime());
+  const wasTrusted = trustedEntry !== undefined;
   if (!wasTrusted) {
     const admission = failures.admit(address, now.getTime(), keyHash);
     if (!admission.ok) return { ok: false, response: tooManyFailures(admission.retryAfter, anonymous) };
@@ -213,7 +214,7 @@ export async function authorize(
 
   let release: () => void = () => undefined;
   if (options.heavy && wasTrusted) {
-    const slot = gate.tryAcquire(keyHash);
+    const slot = gate.tryAcquire(keyHash, trustedEntry?.accountId);
     if (!slot.ok) {
       ticket?.release();
       const refusal = gateRefusal(slot.scope);
@@ -352,11 +353,15 @@ export async function authorize(
   const account = verify.account as VerifiedAccount;
   exhausted.forget(keyHash);
   plans.remember(keyHash, { planCode: account.planCode, used }, Date.now());
-  trusted.remember(keyHash, { planCode: account.planCode, used }, Date.now());
+  trusted.remember(
+    keyHash,
+    { planCode: account.planCode, used, accountId: account.subscriberAccountId },
+    Date.now(),
+  );
 
   // Una llave que no se recordaba pide su lugar ya aceptada por el núcleo (paso 4).
   if (options.heavy && !wasTrusted) {
-    const slot = gate.tryAcquire(keyHash);
+    const slot = gate.tryAcquire(keyHash, account.subscriberAccountId);
     if (!slot.ok) {
       const refusal = gateRefusal(slot.scope, true);
       return {
