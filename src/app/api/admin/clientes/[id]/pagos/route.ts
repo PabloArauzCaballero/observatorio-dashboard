@@ -1,6 +1,7 @@
 import { buildPaymentBody, coverageOverrideProblem, operationProblem, REASON_MAX } from '@/lib/cuenta/admin-puro';
 import { isIsoDate, isUuid } from '@/lib/cuenta/puro';
 import { diaDeLaPaz } from '@/lib/cobro-puro';
+import { forgetWholeAccount } from '@/lib/cuenta/servidor';
 import {
   adminError,
   adminOk,
@@ -73,5 +74,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     }),
   );
   if (!result.ok) return coreRefusal('registrar pago', result);
+  // El plan que habilita el pago se ve en /cuenta sin esperar a que venza la memoria del sitio.
+  forgetWholeAccount(id);
   return adminOk(result.body.data ?? null, 201);
 }

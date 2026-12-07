@@ -1,4 +1,5 @@
 import { isUuid } from '@/lib/cuenta/puro';
+import { forgetWholeAccount } from '@/lib/cuenta/servidor';
 import { adminError, adminOk, coreRefusal, operatorFor, revokeSessions } from '@/lib/cuenta/admin';
 
 export const runtime = 'nodejs';
@@ -17,5 +18,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   const result = await revokeSessions(session, id);
   if (!result.ok) return coreRefusal('cerrar sesiones', result);
+  // La versión de sesión nueva debe verse ya: si el sitio corre en este proceso, no espera a que venza su memoria.
+  forgetWholeAccount(id);
   return adminOk(result.body.data);
 }

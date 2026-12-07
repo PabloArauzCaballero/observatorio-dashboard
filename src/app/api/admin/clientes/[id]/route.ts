@@ -1,4 +1,5 @@
 import { REASON_MAX, REASON_MIN } from '@/lib/cuenta/admin-puro';
+import { forgetWholeAccount } from '@/lib/cuenta/servidor';
 import { BILLING_PERIODS, PAID_PLAN_CODES, isUuid } from '@/lib/cuenta/puro';
 import { OPERATOR_STATUSES, adminError, adminOk, coreRefusal, operatorFor, updateAccount } from '@/lib/cuenta/admin';
 
@@ -66,5 +67,6 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
   const result = await updateAccount(session, id, changes);
   if (!result.ok) return coreRefusal('actualizar cuenta', result);
+  forgetWholeAccount(id);
   return adminOk(result.body.data);
 }

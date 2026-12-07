@@ -38,6 +38,7 @@ import {
 } from '../../src/lib/cuenta/admin-puro.ts';
 import { claveReferencia, formatAmount, PAGO_DEFAULTS } from '../../src/lib/cobro-puro.ts';
 import { PLANS } from '../../src/lib/plans.ts';
+import { ACCOUNT_FRESH_MS, createFreshMemory } from '../../src/lib/cuenta/memoria-puro.ts';
 
 const failure = (status, details, code = 'X') => ({ status, code, message: 'English text from the core', details });
 const planName = (code) => PLANS.find((plan) => plan.code === code)?.nombre ?? code;
@@ -443,4 +444,86 @@ test('un QR que es un archivo del sitio y falta se nombra como archivo, no como 
   assert.deepEqual(remote.variables, ['SERVICIOS_QR_URL']);
   // Sin faltantes de QR no se inventa un archivo.
   assert.equal(paymentSetupProblems(['SERVICIOS_PAGO_MEDIO'], PAGO_DEFAULTS.qrUrl).missingFile, null);
+});
+
+/* ------------------------------------------- memoria de la cuenta (permisos) */
+
+
+// Una «cuenta del núcleo» que cambia: cada lectura cuenta cuántas veces se preguntó.
+const nucleo = (initial) => {
+  const state = { ...initial, reads: 0 };
+  return {
+    state,
+    read: async () => {
+      state.reads += 1;
+      return { ok: true, value: { ...state } };
+    },
+  };
+};
+const sessionIsCurrent = (cookieVersion, account) => account.sessionVersion === cookieVersion;
+
+test('la memoria de la cuenta vive pocos segundos: lo máximo que otra instancia acepta una sesión cerrada', () => {
+  assert.ok(ACCOUNT_FRESH_MS <= 10_000, `vive ${ACCOUNT_FRESH_MS} ms`);
+});
+
+test('tras cerrar sesiones y olvidar la cuenta, la comprobación siguiente consulta de nuevo y rechaza la cookie vieja', async () => {
+  const memory = createFreshMemory();
+  const core = nucleo({ sessionVersion: 3, entitled: true });
+  const first = await memory.through('A', core.read, 1_000);
+  assert.equal(first.cached, false);
+  assert.ok(sessionIsCurrent(3, first.value));
+  // El portal cierra las sesiones: el núcleo sube la versión.
+  core.state.sessionVersion = 4;
+  // Sin olvido, dentro del TTL, aún se acepta (por eso el TTL es corto y el olvido existe).
+  const stale = await memory.through('A', core.read, 1_000 + ACCOUNT_FRESH_MS - 1);
+  assert.equal(stale.cached, true);
+  assert.ok(sessionIsCurrent(3, stale.value));
+  // Con el olvido, la siguiente lectura va al núcleo y la cookie vieja se rechaza.
+  memory.forget('A');
+  const after = await memory.through('A', core.read, 1_000 + 10);
+  assert.equal(after.cached, false);
+  assert.equal(core.state.reads, 2);
+  assert.equal(sessionIsCurrent(3, after.value), false);
+  assert.ok(sessionIsCurrent(4, after.value));
+});
+
+test('sin olvido, la lectura vence sola a los ACCOUNT_FRESH_MS: otra instancia no se queda con la cuenta vieja', async () => {
+  const memory = createFreshMemory();
+  const core = nucleo({ sessionVersion: 1, entitled: false });
+  await memory.through('A', core.read, 0);
+  core.state.entitled = true;
+  assert.equal((await memory.through('A', core.read, ACCOUNT_FRESH_MS - 1)).value.entitled, false);
+  const renewed = await memory.through('A', core.read, ACCOUNT_FRESH_MS);
+  assert.equal(renewed.cached, false);
+  assert.equal(renewed.value.entitled, true);
+});
+
+test('tras registrar un pago y olvidar la cuenta con sus miembros, el plan nuevo se ve sin esperar', async () => {
+  const accounts = createFreshMemory();
+  const members = createFreshMemory();
+  const core = nucleo({ planCode: 'analista', entitled: false });
+  const member = nucleo({ status: 'ACTIVE' });
+  await accounts.through('A', core.read, 0);
+  await members.through('A/m1', member.read, 0);
+  await members.through('A/m2', member.read, 0);
+  await members.through('B/m1', member.read, 0);
+  core.state.planCode = 'profesional';
+  core.state.entitled = true;
+  // forgetWholeAccount('A'): la cuenta y todos sus miembros; la otra cuenta no se toca.
+  accounts.forget('A');
+  members.forgetPrefix('A/');
+  assert.equal(members.size(), 1);
+  const seen = await accounts.through('A', core.read, 5);
+  assert.equal(seen.cached, false);
+  assert.equal(seen.value.planCode, 'profesional');
+  assert.equal(seen.value.entitled, true);
+  assert.equal((await members.through('B/m1', member.read, 5)).cached, true);
+  assert.equal((await members.through('A/m1', member.read, 5)).cached, false);
+});
+
+test('una respuesta mala o sin forma no se guarda, y 404 se distingue de núcleo caído', async () => {
+  const memory = createFreshMemory();
+  assert.deepEqual(await memory.through('A', async () => ({ ok: false, status: 404 }), 0), { ok: false, status: 404 });
+  assert.deepEqual(await memory.through('A', async () => ({ ok: true, value: null }), 0), { ok: false, status: 503 });
+  assert.equal(memory.size(), 0);
 });
