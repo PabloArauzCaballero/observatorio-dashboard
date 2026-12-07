@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { clientAddress, proxyHops } from './client-address';
 
 /**
@@ -59,15 +60,27 @@ export interface Admission {
  *      nuevo por dirección.
  *   2. Tope global (`MAX_CLAVES_POR_CONTADOR`). Con el mapa lleno se barren las
  *      entradas vencidas (a lo más una vez por segundo por contador) y, si
- *      sigue lleno, se desaloja la más antigua que NO esté en su límite (mira
- *      hasta `BUSQUEDA_DE_VICTIMA` del principio). Las que están en su límite o
- *      por encima NUNCA se desalojan.
+ *      sigue lleno, se desaloja la más antigua que NO esté en su límite. La
+ *      búsqueda salta a lo más `BUSQUEDA_DE_VICTIMA` entradas en su límite (o
+ *      contadores de desborde) y las pasa al final del mapa: es un cursor
+ *      rotativo, así que unas pocas claves llenas viejas no tapan a las miles
+ *      desalojables que vienen detrás (una búsqueda cuesta siempre a lo más
+ *      `BUSQUEDA_DE_VICTIMA` + 1 pasos). El mapa solo falla cerrado, para los
+ *      clientes nuevos, cuando de verdad no quedan entradas desalojables; con
+ *      más llenas que la búsqueda, tarda unos pedidos en dar la vuelta. Las que
+ *      están en su límite o por encima NUNCA se desalojan.
  *   3. Si no hay a quién desalojar, la clave va a uno de `CUBOS_DE_DESBORDE`
- *      contadores de desborde. Es el último recurso y falla CERRADO: el total
- *      de los cubos (`CUBOS_DE_DESBORDE` × `ESCALA_DESBORDE`) es como máximo 8
- *      veces el límite de UNA dirección, así que quien rota claves para caer
- *      en el desborde no obtiene un cupo apreciable (con cubos más grandes
- *      sería un cupo nuevo para quien llene el mapa). El cubo se elige con un
+ *      contadores de desborde. Es el último recurso y falla CERRADO: en los
+ *      contadores de PEDIDOS (el ingreso, el contacto, la API) el total de los
+ *      cubos (`CUBOS_DE_DESBORDE` × `ESCALA_DESBORDE`) es como máximo 8 veces el
+ *      límite de UNA dirección. En los de FILAS (lecturas públicas sin dato
+ *      sensible: el mapa, la descarga, la aduana) es `ESCALA_DESBORDE_FILAS`
+ *      veces mayor por cubo —32 veces el presupuesto de una dirección en total—,
+ *      porque ahí lo que se protege es el volumen servido y no un acceso, y un
+ *      cliente legítimo que cae en el desborde no debe quedarse sin ver nada.
+ *      Quien rota claves para caer en el desborde sigue sin obtener un cupo
+ *      apreciable: es un múltiplo pequeño y fijo del presupuesto de una dirección,
+ *      sea cual sea cuántas claves presente. El cubo se elige con un
  *      hash salado con un secreto aleatorio por proceso (`SAL_DE_CUBOS`, que se
  *      genera al arrancar): quien presenta claves no puede elegir en qué cubo
  *      caer ni apilar a otro en el suyo. Las identidades que no son
@@ -89,10 +102,16 @@ export interface Admission {
  * mismo prefijo (una red enorme detrás de un /24 o un /64) comparten el
  * contador del prefijo, con el límite de una sola dirección.
  *
- * Límites conocidos. (a) Un atacante con muchos prefijos distintos puede llenar
+ * Límites conocidos. (0) `CUOTA_POR_PREFIJO` (256) iguala los hosts de un /24 en
+ * IPv4 (254 útiles): nunca se activa para IPv4 y el /24 queda acotado por sí
+ * mismo; la cuota solo pesa en IPv6 (un /64 tiene 2^64 direcciones), y allí una
+ * LAN con más de 256 direcciones privadas distintas detrás de un mismo /64
+ * comparte el contador del prefijo. (a) Un atacante con muchos prefijos distintos puede llenar
  * el mapa de claves activas: los clientes nuevos entonces caen en los cubos de
- * desborde (cupo compartido, mucho mayor que el individual) y los ya conocidos
- * no se ven afectados. La mitigación real de eso es el proxy o el WAF, no este
+ * desborde (cupo compartido, de a lo más 8 o 32 veces el individual según el
+ * contador; NO «mucho mayor»: ver la regla 3) y los ya conocidos no se ven
+ * afectados. Eso exige llenar el mapa con claves que además estén en su límite:
+ * si solo están vivas, se desalojan. La mitigación real de eso es el proxy o el WAF, no este
  * archivo. (b) La memoria vive en el proceso: un despliegue la pone a cero.
  * (c) Con `X-Forwarded-For` falsificable (hasta que `clientIp` lo valide) el
  * atacante elige sus prefijos; este diseño acota el daño, no lo evita.
@@ -102,6 +121,8 @@ export const MAX_LARGO_CLAVE = 64;
 export const CUOTA_POR_PREFIJO = 256;
 export const CUBOS_DE_DESBORDE = 8;
 export const ESCALA_DESBORDE = 1;
+/** Escala del desborde en los contadores de FILAS (lecturas sin dato sensible): 4 × 8 cubos = 32 presupuestos. */
+export const ESCALA_DESBORDE_FILAS = 4;
 export const ESCALA_PREFIJO = 1;
 
 /** Secreto aleatorio de este proceso para elegir cubo de desborde; no sobrevive a un reinicio. */
@@ -202,6 +223,19 @@ function acotada(clave: string): string {
   return corta.charCodeAt(0) === 126 ? `_${corta.slice(1)}` : corta;
 }
 
+/**
+ * La clave de un contador atado a VARIAS partes (el ingreso: correo y dirección).
+ * Una clave compuesta con el texto a la vista se recortaría a `MAX_LARGO_CLAVE`:
+ * con un correo de 60 caracteres dos direcciones compartirían contador y con uno
+ * de 64 o más desaparecería la dirección. Se resume en un SHA-256 (64 caracteres
+ * hexadecimales, que caben exactos): distinto para cada combinación, sin el correo
+ * en claro en la memoria y sin recorte. No es una dirección, así que en un mapa
+ * lleno cae en los cubos `~n:` con el límite individual.
+ */
+export function claveCompuesta(...partes: readonly string[]): string {
+  return createHash('sha256').update(partes.join('\u0000'), 'utf8').digest('hex');
+}
+
 /** Un hash pequeño y estable (FNV-1a) para repartir las claves entre los cubos de desborde. */
 function hashDe(texto: string): number {
   let h = (0x811c9dc5 ^ SAL_DE_CUBOS) >>> 0;
@@ -223,6 +257,7 @@ function resolver<T>(
   clave: string,
   ahora: number,
   estadoDe: (valor: T) => Estado,
+  escalaDeDesborde: number = ESCALA_DESBORDE,
 ): { clave: string; escala: number } {
   if (cupo.has(clave)) return { clave, escala: 1 };
   const prefijo = prefijoDe(clave);
@@ -247,19 +282,28 @@ function resolver<T>(
     for (const [otra, valor] of cupo) if (estadoDe(valor) === 'vencida') cupo.delete(otra);
     if (cupo.size < MAX_CLAVES_POR_CONTADOR) return { clave, escala: 1 };
   }
-  let vistas = 0;
+  // Cursor rotativo: las entradas en su límite (y los contadores de desborde) que se
+  // saltan van al final del mapa, para que la próxima búsqueda empiece detrás de ellas.
+  const saltadas: Array<[string, T]> = [];
+  let victima: string | undefined;
   for (const [otra, valor] of cupo) {
-    if (vistas++ >= BUSQUEDA_DE_VICTIMA) break;
-    if (otra.charCodeAt(0) === 126) continue;
-    if (estadoDe(valor) !== 'lleno') {
-      cupo.delete(otra);
-      return { clave, escala: 1 };
+    if (otra.charCodeAt(0) === 126 || estadoDe(valor) === 'lleno') {
+      if (saltadas.length >= BUSQUEDA_DE_VICTIMA) break;
+      saltadas.push([otra, valor]);
+      continue;
     }
+    victima = otra;
+    break;
+  }
+  for (const [otra, valor] of saltadas) colocar(cupo, otra, valor);
+  if (victima !== undefined) {
+    cupo.delete(victima);
+    return { clave, escala: 1 };
   }
   const cubo = hashDe(clave) % CUBOS_DE_DESBORDE;
   // Una identidad que no es una dirección no recibe presupuesto ampliado en el desborde.
   return prefijo
-    ? { clave: `~d:${cubo}`, escala: ESCALA_DESBORDE }
+    ? { clave: `~d:${cubo}`, escala: escalaDeDesborde }
     : { clave: `~n:${cubo}`, escala: 1 };
 }
 
@@ -398,6 +442,7 @@ function gastosVigentes(nombre: string, ip: string, ventanaMs: number, ahora: nu
     acotada(ip),
     ahora,
     estadoDeGastos(ahora, ventanaMs, maximo),
+    ESCALA_DESBORDE_FILAS,
   );
   const lista = cupo.get(clave);
   if (!lista) return { vigentes: undefined, escala };
@@ -478,6 +523,7 @@ export function reserve(
     acotada(ip),
     ahora,
     estadoDeGastos(ahora, ventanaMs, maximo),
+    ESCALA_DESBORDE_FILAS,
   );
   const gasto = { t: ahora, n: Math.max(0, cantidad) };
   const vigentes = (cupo.get(clave) ?? []).filter((g) => ahora - g.t < ventanaMs);
