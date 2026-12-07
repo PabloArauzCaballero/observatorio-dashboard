@@ -1,4 +1,5 @@
 import { admit, clientIp } from '@/lib/ip-limit';
+import { keyRefusal } from '@/lib/cuenta/admin-puro';
 import { cleanLabel } from '@/lib/cuenta/puro';
 import {
   answer,
@@ -20,7 +21,7 @@ export const dynamic = 'force-dynamic';
  * núcleo: una cookie vieja no crea llaves. La llave completa viaja una sola
  * vez, en esta respuesta; el núcleo guarda solo su huella y el prefijo. El tope
  * de llaves activas sale del plan y lo hace cumplir el núcleo (409 si ya se
- * alcanzó).
+ * alcanzó; 422 `ACCOUNT_NOT_ENTITLED` si la cuenta dejó de estar vigente).
  */
 export async function POST(request: Request): Promise<Response> {
   if (!requestIsSameOrigin(request)) return foreignOrigin();
@@ -41,10 +42,9 @@ export async function POST(request: Request): Promise<Response> {
   const result = await createApiKey(customer.accountId, label, plan.llaves);
   forgetAccount(customer.accountId);
   if (!result.ok) {
-    if (result.status === 409) {
-      return refuse(409, 'KEY_LIMIT', 'Se alcanzó el número de llaves del plan. Revocar una para crear otra.');
-    }
-    return refuse(503, 'CORE_REFUSED', 'No se pudo crear la llave. Intentar de nuevo en unos minutos.');
+    // 422 ACCOUNT_NOT_ENTITLED (la vigencia cambió entre la lectura y la creación) y 409 (tope del plan) son casos distintos.
+    const refusal = keyRefusal(result);
+    return refuse(refusal.status, refusal.code, refusal.message);
   }
   const llave = result.body?.data;
   if (!llave || typeof llave.key !== 'string') {

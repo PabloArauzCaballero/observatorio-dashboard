@@ -35,7 +35,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const result = await issueToken(session, id, purpose);
   if (!result.ok) return coreRefusal('emitir enlace', result);
 
-  const link = linkFor(request, result.body.data.token);
+  const link = linkFor(request, result.body.data.token, purpose);
   const mailConfigured = mailIsConfigured();
   let emailed = false;
   if (mailConfigured) {
