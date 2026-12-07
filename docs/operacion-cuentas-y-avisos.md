@@ -35,9 +35,9 @@ Las dos arrancan, comprueban su propia configuración y escriben en el registro 
 | `SERVICIOS_WHATSAPP`, `SERVICIOS_CORREO` | P | Contacto de ventas. **Opcionales**: si existen se muestran | el botón o el enlace no aparecen; el cobro no depende de ellos |
 | `SERVICIOS_QR_URL`, `SERVICIOS_PAGO_BENEFICIARIO`, `SERVICIOS_PAGO_MEDIO` | P | Cobro **solo por Yape**. Tienen valor por omisión en el código y se sobrescriben si se fijan: `/cobro/yape-qr-tarjeta.png`, `Pablo Arauz Caballero` y `Yape` | se usan esos valores. Si el archivo del QR no está en `public/cobro/`, el bloque de pago dice «Pago en configuración» y `/admin/health` lo anota (solo informa) |
 | `SERVICIOS_CORREO_OPERADOR` | P | Buzón que recibe el aviso de cada pedido nuevo. **Opcional** | nadie recibe el aviso: `/admin/health` lo señala (aviso `operator-mailbox-missing`); la cola `/admin/pedidos` del portal sigue funcionando |
-| `PROXY_SALTOS` | P y A | Proxies propios delante (límite por IP). Mínimo 1. **La declara `fix/api-v1-limites` (#25)** en el compose y en `.env.example`; esta rama no la repite (una clave duplicada hace inválido el YAML del compose) | 1 |
+| `PROXY_SALTOS` | P y A | Proxies propios delante (límite por IP); 0 = no se lee ninguna cabecera y todos cuentan como `sin-ip`. **La declara `fix/api-v1-limites` (#25)** en el compose y en `.env.example`, una sola vez (una clave duplicada hace inválido el YAML del compose) | 1 |
 
-`.env.example` repite esta tabla comentada y `docker-compose.coolify.yml` pasa todas al contenedor (salvo `PROXY_SALTOS`, que viene con #25) (esa lista es cerrada: una variable que no está en el compose no llega al contenedor aunque se cargue en la interfaz de Coolify).
+`.env.example` repite esta tabla comentada y `docker-compose.coolify.yml` pasa todas al contenedor (esa lista es cerrada: una variable que no está en el compose no llega al contenedor aunque se cargue en la interfaz de Coolify).
 
 ## 2. El origen público de los enlaces (H-07)
 

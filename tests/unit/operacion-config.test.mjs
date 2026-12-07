@@ -1,7 +1,7 @@
 /*
  * Los archivos de despliegue y su documentación dicen lo mismo y no se pisan:
  * el compose es YAML válido (sin claves repetidas), las variables de cobro son
- * las de «solo Yape» y `PROXY_SALTOS` lo declara otra rama, no esta.
+ * las de «solo Yape» y `PROXY_SALTOS` se declara una sola vez (la de #25).
  *
  * Son pruebas de TEXTO sobre archivos del repositorio: fijan lo que se decidió,
  * no que Coolify haga lo que dice el compose.
@@ -40,9 +40,9 @@ test('el compose no repite ninguna variable del entorno (una clave duplicada inv
   assert.deepEqual(repetidas, []);
 });
 
-test('PROXY_SALTOS NO se declara aquí: la declara fix/api-v1-limites (#25)', () => {
-  assert.equal(clavesDelEntorno().includes('PROXY_SALTOS'), false);
-  assert.doesNotMatch(ejemplo, /^#?\s*(\[[PA]\]\s*)*PROXY_SALTOS\s*[=\s]/mu);
+test('PROXY_SALTOS se declara UNA sola vez, la de fix/api-v1-limites (#25): en el compose y en .env.example', () => {
+  assert.equal(clavesDelEntorno().filter((clave) => clave === 'PROXY_SALTOS').length, 1);
+  assert.equal(ejemplo.match(/^#?\s*(\[[PA]\]\s*)*PROXY_SALTOS\s*=/gmu)?.length, 1);
   // La referencia vive en la documentación.
   assert.match(guia, /`PROXY_SALTOS`[^\n]*fix\/api-v1-limites/u);
 });
