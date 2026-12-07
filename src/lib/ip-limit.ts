@@ -71,13 +71,16 @@ export interface Admission {
  *      están en su límite o por encima NUNCA se desalojan.
  *   3. Si no hay a quién desalojar, la clave va a uno de `CUBOS_DE_DESBORDE`
  *      contadores de desborde. Es el último recurso y falla CERRADO: en los
- *      contadores de PEDIDOS (el ingreso, el contacto, la API) el total de los
- *      cubos (`CUBOS_DE_DESBORDE` × `ESCALA_DESBORDE`) es como máximo 8 veces el
- *      límite de UNA dirección. En los de FILAS (lecturas públicas sin dato
- *      sensible: el mapa, la descarga, la aduana) es `ESCALA_DESBORDE_FILAS`
- *      veces mayor por cubo —32 veces el presupuesto de una dirección en total—,
- *      porque ahí lo que se protege es el volumen servido y no un acceso, y un
- *      cliente legítimo que cae en el desborde no debe quedarse sin ver nada.
+ *      contadores de PEDIDOS y en todo contador de filas que no esté en la lista
+ *      siguiente (el ingreso, el contacto, la API, prensa, BCB, directorio…) el
+ *      total de los cubos (`CUBOS_DE_DESBORDE` × `ESCALA_DESBORDE`) es como máximo
+ *      8 veces el límite de UNA dirección. Solo los contadores de FILAS nombrados
+ *      en `CONTADORES_CON_DESBORDE_AMPLIADO` —`lugares-filas` (mapa y descarga de
+ *      lugares), `export:filas-h`/`-d` y `aduana:filas-h`/`-d`: lecturas públicas
+ *      sin dato sensible donde se protege el volumen servido y no un acceso, y que
+ *      un cliente legítimo en el desborde no debe quedarse sin ver nada— tienen
+ *      `ESCALA_DESBORDE_FILAS` veces más por cubo: 32 veces el presupuesto de una
+ *      dirección en total. Un contador nuevo NO entra en la lista por omisión.
  *      Quien rota claves para caer en el desborde sigue sin obtener un cupo
  *      apreciable: es un múltiplo pequeño y fijo del presupuesto de una dirección,
  *      sea cual sea cuántas claves presente. El cubo se elige con un
@@ -108,8 +111,8 @@ export interface Admission {
  * LAN con más de 256 direcciones privadas distintas detrás de un mismo /64
  * comparte el contador del prefijo. (a) Un atacante con muchos prefijos distintos puede llenar
  * el mapa de claves activas: los clientes nuevos entonces caen en los cubos de
- * desborde (cupo compartido, de a lo más 8 o 32 veces el individual según el
- * contador; NO «mucho mayor»: ver la regla 3) y los ya conocidos no se ven
+ * desborde (cupo compartido, de a lo más 8 veces el individual, o 32 en los
+ * contadores de la lista de la regla 3; NO «mucho mayor»: ver la regla 3) y los ya conocidos no se ven
  * afectados. Eso exige llenar el mapa con claves que además estén en su límite:
  * si solo están vivas, se desalojan. La mitigación real de eso es el proxy o el WAF, no este
  * archivo. (b) La memoria vive en el proceso: un despliegue la pone a cero.
@@ -123,6 +126,22 @@ export const CUBOS_DE_DESBORDE = 8;
 export const ESCALA_DESBORDE = 1;
 /** Escala del desborde en los contadores de FILAS (lecturas sin dato sensible): 4 × 8 cubos = 32 presupuestos. */
 export const ESCALA_DESBORDE_FILAS = 4;
+/**
+ * Los únicos contadores de filas con desborde ampliado (ver la regla 3 del diseño).
+ * Se nombran a propósito: el resto, aunque sea de filas, usa `ESCALA_DESBORDE`.
+ */
+export const CONTADORES_CON_DESBORDE_AMPLIADO: ReadonlySet<string> = new Set([
+  'lugares-filas',
+  'export:filas-h',
+  'export:filas-d',
+  'aduana:filas-h',
+  'aduana:filas-d',
+]);
+
+/** La escala del desborde de un contador de filas: ampliada solo si está en la lista. */
+function escalaDeDesbordeDe(nombre: string): number {
+  return CONTADORES_CON_DESBORDE_AMPLIADO.has(nombre) ? ESCALA_DESBORDE_FILAS : ESCALA_DESBORDE;
+}
 export const ESCALA_PREFIJO = 1;
 
 /** Secreto aleatorio de este proceso para elegir cubo de desborde; no sobrevive a un reinicio. */
@@ -442,7 +461,7 @@ function gastosVigentes(nombre: string, ip: string, ventanaMs: number, ahora: nu
     acotada(ip),
     ahora,
     estadoDeGastos(ahora, ventanaMs, maximo),
-    ESCALA_DESBORDE_FILAS,
+    escalaDeDesbordeDe(nombre),
   );
   const lista = cupo.get(clave);
   if (!lista) return { vigentes: undefined, escala };
@@ -523,7 +542,7 @@ export function reserve(
     acotada(ip),
     ahora,
     estadoDeGastos(ahora, ventanaMs, maximo),
-    ESCALA_DESBORDE_FILAS,
+    escalaDeDesbordeDe(nombre),
   );
   const gasto = { t: ahora, n: Math.max(0, cantidad) };
   const vigentes = (cupo.get(clave) ?? []).filter((g) => ahora - g.t < ventanaMs);
