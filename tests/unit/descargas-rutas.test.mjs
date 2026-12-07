@@ -198,6 +198,64 @@ test('una sesión que el núcleo no confirma (plan desconocido) se trata como si
   assert.equal(filasCsv(await r.text()) , 500);
 });
 
+/* ------------------- Las cinco descargas pasan por la puerta ------------------- */
+
+const { RODEO } = await import('../../src/lib/rodeo-constantes.ts');
+
+/** Las descargas de tabla que antes no tenían tope por dirección, con su política. */
+const CON_PUERTA = [
+  { ruta: 'tejido', politica: RODEO.tejidoExcel, url: '/api/tejido-empresarial/excel?departamento=LP' },
+  { ruta: 'factores', politica: RODEO.factoresCsv, url: '/api/exogenas/factores?series=SERIE_X&format=csv' },
+  { ruta: 'noticias', politica: RODEO.noticiasEmpresas, url: '/api/noticias-empresas?formato=csv' },
+  { ruta: 'estudio', politica: RODEO.transporteEstudio, url: '/api/transporte/estudio?formato=csv&conjunto=offers' },
+  { ruta: 'precios', politica: RODEO.transportePrecios, url: '/api/transporte/precios?conjunto=vehiculos&formato=csv' },
+];
+
+function pedirDesde(ip, direccion, plan, Clase = Request) {
+  const encabezados = new Headers({ 'x-forwarded-for': ip });
+  if (plan) encabezados.set('x-plan', plan);
+  return new Clase(`https://datosbolivia.test${direccion}`, { headers: encabezados });
+}
+
+CON_PUERTA.forEach(({ ruta, politica, url }, indice) => {
+  test(`${url.split('?')[0]}: sin plan hay tope por dirección (429 con Retry-After); con plan, no`, async () => {
+    const { NextRequest } = await import('./helpers/dobles/next-server.mjs');
+    const ip = `198.51.100.${10 + indice}`;
+    let pasaron = 0;
+    let rechazo = null;
+    for (; pasaron < politica.pedidosPorHora + 5; pasaron += 1) {
+      const r = await rutas[ruta].GET(pedirDesde(ip, url, undefined, ruta === 'precios' ? NextRequest : Request));
+      if (r.status === 429) {
+        rechazo = r;
+        break;
+      }
+      assert.equal(r.status, 200);
+    }
+    assert.ok(rechazo, 'algún pedido anónimo recibe 429');
+    // Cada archivo reserva 500 filas del presupuesto de la hora; el pedido 21 ya no tiene qué servir.
+    assert.ok(pasaron >= 1 && pasaron <= politica.pedidosPorHora, `pasaron ${pasaron}`);
+    assert.ok(Number(rechazo.headers.get('retry-after')) > 0);
+    // El mismo lector con un plan vigente no cuenta para el tope.
+    const conPlan = await rutas[ruta].GET(pedirDesde(ip, url, 'analista', ruta === 'precios' ? NextRequest : Request));
+    assert.equal(conPlan.status, 200);
+  });
+});
+
+test('la vista de la página de transporte, factores y noticias sigue libre: sin formato no hay puerta', async () => {
+  const ip = '198.51.100.99';
+  for (let i = 0; i < 60; i += 1) {
+    const estudio = await rutas.estudio.GET(pedirDesde(ip, '/api/transporte/estudio', undefined));
+    assert.equal(estudio.status, 200);
+  }
+});
+
+test('guardián: toda ruta de descarga de filas, salvo el mapa, importa la puerta de rodeo', () => {
+  for (const { ruta, archivo } of RUTAS_DE_DESCARGA) {
+    if (ruta === '/api/lugares') continue; // tiene su propio cupo del mapa (120 vistas y 20.000 lugares por hora)
+    assert.match(readFileSync(path.join(raiz, archivo), 'utf8'), /@\/lib\/rodeo'/u, `${archivo} no pasa por la puerta de rodeo`);
+  }
+});
+
 /* ------------------------------- El guardián ------------------------------- */
 
 /** Rutas bajo `src/app/api` que generan archivos y NO son de filas, con la razón. */

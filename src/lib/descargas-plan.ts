@@ -92,6 +92,16 @@ export function politicaDeDescarga(plan?: PlanCode | Pick<Plan, 'code'> | null):
   };
 }
 
+/**
+ * La política de quien no tiene plan cuando la puerta de `rodeo.ts` le dejó MENOS
+ * de quinientas filas (el presupuesto de su hora está corto): ese es su tope, para
+ * filas y lugares. Con un plan vigente, o sin tope de puerta, la política no cambia.
+ */
+export function conTopeDePuerta(politica: PoliticaDeDescarga, tope: number | null): PoliticaDeDescarga {
+  if (politica.conPlan || tope === null) return politica;
+  return { ...politica, filasPorArchivo: tope, lugaresPorDescarga: tope };
+}
+
 /** El tope numérico de una política; `Infinity` cuando el plan no lo tiene. */
 export function topeDe(politica: PoliticaDeDescarga, tipo: TipoDeTope = 'filas'): number {
   const tope = tipo === 'lugares' ? politica.lugaresPorDescarga : politica.filasPorArchivo;

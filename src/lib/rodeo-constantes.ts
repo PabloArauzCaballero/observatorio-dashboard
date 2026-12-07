@@ -218,6 +218,60 @@ export const RODEO = {
   },
 
   /**
+   * Las cinco descargas de tabla que no pasaban por ninguna puerta
+   * (`/api/tejido-empresarial/excel`, `/api/exogenas/factores?format=csv`,
+   * `/api/noticias-empresas?formato=…`, `/api/transporte/estudio?formato=csv` y
+   * `/api/transporte/precios?formato=csv`). Sin plan cada archivo lleva a lo más
+   * 500 filas, la misma cota que `/api/export`, así que el razonamiento es el
+   * mismo: cuarenta archivos por hora son mucho más de lo que baja una persona y
+   * veinticinco mil filas por día no alcanzan para llevarse una tabla grande
+   * partiéndola con filtros. Cada ruta tiene su contador (`id`), no comparten el
+   * de `/api/export`: bajar el Excel de empresas no gasta el cupo de las series.
+   * Con un plan vigente no hay tope: lo que cada plan se lleva lo dice
+   * `descargas-plan.ts`, y las rutas anotan el consumo.
+   *
+   * Solo cuentan las DESCARGAS: la vista de la página (JSON de `/api/transporte/*`,
+   * `/api/exogenas/factores` sin `format=csv`, `/api/noticias-empresas` sin
+   * `formato`) sigue libre, como el resto del tablero. Es la misma cifra que
+   * `export` por decisión de equivalencia, no medida con uso real.
+   */
+  tejidoExcel: {
+    id: 'tejido-excel',
+    pedidosPorHora: 40,
+    pedidosPorDia: 150,
+    filasPorHora: 10_000,
+    filasPorDia: 25_000,
+  },
+  factoresCsv: {
+    id: 'factores-csv',
+    pedidosPorHora: 40,
+    pedidosPorDia: 150,
+    filasPorHora: 10_000,
+    filasPorDia: 25_000,
+  },
+  noticiasEmpresas: {
+    id: 'noticias-empresas',
+    pedidosPorHora: 40,
+    pedidosPorDia: 150,
+    filasPorHora: 10_000,
+    filasPorDia: 25_000,
+  },
+  transporteEstudio: {
+    id: 'transporte-estudio',
+    pedidosPorHora: 40,
+    pedidosPorDia: 150,
+    filasPorHora: 10_000,
+    filasPorDia: 25_000,
+  },
+  transportePrecios: {
+    id: 'transporte-precios',
+    pedidosPorHora: 40,
+    pedidosPorDia: 150,
+    filasPorHora: 10_000,
+    filasPorDia: 25_000,
+  },
+
+  /**
    * `/api/familias`: 2,6 MB con 818 familias y 1.673 ciudades (solo conteos). Se
    * pide una vez cada vez que se abre «Ciudades». Aquí el tope protege el costo
    * (megabytes y una lectura grande), no un dato de valor; sesenta por hora son
