@@ -1,5 +1,5 @@
 import 'server-only';
-import { outsideScope, sharedRead } from './db-scope';
+import { outsideScope, sharedRead, sharedReadNow } from './db-scope';
 
 /**
  * Una lectura del corpus, calculada una vez y sostenida unos minutos.
@@ -74,6 +74,9 @@ const IDLE_RENEW_MS = 60 * 60 * 1000;
 const RECENT_MS = 60 * 60 * 1000;
 
 function store(key: string, build: () => Promise<unknown>, now: number): Entry {
+  // Antes de publicar nada: si la API no tiene lugar, `ScopeBusy` sale aquí, de forma
+  // sincrónica, y la entrada no existe (ningún visitante puede recibirlo).
+  const running = sharedReadNow(build);
   const entry: Entry = {
     at: now,
     readAt: now,
@@ -83,7 +86,7 @@ function store(key: string, build: () => Promise<unknown>, now: number): Entry {
     value: Promise.resolve(),
   };
   // Sin el ámbito del pedido que la pidió primero (la lectura es de todos), pero acotada si ese pedido era de la API.
-  entry.value = sharedRead(build).then(
+  entry.value = running.then(
     (value) => {
       entry.settled = true;
       return value;
@@ -129,7 +132,13 @@ export function held<T>(key: string, build: () => Promise<T>): Promise<T> {
   keepFresh();
   const now = Date.now();
   const entry = HELD.get(key);
-  if (!entry) return store(key, build, now).value as Promise<T>;
+  if (!entry) {
+    try {
+      return store(key, build, now).value as Promise<T>;
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
 
   entry.readAt = now;
   // Vencida y con respuesta: se sirve la que hay y se rehace por detrás. Sin

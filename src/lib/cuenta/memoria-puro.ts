@@ -34,16 +34,28 @@ export interface FreshMemory<T> {
 
 export function createFreshMemory<T>(ttlMs: number = ACCOUNT_FRESH_MS, max: number = ACCOUNT_CACHE_MAX): FreshMemory<T> {
   const entries = new Map<string, { at: number; value: T }>();
+  /**
+   * Generación de la memoria: sube con cada `forget`/`forgetPrefix`. Una lectura
+   * que empezó antes de un olvido pudo traer la cuenta de ANTES del cambio (el
+   * pago, la revocación…); si el olvido llegó mientras esperaba la red, su
+   * resultado se entrega pero NO se guarda, para no reinstalar durante 5 s la
+   * cuenta vieja que el olvido acababa de quitar. Es global y no por clave: de
+   * más solo evita guardar una lectura que habría sido buena, y el costo es una
+   * consulta de más.
+   */
+  let generation = 0;
   return {
     async through(key, read, now = Date.now()) {
       const kept = entries.get(key);
       if (kept && now - kept.at < ttlMs) return { ok: true, value: kept.value, cached: true };
+      const started = generation;
       const result = await read();
       if (!result.ok || result.value === null) {
         entries.delete(key);
         // Un 200 sin la forma pactada es un núcleo que no se puede leer, no una sesión cerrada.
         return { ok: false, status: result.ok ? 503 : result.status };
       }
+      if (generation !== started) return { ok: true, value: result.value, cached: false };
       entries.set(key, { at: now, value: result.value });
       if (entries.size > max) {
         for (const [other, entry] of entries) if (now - entry.at >= ttlMs) entries.delete(other);
@@ -51,9 +63,11 @@ export function createFreshMemory<T>(ttlMs: number = ACCOUNT_FRESH_MS, max: numb
       return { ok: true, value: result.value, cached: false };
     },
     forget(key) {
+      generation += 1;
       entries.delete(key);
     },
     forgetPrefix(prefix) {
+      generation += 1;
       for (const key of [...entries.keys()]) if (key.startsWith(prefix)) entries.delete(key);
     },
     size: () => entries.size,

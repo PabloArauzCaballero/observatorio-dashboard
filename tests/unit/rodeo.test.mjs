@@ -27,7 +27,14 @@ export async function resolve(specifier, context, next) {
   if (specifier === 'server-only') return { url: 'data:text/javascript,', shortCircuit: true };
   if (specifier === '@/lib/cuenta/servidor') {
     return {
-      url: 'data:text/javascript,export const entitledPlan = async () => null;',
+      url: 'data:text/javascript,export const entitledPlan = async () => null; export const recordUsage = () => undefined;',
+      shortCircuit: true,
+    };
+  }
+  // La lectura de la base (route de lugares): un doble que sirve tantos lugares como pida el tope.
+  if (specifier === '@/lib/places') {
+    return {
+      url: 'data:text/javascript,export const readPlaces = async (c, f, limite) => ({ places: Array.from({ length: Math.min(limite, 5000) }, (_, i) => ({ i })), total: 99999 });',
       shortCircuit: true,
     };
   }
@@ -54,7 +61,10 @@ const {
   CUOTA_POR_PREFIJO,
   CUBOS_DE_DESBORDE,
   ESCALA_DESBORDE,
+  ESCALA_DESBORDE_FILAS,
+  CONTADORES_CON_DESBORDE_AMPLIADO,
   ESCALA_PREFIJO,
+  claveCompuesta,
   prefijoDe,
 } = await import('../../src/lib/ip-limit.ts');
 const { puerta, puertaDeExport, reservarPresupuestoDelMapa } = await import('../../src/lib/rodeo.ts');
@@ -396,6 +406,7 @@ test('contadores: con el mapa lleno de direcciones en su límite, la bloqueada S
 
 test('contadores: el desborde total es un múltiplo pequeño y documentado del límite de una dirección', () => {
   assert.ok(CUBOS_DE_DESBORDE * ESCALA_DESBORDE <= 8);
+  assert.ok(ESCALA_DESBORDE_FILAS >= ESCALA_DESBORDE && CUBOS_DE_DESBORDE * ESCALA_DESBORDE_FILAS <= 32);
   assert.ok(ESCALA_PREFIJO >= 1 && ESCALA_PREFIJO <= 2);
 });
 
@@ -497,7 +508,10 @@ test('contadores de filas: con el mapa lleno de direcciones agotadas, las nuevas
     assert.equal(remaining('t-filas-lleno', '172.20.0.0', 10, HORA_MS), 0, 'la agotada sigue agotada');
     // Una dirección nueva tiene el presupuesto de su cubo (mayor que el individual, finito).
     const nuevo = remaining('t-filas-lleno', '203.0.113.231', 10, HORA_MS);
+    // 't-filas-lleno' NO está en la lista de desborde ampliado: escala 1 por cubo.
+    assert.equal(CONTADORES_CON_DESBORDE_AMPLIADO.has('t-filas-lleno'), false);
     assert.equal(nuevo, 10 * ESCALA_DESBORDE);
+    assert.ok(CUBOS_DE_DESBORDE * ESCALA_DESBORDE_FILAS <= 32, 'el total del desborde de lecturas está documentado: 32');
     // Gastado el cubo, quien cae en él se queda sin nada: falla cerrado.
     reserve('t-filas-lleno', '203.0.113.231', nuevo, HORA_MS).saldar(nuevo);
     assert.equal(remaining('t-filas-lleno', '203.0.113.231', 10, HORA_MS), 0);
@@ -863,6 +877,177 @@ test('export de lugares: descuenta del presupuesto del mapa, sale más chico al 
     mock.timers.tick(espera * 1_000 + 1_000);
     const quinto = await puertaDeExport(pedido(ip), null, 'lugares');
     assert.equal(quinto.ok, true);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Revisión de la fase 3 (#21): el caso realista de ip-limit, la espera del mapa y la clave del ingreso.
+// ---------------------------------------------------------------------------
+
+/** Una dirección distinta por índice, cada una en su propio /24 (así la cuota por prefijo no interviene). */
+const dirDe = (i) => `${11 + (i >> 16)}.${(i >> 8) & 255}.${i & 255}.7`;
+
+test('contadores: 128 claves llenas al principio y 10.200 vivas detrás — los clientes nuevos con un pedido SE ADMITEN y las bloqueadas siguen bloqueadas (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_801_000_000_000 });
+  try {
+    const N = 't-realista';
+    // Un atacante deja 128 direcciones en su límite (10 de 10): son las más antiguas del mapa.
+    const llenas = Array.from({ length: 128 }, (_, k) => `198.51.${k}.9`);
+    for (const ip of llenas) for (let j = 0; j < 10; j += 1) assert.ok(admit(N, ip, 10, HORA_MS).ok);
+    // Y rota 10.200 direcciones más (con un pedido cada una): el mapa llega al tope.
+    for (let i = 0; i < 10_200; i += 1) admit(N, dirDe(i), 10, HORA_MS);
+    assert.equal(tamanosDeContadores()[`pedidos:${N}`], MAX_CLAVES_POR_CONTADOR);
+    // Doscientos clientes legítimos nuevos, con UN pedido cada uno: hay miles de entradas
+    // desalojables detrás de las 128 llenas, así que todos entran (antes: 0 de 200).
+    let admitidos = 0;
+    for (let n = 0; n < 200; n += 1) if (admit(N, `192.0.${n % 200}.${(n * 7) % 250 + 1}`, 10, HORA_MS).ok) admitidos += 1;
+    assert.equal(admitidos, 200);
+    // Las bloqueadas siguen bloqueadas, y el mapa sigue acotado.
+    for (const ip of llenas) assert.equal(admit(N, ip, 10, HORA_MS).ok, false);
+    assert.ok(tamanosDeContadores()[`pedidos:${N}`] <= MAX_CLAVES_POR_CONTADOR + CUBOS_DE_DESBORDE);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: con más claves llenas que las que mira una búsqueda, el cursor rota y los nuevos vuelven a entrar tras unos pedidos (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_801_100_000_000 });
+  try {
+    const N = 't-rotativo';
+    // 400 llenas (más del triple de lo que salta una búsqueda) y el resto del mapa con pedidos sueltos.
+    const llenas = Array.from({ length: 400 }, (_, k) => `198.51.${100 + Math.floor(k / 250)}.${k % 250}`);
+    for (const ip of llenas) for (let j = 0; j < 3; j += 1) admit(N, ip, 3, HORA_MS);
+    for (let i = 0; i < MAX_CLAVES_POR_CONTADOR; i += 1) admit(N, dirDe(i), 3, HORA_MS);
+    // Hasta cuatro pedidos de clientes nuevos pueden caer en el desborde mientras el cursor da la vuelta
+    // por las llenas; después, todos entran. Nunca un cupo apreciable para quien rota.
+    let rechazados = 0;
+    for (let n = 0; n < 100; n += 1) if (!admit(N, `192.0.2.${n + 1}`, 3, HORA_MS).ok) rechazados += 1;
+    assert.ok(rechazados <= 1, `rechazó ${rechazados} de 100 clientes nuevos`);
+    for (const ip of llenas) assert.equal(admit(N, ip, 3, HORA_MS).ok, false);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores: si TODAS las entradas están en su límite no hay a quién desalojar y los nuevos caen en el desborde acotado (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_801_200_000_000 });
+  try {
+    const N = 't-todas-llenas';
+    for (let i = 0; i < MAX_CLAVES_POR_CONTADOR; i += 1) admit(N, dirDe(i), 1, HORA_MS);
+    let admitidas = 0;
+    const reloj = process.hrtime.bigint();
+    for (let i = 0; i < 3_000; i += 1) if (admit(N, dirDe(40_000 + i), 1, HORA_MS).ok) admitidas += 1;
+    assert.ok(admitidas <= CUBOS_DE_DESBORDE * ESCALA_DESBORDE, `admitió ${admitidas}`);
+    // El costo por pedido es acotado (a lo más ~130 pasos), no un recorrido de las 10.000 entradas.
+    assert.ok(Number(process.hrtime.bigint() - reloj) / 1e6 < 5_000);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('ingreso: la clave de correo y dirección no se recorta — dos direcciones y correos largos no comparten contador', () => {
+  const largo = `${'a'.repeat(60)}@x.bo`;
+  for (let i = 0; i < 5; i += 1) assert.ok(admit('t-ingreso', claveCompuesta(largo, '203.0.113.1'), 5, HORA_MS).ok);
+  assert.equal(admit('t-ingreso', claveCompuesta(largo, '203.0.113.1'), 5, HORA_MS).ok, false);
+  // Otra dirección con el mismo correo largo: contador propio (antes compartía el recortado a 64).
+  assert.equal(admit('t-ingreso', claveCompuesta(largo, '198.51.100.77'), 5, HORA_MS).ok, true);
+  // Dos correos que solo difieren pasado el carácter 64 son cuentas distintas.
+  const dosA = claveCompuesta(`${'b'.repeat(70)}1@x.bo`, '203.0.113.2');
+  const dosB = claveCompuesta(`${'b'.repeat(70)}2@x.bo`, '203.0.113.2');
+  assert.notEqual(dosA, dosB);
+  for (let i = 0; i < 5; i += 1) assert.ok(admit('t-ingreso', dosA, 5, HORA_MS).ok);
+  assert.equal(admit('t-ingreso', dosA, 5, HORA_MS).ok, false);
+  assert.equal(admit('t-ingreso', dosB, 5, HORA_MS).ok, true);
+  // IPv6 completa con un correo corto: la dirección entera cuenta.
+  const v6a = claveCompuesta('nombre.apellido.largo@gmail.com', '2800:cd0:1:2:aaaa:bbbb:cccc:dddd');
+  const v6b = claveCompuesta('nombre.apellido.largo@gmail.com', '2800:cd0:1:2:aaaa:bbbb:cccc:eeee');
+  assert.notEqual(v6a, v6b);
+  // La clave cabe en el tope: no se recorta ni se confunde con un contador interno.
+  assert.equal(v6a.length, MAX_LARGO_CLAVE);
+  assert.notEqual(v6a.charCodeAt(0), 126);
+});
+
+test('mapa: sin presupuesto la espera pedida es de UNA fila, no de las 500 de un archivo (reloj falso)', async () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_801_300_000_000 });
+  try {
+    const ip = direccion();
+    remaining('lugares-filas', ip, 20_000, HORA_MS);
+    reserve('lugares-filas', ip, 100, HORA_MS).saldar(100);
+    mock.timers.tick(30 * 60 * 1000);
+    reserve('lugares-filas', ip, 19_900, HORA_MS).saldar(19_900);
+    mock.timers.tick(10 * 60 * 1000);
+    assert.equal(remaining('lugares-filas', ip, 20_000, HORA_MS), 0);
+    let anulado = false;
+    const rechazo = reservarPresupuestoDelMapa(pedido(ip), { anular: () => (anulado = true) });
+    assert.equal(rechazo.ok, false);
+    assert.equal(anulado, true, 'anula lo que la puerta de la ruta ya anotó');
+    // Vence primero el gasto de 100 (hace 40 de 60 minutos): con UNA fila basta, faltan 20.
+    assert.equal(Number(rechazo.response.headers.get('retry-after')), 20 * 60);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('ruta /api/lugares: el 429 por filas lleva la espera real, es de la puerta del rodeo y no deja anotado el pedido (reloj falso)', async () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_801_400_000_000 });
+  try {
+    const { GET } = await import('../../src/app/api/lugares/route.ts');
+    const ip = direccion();
+    const llamada = () =>
+      GET(new Request('https://datosbolivia.test/api/lugares?ciudad=Santa%20Cruz', { headers: { 'x-forwarded-for': ip } }));
+    // Un pedido con presupuesto entero sirve los lugares (el doble sirve a lo más 5.000) y anota lo servido.
+    const bueno = await llamada();
+    assert.equal(bueno.status, 200);
+    const servidos = remaining('lugares-filas', ip, 20_000, HORA_MS);
+    assert.equal(servidos, 20_000 - 4_000, 'anota lo servido (el tope del mapa es de 4.000)');
+    // Se agota lo que queda, a los 30 minutos: la espera es hasta que venza el primer gasto (hace 30 min).
+    mock.timers.tick(30 * 60 * 1000);
+    reserve('lugares-filas', ip, servidos, HORA_MS).saldar(servidos);
+    const rechazada = await llamada();
+    assert.equal(rechazada.status, 429);
+    assert.equal(Number(rechazada.headers.get('retry-after')), 30 * 60, 'no la cifra fija de 900 s');
+    const cuerpo = await rechazada.json();
+    assert.equal(cuerpo.motivo, 'filas');
+    assert.equal(cuerpo.reintentarEnSegundos, 30 * 60);
+    assert.match(cuerpo.error, /30 minutos/u);
+    assert.deepEqual(cuerpo.limite, { maximo: 20_000, ventana: 'hora' });
+    // Con la entrada de navegación el 429 es texto plano.
+    const enlace = await GET(
+      new Request('https://datosbolivia.test/api/lugares?ciudad=Santa%20Cruz', {
+        headers: { 'x-forwarded-for': ip, accept: 'text/html' },
+      }),
+    );
+    assert.match(enlace.headers.get('content-type'), /^text\/plain/u);
+    // Cuarenta rechazos por filas no gastan el cupo de pedidos (120 por hora): se deshacen.
+    for (let i = 0; i < 40; i += 1) assert.equal((await llamada()).status, 429);
+    let quedan = 0;
+    while (admit('lugares', ip, 120, HORA_MS).ok) quedan += 1;
+    assert.equal(quedan, 120 - 1, 'solo el primer pedido (el 200) cuenta');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('contadores de filas: solo los nombrados reciben el desborde ampliado; los demás, la escala individual (reloj falso)', () => {
+  mock.timers.enable({ apis: ['Date'], now: 1_801_500_000_000 });
+  try {
+    for (const nombre of ['lugares-filas', 't-filas-sensible']) {
+      for (let i = 0; i < MAX_CLAVES_POR_CONTADOR; i += 1) {
+        reserve(nombre, dirDe(i), 10, HORA_MS).saldar(10);
+      }
+    }
+    const nuevo = dirDe(60_000);
+    assert.equal(remaining('lugares-filas', nuevo, 10, HORA_MS), 10 * ESCALA_DESBORDE_FILAS);
+    assert.equal(remaining('t-filas-sensible', nuevo, 10, HORA_MS), 10 * ESCALA_DESBORDE);
+    assert.ok(ESCALA_DESBORDE_FILAS > ESCALA_DESBORDE);
+    for (const nombre of ['lugares-filas', 'export:filas-h', 'export:filas-d', 'aduana:filas-h', 'aduana:filas-d']) {
+      assert.ok(CONTADORES_CON_DESBORDE_AMPLIADO.has(nombre), nombre);
+    }
+    for (const nombre of ['prensa:filas-h', 'bcb-serie:filas-h', 'directorio:filas-d', 'cuenta-ingresar-correo']) {
+      assert.equal(CONTADORES_CON_DESBORDE_AMPLIADO.has(nombre), false, nombre);
+    }
   } finally {
     mock.timers.reset();
   }
