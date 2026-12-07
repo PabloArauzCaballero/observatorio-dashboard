@@ -1,5 +1,6 @@
 import { descargaDelPedido } from '@/lib/descargas-plan-servidor';
 import { topeDe } from '@/lib/descargas-plan';
+import { mensajeTopeLugares } from '@/lib/limite-mensajes';
 import { HOUR_MS, admit, clientIp, remaining, reserve, waitFor, type Admission } from '@/lib/ip-limit';
 import { readPlaces } from '@/lib/places';
 import { FREE_MAP_PER_HOUR, FREE_MAP_PLACES_PER_HOUR, MAP_VIEW_CAP, SERVICES_PATH } from '@/lib/plans';
@@ -81,11 +82,15 @@ export async function GET(request: Request): Promise<Response> {
     // Un pedido rechazado no cuenta: se quita el que `admit` anotó. La espera es la real: lo que
     // tarda en vencer lo ya servido, desde el primer gasto de la hora (y no una cifra fija).
     admission.deshacer?.();
+    const espera = waitFor('lugares-filas', ip, FREE_MAP_PLACES_PER_HOUR, HOUR_MS, 1);
+    const limite = { maximo: FREE_MAP_PLACES_PER_HOUR, ventana: 'hora' } as const;
     return respuestaRodeo(
       'filas',
-      waitFor('lugares-filas', ip, FREE_MAP_PLACES_PER_HOUR, HOUR_MS, 1),
-      { maximo: FREE_MAP_PLACES_PER_HOUR, ventana: 'hora' },
+      espera,
+      limite,
       request,
+      // El mismo texto que lee el panel del mapa: dice cuándo vuelve el cupo y las salidas.
+      mensajeTopeLugares({ status: 429, retryAfter: espera, ...limite }) ?? undefined,
     );
   }
 

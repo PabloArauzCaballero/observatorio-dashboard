@@ -17,7 +17,7 @@ import type { Choice } from '@/lib/choice';
 import { FilterHint, PickedCount } from './filters';
 import { Icon } from './icons';
 import { LimiteAviso } from './limite-aviso';
-import { avisoDeError, pedirJson, type AvisoDeLimite } from '@/lib/limite-mensajes';
+import { avisoDeError, avisoDelMapa, pedirJson, type AvisoDeLimite } from '@/lib/limite-mensajes';
 import type { IconName } from './icons';
 import { Pager } from './pager';
 import { PlacesMap, mapsHref, placesDataset } from './places-map';
@@ -110,6 +110,11 @@ function nodeNamed(sectors: SectorTally[], choice: Choice): string | undefined {
   return undefined;
 }
 
+/** La selección que identifica una lectura de `/api/lugares`: sirve para saber de cuál son los lugares que hay en pantalla. */
+function selectionOf(city: Choice, family: Choice, showAll: boolean): string {
+  return `${list(city).join(',')}|${list(family).join(',')}|${showAll ? 'todos' : 'recorte'}`;
+}
+
 export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
   /*
    * Las ciudades que hay, ordenadas por cuantos lugares guarda cada una, con
@@ -157,8 +162,13 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
    * vuelva a lanzar la misma lectura sin cambiar la selección.
    */
   const [failed, setFailed] = useState(false);
-  /* Un 429 (tope gratuito del mapa) o un 402 (la puerta de «todos») no es una caída: no se reintenta. */
+  /*
+   * Un 429 (tope gratuito del mapa) o un 402 (la puerta de «todos») no es una caída: no se reintenta
+   * y no borra el mapa. `loadedKey` es la selección de la que vienen los lugares que hay en pantalla
+   * (`null` si todavía no llegó ninguna lectura): con un tope, esos lugares se quedan.
+   */
   const [limit, setLimit] = useState<AvisoDeLimite | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   /**
@@ -290,19 +300,26 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
     const query = new URLSearchParams({ ciudad: list(city).join(',') });
     if (family.size) query.set('familia', list(family).join(','));
     if (showAll) query.set('todos', '1');
+    const selectionKey = selectionOf(city, family, showAll);
     pedirJson<{ places?: Place[]; total?: number }>(`/api/lugares?${query.toString()}`)
       .then((body) => {
         if (!live) return;
         setPlaces(body.places ?? []);
         setTotal(body.total ?? 0);
+        setLoadedKey(selectionKey);
       })
       .catch((error: unknown) => {
-        if (live) {
-          setPlaces([]);
-          setTotal(0);
-          setFailed(true);
-          setLimit(avisoDeError(error));
+        if (!live) return;
+        const aviso = avisoDeError(error);
+        if (aviso) {
+          // Un tope no es un fallo ni un recorte vacío: el mapa que ya estaba se queda y no se reintenta.
+          setLimit(aviso);
+          return;
         }
+        setPlaces([]);
+        setTotal(0);
+        setLoadedKey(null);
+        setFailed(true);
       })
       .finally(() => {
         if (live) setLoading(false);
@@ -626,6 +643,22 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
         </aside>
 
         <div className="workspace-main stack">
+          {/*
+            La región viva existe siempre, vacía, para que el lector de pantalla anuncie el aviso
+            cuando aparece (un `role="status"` que nace con su texto no siempre se anuncia). Es
+            cortés: no interrumpe ni roba el foco, y el mapa que ya estaba se queda debajo.
+          */}
+          <div role="status" aria-live="polite" aria-atomic="true">
+            {limit && !loading ? (
+              <LimiteAviso
+                suave
+                aviso={avisoDelMapa(limit, {
+                  mapaVisible: loadedKey !== null,
+                  seleccionAnterior: loadedKey !== null && loadedKey !== selectionOf(city, family, showAll),
+                })}
+              />
+            ) : null}
+          </div>
           {loading ? (
             // El mismo anillo que la portada mientras arma el tablero: un
             // aviso de texto solo no distingue «esperando» de «no hay nada».
@@ -636,8 +669,6 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
                 <span>Se dibujan en el mapa en cuanto lleguen.</span>
               </div>
             </div>
-          ) : failed && limit ? (
-            <LimiteAviso aviso={limit} />
           ) : failed ? (
             <div className="callout callout-warn" role="alert">
               <Icon name="campana" size={14} /> No se pudieron leer los lugares.{' '}
@@ -649,7 +680,7 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
                 Reintentar
               </button>
             </div>
-          ) : (
+          ) : limit && loadedKey === null ? null : (
             <Panel
               id="mapa-de-lugares"
               title={`Lugares de ${cityLabel} (cantidad de lugares)`}
@@ -739,7 +770,7 @@ export function CityPlacesExplorer({ families }: { families: PlaceFamily[] }) {
             pagina once de las farmacias no aterrice en la pagina once de los
             restaurantes.
           */}
-          {failed ? null : (
+          {failed || (limit && loadedKey === null) ? null : (
             <PlacesTable
               key={`${list(city).join(',')}:${list(family).join(',')}:${showAll ? 'todos' : 'recorte'}`}
               places={places}
