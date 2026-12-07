@@ -27,13 +27,18 @@ export const dynamic = 'force-dynamic';
  * el núcleo (409 `LIMIT_REACHED`; 429 `INVITE_RATE_LIMIT` si la cuenta ya pidió
  * demasiadas invitaciones en el día).
  *
- * La respuesta es SIEMPRE la misma (202, sin datos de la persona), exista o no
- * el correo como cliente: decir «ese correo ya está en uso» le permitiría a
- * cualquier titular probar qué correos son clientes. Por la misma razón el
- * enlace no se muestra: solo viaja por correo, y el correo sale después de
- * responder (`after`) para que el tiempo no delate nada. El núcleo contesta con
- * un token real si creó al miembro y con un señuelo si el correo ya era de un
+ * La respuesta de ESTA llamada es la misma (202, sin datos de la persona), exista
+ * o no el correo como cliente: no dice «ese correo ya está en uso». El enlace
+ * tampoco se muestra: solo viaja por correo, y el correo sale después de
+ * responder (`after`) para no añadir una diferencia de tiempo. El núcleo contesta
+ * con un token real si creó al miembro y con un señuelo si el correo ya era de un
  * cliente; el sitio manda el mismo mensaje en los dos casos.
+ *
+ * Riesgo residual aceptado: eso NO impide que una titular lo infiera, porque la
+ * lista del equipo muestra la fila «Sin activar» solo si el núcleo creó al
+ * miembro. Lo acotan las 10 invitaciones por cuenta y por día del núcleo
+ * (`INVITE_RATE_LIMIT`) y que quien lo intenta ya es una titular autenticada.
+ * Ver `docs/operacion-cuentas-y-avisos.md`, §10.
  *
  * Sin correo configurado no hay cómo entregar la invitación, y se dice antes de
  * pedir nada al núcleo: eso depende del despliegue, no del correo escrito.
