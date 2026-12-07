@@ -16,7 +16,6 @@ import { afterEach, before, test } from 'node:test';
 
 import './_api-v1-harness.mjs';
 
-import { FailureLedger, PlanMemory } from '../../src/lib/api-v1/contrato.ts';
 import {
   CORS_HEADERS,
   EXPOSED_HEADERS,
@@ -44,6 +43,8 @@ import {
   sharedRead,
 } from '../../src/lib/db-scope.ts';
 
+// contrato.ts importa la regla de CSV con el alias `@/`: se carga después del arnés.
+const { FailureLedger, PlanMemory } = await import('../../src/lib/api-v1/contrato.ts');
 const { authorize } = await import('../../src/lib/api-v1/auth.ts');
 const { BadParam, NotFound, serve } = await import('../../src/lib/api-v1/responder.ts');
 const { held } = await import('../../src/lib/hold.ts');

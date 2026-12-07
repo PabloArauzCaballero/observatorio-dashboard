@@ -162,8 +162,8 @@ const CATALOGO_VALORES = `{
   "data": [
     {
       "valor": "Santa Cruz de la Sierra",
-      "lugares": 53962,
-      "variantes": "Santa Cruz | Municipio Santa Cruz de la Sierra | Santa Cruz de La Sierra | Santa Cruz De La Sierra"
+      "lugares": 53935,
+      "variantes": "Municipio Santa Cruz de la Sierra | Santa Cruz de La Sierra | Santa Cruz De La Sierra"
     }
   ],
   "siguiente": "eyJvIjoxfQ",
@@ -511,7 +511,7 @@ export default function ApiPage() {
             </div>
             <Parametros
               filas={[
-                ['ciudad', 'Obligatorio. Una o varias, separadas por coma, hasta 12; las que existen están en /api/v1/catalogos/ciudades. No importan mayúsculas ni tildes, y las grafías de una misma ciudad se unifican: «Municipio Santa Cruz de la Sierra» y «Santa Cruz de La Sierra» son Santa Cruz de la Sierra. Se leen todas las grafías, ningún lugar sale dos veces y la columna ciudad trae la canónica. «Santa Cruz» a secas (el departamento) también se lee como Santa Cruz de la Sierra: esa equivalencia está en revisión.'],
+                ['ciudad', 'Obligatorio. Una o varias, separadas por coma, hasta 12; las que existen están en /api/v1/catalogos/ciudades. No importan mayúsculas ni tildes, y las grafías de una misma ciudad se unifican: «Municipio Santa Cruz de la Sierra» y «Santa Cruz de La Sierra» son Santa Cruz de la Sierra. Se leen todas las grafías, ningún lugar sale dos veces y la columna ciudad trae la canónica. «Santa Cruz» a secas (el departamento, que el dato también usa como localidad: 27 filas) es una grafía propia y no se lee como Santa Cruz de la Sierra mientras esa equivalencia no se mida.'],
                 ['familia', 'Una o varias familias, separadas por coma, hasta 60; las que existen están en /api/v1/catalogos/familias, y son nombres de la base como FARMACIA, no el plural («Farmacias» da 400 con la sugerencia). Sin ella, todas.'],
                 ...PAGINA,
               ]}

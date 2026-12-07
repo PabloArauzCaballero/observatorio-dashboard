@@ -9,6 +9,8 @@
  * Puro —sin servidor ni navegador— para usarlo en los dos lados y probarlo.
  */
 
+import { celdaCsv } from '@/lib/csv-seguro';
+
 export type Celda = string | number | null;
 
 export interface Tabla {
@@ -47,11 +49,8 @@ export function tabla(
 }
 
 function campoCsv(valor: Celda): string {
-  if (valor === null) return '';
-  const texto = String(valor);
-  // Una celda que empieza con = + - @ la ejecuta una planilla como fórmula.
-  const seguro = /^[=+\-@]/.test(texto) && !/^-?\d/.test(texto) ? `'${texto}` : texto;
-  return /[",\n;]/.test(seguro) ? `"${seguro.replace(/"/g, '""')}"` : seguro;
+  // La regla de fórmulas es la de todo el sitio (`lib/csv-seguro.ts`).
+  return celdaCsv(valor);
 }
 
 /**
