@@ -148,17 +148,23 @@ const firmar = (payload: string, secret: string | Buffer): string =>
 /**
  * El secreto de la cookie de cliente.
  *
- * `CUENTA_SESSION_SECRET` si existe; si no, uno derivado del secreto del portal
- * con una etiqueta propia. Derivado y no el mismo: una cookie de cliente nunca
- * puede pasar por una de operador, ni al revés, aunque las dos salgan de la
- * misma variable. `null` es «este despliegue no tiene cuentas».
+ * `CUENTA_SESSION_SECRET` es el nombre canónico; `SUBSCRIBER_SESSION_SECRET` se
+ * acepta como alias porque así lo nombra el plan de monetización. Si las dos
+ * están, manda la canónica. Si ninguna sirve (menos de 32 caracteres), uno
+ * derivado del secreto del portal con una etiqueta propia. Derivado y no el
+ * mismo: una cookie de cliente nunca puede pasar por una de operador, ni al
+ * revés, aunque las dos salgan de la misma variable. `null` es «este despliegue
+ * no tiene cuentas».
  */
 export function deriveCustomerSecret(env: {
   CUENTA_SESSION_SECRET?: string | undefined;
+  SUBSCRIBER_SESSION_SECRET?: string | undefined;
   ADMIN_SESSION_SECRET?: string | undefined;
 }): string | null {
-  const propio = env.CUENTA_SESSION_SECRET?.trim();
-  if (propio && propio.length >= 32) return propio;
+  for (const candidato of [env.CUENTA_SESSION_SECRET, env.SUBSCRIBER_SESSION_SECRET]) {
+    const propio = candidato?.trim();
+    if (propio && propio.length >= 32) return propio;
+  }
   const admin = env.ADMIN_SESSION_SECRET;
   if (!admin || admin.length < 32) return null;
   return createHmac('sha256', admin).update('datosbolivia-cuenta-v1').digest('base64url');
@@ -405,26 +411,6 @@ export function billingChanges(body: unknown): Validated<BillingChanges> {
     return { ok: false, field: 'taxId', message: 'El NIT lleva de 3 a 20 cifras, letras o guiones, sin espacios.' };
   }
   return { ok: true, value: { organization, legalName, taxId } };
-}
-
-/**
- * La dirección pública del sitio, para los enlaces que viajan por correo.
- *
- * Sale de la configuración y nunca de la petición: un `Host` alterado haría que
- * el enlace de recuperación de otra persona apuntara a un sitio ajeno y le
- * entregara el token.
- */
-export function siteOrigin(configured: string | undefined): string {
-  const valor = configured?.trim();
-  if (valor) {
-    try {
-      const url = new URL(valor);
-      if (url.protocol === 'https:' || url.protocol === 'http:') return url.origin;
-    } catch {
-      // Una variable mal escrita cae en el dominio de producción.
-    }
-  }
-  return 'https://datosbolivia.com';
 }
 
 /**

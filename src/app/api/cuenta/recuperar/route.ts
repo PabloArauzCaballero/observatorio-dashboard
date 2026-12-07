@@ -5,6 +5,7 @@ import {
   accountsAreConfigured,
   answer,
   foreignOrigin,
+  linkOriginProblem,
   mailAccountLink,
   mailIsConfigured,
   publicSiteOrigin,
@@ -57,6 +58,12 @@ export async function POST(request: Request): Promise<Response> {
   // Sin correo no se pide el enlace: emitirlo anularía el que haya dado un operador y no llegaría a nadie.
   if (!mailIsConfigured()) {
     console.warn('[cuenta] Se pidió recuperar una clave, pero el correo no está configurado: no se emitió el enlace.');
+    return answer(ACEPTADO, 202);
+  }
+
+  // Fuera de producción y sin SITE_ORIGIN el enlace apuntaría a producción; pedir el token anularía el vigente.
+  if (linkOriginProblem()) {
+    console.warn('[cuenta] Se pidió recuperar una clave, pero SITE_ORIGIN no está definida fuera de producción: no se emitió el enlace.');
     return answer(ACEPTADO, 202);
   }
 

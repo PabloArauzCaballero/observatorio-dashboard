@@ -21,8 +21,8 @@ export default async function PrivateLayout({ children }: { children: React.Reac
   if (!session) redirect('/admin/login');
   return (
     <AdminShell
-      environmentId={process.env.ADMIN_ENVIRONMENT_LABEL ?? 'por confirmar'}
-      environmentKnown={Boolean(process.env.ADMIN_ENVIRONMENT_LABEL)}
+      environmentId={process.env.ADMIN_ENVIRONMENT_LABEL?.trim() || 'por confirmar'}
+      environmentKnown={Boolean(process.env.ADMIN_ENVIRONMENT_LABEL?.trim())}
       operator={session.name}
     >
       {children}

@@ -80,14 +80,26 @@ export function bearerMatches(header: string | null | undefined, secret: string)
 
 /* --------------------------------- Fechas --------------------------------- */
 
-/** `YYYY-MM` del instante, en UTC: la misma llave del contador mensual del núcleo. */
+/**
+ * `YYYY-MM` del instante, en hora de La Paz (UTC-4, sin horario de verano): la
+ * llave del contador mensual del núcleo SOLO si el núcleo desplegado lleva el
+ * cambio DIN-06 (mes calendario de La Paz); el núcleo anterior cuenta el mes en
+ * UTC y hasta entonces hay un desfase de 4 h el día 1 (ver
+ * `docs/operacion-cuentas-y-avisos.md`, sección 5). Entre las 00:00 y las 04:00
+ * UTC del día 1 todavía es el mes anterior en La Paz; con UTC el aviso del 80 %
+ * se reclamaría con el mes nuevo.
+ */
 export function monthKey(now: Date): string {
-  return now.toISOString().slice(0, 7);
+  return new Date(now.getTime() + LA_PAZ_OFFSET_MS).toISOString().slice(0, 7);
 }
 
-/** El primer día del mes siguiente, `YYYY-MM-DD` en UTC: cuando el contador vuelve a cero. */
+/**
+ * El primer día del mes siguiente, `YYYY-MM-DD` en La Paz: cuando el contador
+ * vuelve a cero. Es el calendario de La Paz, no el UTC (ver `monthKey`).
+ */
 export function nextMonthStart(now: Date): string {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+  const laPaz = new Date(now.getTime() + LA_PAZ_OFFSET_MS);
+  return new Date(Date.UTC(laPaz.getUTCFullYear(), laPaz.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
 }
 
 /**

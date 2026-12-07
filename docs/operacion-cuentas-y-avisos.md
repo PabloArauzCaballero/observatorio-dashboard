@@ -1,0 +1,173 @@
+# Operación de cuentas, correo y avisos
+
+Guía para quien despliega o vigila el tablero. Nace de la auditoría del 2026-12-06 (hallazgos H-07, H-08, H-10 y H-13). Complementa a `docs/plan-monetizacion-2026-10-27.md` (qué se vende) con lo que hay que configurar para que funcione. Los valores reales viven en Coolify; este repositorio nunca los guarda, y nada de lo que se escribe aquí o en el registro incluye el valor de una variable.
+
+## 1. Dos aplicaciones, un solo código
+
+El mismo repositorio se despliega dos veces en Coolify, y cada una necesita solo parte de las variables:
+
+| | Sitio público `[P]` | Portal `/admin` `[A]` |
+|---|---|---|
+| Qué sirve | `/cuenta`, `/servicios`, la API, los avisos | login de operadores, `/admin/clientes`, `/admin/pedidos`, `/admin/health` |
+| Dominio | `datosbolivia.com` / `test.datosbolivia.com` | uno propio (p. ej. `test.portaladmin.datosbolivia.com`) |
+
+Las dos arrancan, comprueban su propia configuración y escriben en el registro del contenedor lo que está a medias o mal escrito, con el prefijo `[config]`. `/admin/health` repite esa lista (panel «Cuentas, correo y avisos»).
+
+### Variables
+
+«Si falta» es lo que pasa de verdad según el código; ninguna hace caer el sitio.
+
+| Variable | Quién | Para qué | Si falta |
+|---|---|---|---|
+| `SITE_ORIGIN` | P y A | Origen público de los enlaces de correo y del `canonical` (sección 2) | **Obligatoria en TODOS los despliegues** (o `ADMIN_ENVIRONMENT_LABEL=produccion` en producción). Sin ninguna de las dos **no se emite ningún enlace** (503 `ORIGIN_NOT_CONFIGURED`; la recuperación de clave da su 202 mudo), con una sola excepción deliberada: un **operador autenticado** del portal que llega por un host que no es `ADMIN_HOST` (p. ej. la IP cruda por el 3050) recibe el enlace con ese host (sección 2) |
+| `CORE_API_URL` | P y A | Dirección del núcleo | cuentas «no disponibles», avisos 503, el consumo de la API no se cuenta (sin error visible) |
+| `ADMIN_JWT_PRIVATE_KEY` | P y A | Llave RSA privada con la que el tablero firma tokens de 120 s para el núcleo (los saltos de línea pueden ir como `\n`). Va siempre con `CORE_API_URL` | lo mismo, y se apaga el tracking del portal. No quitarla de una aplicación que ya la tiene |
+| `ADMIN_JWT_KEY_ID`, `ADMIN_JWT_ISSUER`, `ADMIN_JWT_AUDIENCE` | P y A | Opcionales; por omisión el id sale de la llave, `observatorio-dashboard` y `observatorio-economico-core`. Deben coincidir con `AUTH_*` del núcleo | se usan los valores por omisión |
+| `SITE_TELEMETRY_SUBJECT` | P | «Quién» es el sitio ante el núcleo | `observatorio-dashboard` |
+| `CUENTA_SESSION_SECRET` | P | Cookie de cliente, 32+ caracteres. **Nombre canónico.** `SUBSCRIBER_SESSION_SECRET` (el del plan) se acepta como alias; si están las dos manda la canónica | sin ninguna de las dos ni `ADMIN_SESSION_SECRET`: nadie puede ingresar a `/cuenta` |
+| `ADMIN_SESSION_SECRET` | A | Cookie de operador, 32+ caracteres | nadie abre sesión en el portal |
+| `ADMIN_OPERATORS` | A | Lista de operadores (sección 4) | el portal queda sin operadores |
+| `ADMIN_HOST` | A | Host del portal, sin esquema | el middleware no hace nada |
+| `ADMIN_PUBLIC_ORIGIN` | A | `https://<ADMIN_HOST>` exacto, sin barra final | no se verifica el origen de las acciones; solo el token CSRF |
+| `ADMIN_ENVIRONMENT_LABEL` | P y A | Etiqueta de la cabecera del portal (`test`, `dev`…). El compose la pasa a las dos aplicaciones, y es lo que separa a test de producción para los enlaces: solo una etiqueta de producción **explícita** (`produccion`, `production`, `prod`, `prd`) cuenta como producción; vacía = entorno desconocido, y cualquier otra (`test`, `dev`…) = pruebas (sección 2) | la cabecera dice «por confirmar» y el entorno se toma por **desconocido**: sin `SITE_ORIGIN` no se emiten enlaces |
+| `RESEND_API_KEY` + `SERVICIOS_CORREO_REMITENTE` | P y A | Correo por Resend. Van juntas; el remitente debe estar verificado | no sale ningún correo: el alta de cuenta muestra el enlace para copiarlo, la recuperación de clave no emite enlace, los avisos responden 503 y no reclaman nada |
+| `AVISOS_SECRET` | P (y A para ver el latido) | Portador de la tarea de avisos (`openssl rand -base64 32`). El portal solo lo manda a una dirección `https://` o a `localhost`: nunca en claro por `http://` a otra máquina | la ruta responde 503 `NOT_CONFIGURED`, ningún aviso sale, y `/admin/health` lo marca |
+| `SERVICIOS_WHATSAPP`, `SERVICIOS_CORREO` | P | Contacto de ventas. **Opcionales**: si existen se muestran | el botón o el enlace no aparecen; el cobro no depende de ellos |
+| `SERVICIOS_QR_URL`, `SERVICIOS_PAGO_BENEFICIARIO`, `SERVICIOS_PAGO_MEDIO` | P | Cobro **solo por Yape**. Tienen valor por omisión en el código y se sobrescriben si se fijan: `/cobro/yape-qr-tarjeta.png`, `Pablo Arauz Caballero` y `Yape` | se usan esos valores. Si el archivo del QR no está en `public/cobro/`, el bloque de pago dice «Pago en configuración» y `/admin/health` lo anota (solo informa) |
+| `SERVICIOS_CORREO_OPERADOR` | P | Buzón que recibe el aviso de cada pedido nuevo. **Opcional** | nadie recibe el aviso: `/admin/health` lo señala (aviso `operator-mailbox-missing`); la cola `/admin/pedidos` del portal sigue funcionando |
+| `PROXY_SALTOS` | P y A | Proxies propios delante (límite por IP); 0 = no se lee ninguna cabecera y todos cuentan como `sin-ip`. **La declara `fix/api-v1-limites` (#25)** en el compose y en `.env.example`, una sola vez (una clave duplicada hace inválido el YAML del compose) | 1 |
+
+`.env.example` repite esta tabla comentada y `docker-compose.coolify.yml` pasa todas al contenedor (esa lista es cerrada: una variable que no está en el compose no llega al contenedor aunque se cargue en la interfaz de Coolify).
+
+## 2. El origen público de los enlaces (H-07)
+
+Los enlaces que recibe un cliente (activar cuenta, recuperar clave, invitar a un miembro, avisos) y el `canonical` salen de **un solo resolvedor**: `src/lib/cuenta/origen.ts`. Antes había tres, con prioridades distintas.
+
+Prioridad, de la primera variable con un valor válido a la última:
+
+1. **`SITE_ORIGIN`**: la canónica. Se lee al arrancar el contenedor: cambiarla en Coolify y reiniciar basta.
+2. `AVISOS_SITIO_URL`: el nombre anterior de los avisos.
+3. `NEXT_PUBLIC_SITE_URL`: la de antes de este cambio. Next la graba al construir la imagen, así que cambiarla sin reconstruir no hace nada. Solo es respaldo.
+
+Un valor válido es una dirección `https://…` (o `http://…`, para una IP cruda). Se normaliza a origen: sin ruta ni barra final. Un host sin esquema se toma como https. Cualquier otra cosa (`javascript:`, un texto suelto) se ignora y el arranque lo dice (`origin-ignored-…`).
+
+Sin ninguna válida:
+
+- el portal (operador autenticado) usa el host por el que llegó el operador (`source: 'request'`), **salvo** que sea `ADMIN_HOST`: un enlace al dominio del portal llevaría al cliente al formulario de operadores. **Es una excepción deliberada a «falla cerrado»**: `source: 'request'` no se bloquea, porque quien lo decide es una persona autenticada y no una petición anónima, y porque la IP cruda de Contabo no tiene otra dirección que ofrecer. Solo cubre las acciones de `/admin` (crear cuenta, emitir enlace); la recuperación de clave, las invitaciones y los avisos nunca la usan. Está probada con cabecera `Host` no-portal en `tests/unit/enlaces-sin-origen.test.mjs`;
+- todo lo demás cae en `https://datosbolivia.com` (`source: 'default'`). Eso solo sale en un enlace si el entorno **declara** ser producción (`NODE_ENV=production` y `ADMIN_ENVIRONMENT_LABEL` = `produccion`/`production`/`prod`/`prd`); entonces el arranque avisa (`origin-default`, aviso) de que conviene fijar `SITE_ORIGIN`. En cualquier otro caso —test, desarrollo **o una etiqueta vacía (entorno desconocido)**— **falla cerrado**: no se emite el enlace (ver abajo) y el arranque y `/admin/health` escriben `origin-default` como **error**, con el texto de lo que hay que fijar, si hay núcleo o correo configurados.
+
+**`SITE_ORIGIN` es obligatoria en TODOS los despliegues, producción incluida** (alternativa solo en producción: `ADMIN_ENVIRONMENT_LABEL=produccion`). En test, `SITE_ORIGIN=https://test.datosbolivia.com` en las dos aplicaciones. Sin eso, recuperar la clave y las invitaciones mandarían al cliente a producción, donde su cuenta no existe (cada servidor tiene su base): por eso no se emite nada.
+
+**Qué es «producción» y qué pasa si no lo es.** Las imágenes de test y de producción corren las dos con `NODE_ENV=production`, así que ese valor solo descarta el desarrollo local. Lo que separa a test de producción es `ADMIN_ENVIRONMENT_LABEL` (el compose la pasa a las dos aplicaciones): solo una etiqueta de producción explícita (`produccion`, `production`, `prod`, `prd`) es producción; una etiqueta vacía es un entorno desconocido y cualquier otra (`test`, `dev`…) es un entorno de pruebas. Con el origen predeterminado y sin esa declaración:
+
+- `POST /api/servicios/avisos` responde 503 `ORIGIN_NOT_CONFIGURED` **antes de reclamar nada**, y el latido lo marca como falla;
+- `/admin/clientes` (crear cuenta, emitir enlace), la invitación de miembros y la recuperación de clave **no emiten** el enlace (503 `ORIGIN_NOT_CONFIGURED`, o el 202 genérico en la recuperación, que registra el motivo): se comprueba antes de crear la cuenta o pedir el token, porque emitirlo anula el anterior.
+
+Un despliegue sin `SITE_ORIGIN` **y sin etiqueta de producción explícita** (test, o producción mal configurada) no emite enlaces: fijar una de las dos. La única excepción es la del operador autenticado de `/admin` llegado por un host distinto de `ADMIN_HOST` (arriba): el enlace sale con ese host, que puede no ser el que verá el cliente; fijar `SITE_ORIGIN` lo evita. La petición anónima nunca decide el origen: un `Host` alterado haría que el enlace de recuperación de otra persona apuntara a un sitio ajeno.
+
+El `Dockerfile` declara `ARG SITE_ORIGIN` y `ARG NEXT_PUBLIC_SITE_URL` en la etapa de construcción, vacíos por omisión, para que una página que Next llegara a prerenderizar no fije su `canonical` con producción y para que `NEXT_PUBLIC_SITE_URL` pueda llegar al `docker build`. Los enlaces de correo no dependen de eso. No son secretos y no se debe declarar ningún secreto como `ARG`.
+
+Fuera de este cambio, y con el dominio de producción escrito en el código: `src/lib/api-v1/auth.ts` (el enlace del 402) y `src/app/api/v1/openapi.json/route.ts` (`servers`). Esos archivos son del carril de la API.
+
+## 3. El portal en dominio propio (H-08)
+
+Con `ADMIN_HOST`, el middleware (`src/middleware.ts`, decisión en `src/lib/admin/portal-host.ts`) manda todo lo que no sea del portal a `/admin/login`. Excepción añadida: `/cuenta/activar`, `/cuenta/recuperar` y sus rutas `/api/cuenta/activar` y `/api/cuenta/recuperar` **ya no rebotan**. Si un enlace llegara al host del portal, el cliente ve su página y no el login de operadores.
+
+Contrato con `fix/api-v1-limites` (#25): ese PR agrega, como **primera sentencia** de `middleware()`, el 405 en JSON de los métodos que `/api/v1` no admite (`if (path.startsWith('/api/v1') && !V1_METHODS.has(request.method)) return methodNotAllowedResponse(request.method);`). Aquí la firma ya es `NextResponse | Response` y el portal se decide con `portalDecisionFor` después de esa línea; al fusionar, el 405 va antes y no hay nada más que cambiar (`tests/unit/middleware.test.mjs` lo comprueba sobre el archivo integrado). Una cabecera `X-Forwarded-Proto` que no sea `http` o `https`, o un puerto fuera de rango en `X-Forwarded-Host`, ya no producen un 500: lo primero cae en `https`, lo segundo no redirige.
+
+Es una red de seguridad, no el camino normal: con `SITE_ORIGIN` fijada, el enlace que se manda al cliente (`linkFor` en `src/lib/cuenta/admin.ts`) apunta al sitio público y nunca al host del operador. Después de fijar la contraseña el servidor responde `volver: '/cuenta'` (si la sesión del cliente queda abierta) o `/cuenta/ingresar?listo=1`, y el formulario hace `router.replace(volver)`; en el host del portal ambas rutas **sí** rebotan a `/admin/login`: no se abrió el resto del área de cliente a propósito. No ocurre con `SITE_ORIGIN` bien puesta, porque entonces el enlace (y con él la redirección) vive en el sitio público. Por eso el enlace debe salir con el origen público, y `SITE_ORIGIN` **no puede tener el mismo host y puerto que `ADMIN_HOST` ni que `ADMIN_PUBLIC_ORIGIN`**: la revisión de arranque y `/admin/health` lo marcan como error (`origin-is-portal`). Se compara el host Y el puerto (el escrito o el de omisión del esquema, 80/443): sitio y portal en la misma IP con puertos distintos (`http://IP:3050` y `http://IP:3051`) son dos servicios y no es error. Un `ADMIN_HOST` sin puerto vale para todos los puertos de ese host (el middleware compara el host de la petición sin su puerto), así que con él cualquier puerto del mismo host coincide.
+
+## 4. `ADMIN_OPERATORS` (H-10)
+
+JSON de una sola línea, una lista. Cada entrada: `subject`, `name`, `roles`, `salt`, `digest`. El `digest` es `scrypt(clave, salt, 64 bytes)` en hexadecimal. Generar el par sin dejar la clave en ningún archivo:
+
+La clave se lee de la entrada estándar: como argumento de `node -e` quedaría en el historial del shell y en la lista de procesos. `read -rs` no la muestra ni la guarda, y `printf` es una orden interna del shell, así que tampoco aparece como argumento:
+
+```sh
+read -rs CLAVE; printf %s "$CLAVE" | node -e "const c=require('node:crypto');let p='';process.stdin.on('data',d=>p+=d).on('end',()=>{const s=c.randomBytes(16).toString('hex');console.log(JSON.stringify({salt:s,digest:c.scryptSync(p,s,64).toString('hex')}))})"; unset CLAVE
+```
+
+Ejemplo (valores inventados):
+
+```json
+[{"subject":"pablo","name":"Pablo","roles":["SUBSCRIPTION_ADMIN"],"salt":"0f3a…","digest":"9be1…"}]
+```
+
+El rol `SUBSCRIPTION_ADMIN` es el que exige el núcleo en `/admin/clientes` y `/admin/pedidos`; sin él, 403. Va en el `ADMIN_OPERATORS` **del portal**, no del sitio público.
+
+Una lista mal escrita ya no deja el portal vacío en silencio. Antes, un JSON roto se leía como lista vacía sin decir nada. Ahora:
+
+- el ruido tiene un límite: es el registro de arranque y `/admin/health`, no una alerta activa; si nadie abre `/admin/health` ni lee el registro, un `ADMIN_OPERATORS` roto solo se nota porque nadie puede entrar. Al arrancar, el registro dice `[config] operators-unusable: …` (error) si no es JSON, no es una lista o ninguna entrada sirve, y `operators-partial` (aviso) si algunas entradas se descartaron, con su posición; nunca el contenido, que lleva sales y digests;
+- `/admin/health` muestra el estado en el panel «Cuentas, correo y avisos» (si nadie puede entrar, solo el registro lo cuenta, porque `/admin/health` requiere sesión);
+- sigue sin tumbar el sitio público: el portal rechaza a todos, pero el informe se sirve.
+
+## 5. Avisos por correo: la tarea programada (H-13)
+
+Tres avisos salen solos, cada uno una vez por periodo: consumo al 80 % de la API, vencimiento en 5 días y periodo de gracia. La decisión está en `src/lib/cuenta/avisos-puro.ts`. **Nada en el repositorio ni en CI ejecuta la corrida**: hay que crear la tarea en Coolify, y nadie puede comprobar desde el repositorio que exista.
+
+### El comando
+
+La imagen (`node:22.16.0-bookworm-slim`) **no trae `curl`**; el `HEALTHCHECK` ya usa `node -e fetch(...)` por eso. En **Coolify → aplicación del sitio público → Scheduled Tasks**, contenedor `web`, frecuencia `0 * * * *` (cada hora):
+
+```sh
+node -e "fetch('http://127.0.0.1:3000/api/servicios/avisos',{method:'POST',headers:{authorization:'Bearer '+process.env.AVISOS_SECRET},signal:AbortSignal.timeout(280000)}).then(async r=>{console.log(r.status,await r.text());process.exit(r.ok?0:1)}).catch(e=>{console.error('avisos: fallo la llamada',e&&e.name);process.exit(1)})"
+```
+
+Es el comando que propuso la auditoría con dos ajustes: un plazo de 280 s (la corrida espera 0,6 s entre correos para no rozar el límite de Resend) y `catch`, para que un fallo de red también termine en código 1. `AVISOS_SECRET` se lee del entorno del contenedor, no se escribe en el comando. La tarea va en el sitio público, no en el portal. Si el plazo de la tarea en Coolify es menor que 280 s, igualarlo.
+
+La ruta responde un resumen JSON solo con cifras, sin correos ni identificadores: `candidates`, `due`, `alreadySent`, `sent`, `mailFailed`, `claimFailed` (cada uno por tipo de aviso) y `durationMs`. Códigos de error: 503 `NOT_CONFIGURED` (falta `AVISOS_SECRET`), 503 `CORE_NOT_CONFIGURED`, 503 `MAIL_NOT_CONFIGURED`, 503 `ORIGIN_NOT_CONFIGURED` (sin `SITE_ORIGIN` y sin etiqueta de producción explícita), 502 `CORE_UNAVAILABLE`, 500 `RUN_FAILED` (una excepción: se anota con ese código, sin su mensaje), 401 portador incorrecto.
+
+### Qué pasa si Resend falla (se reintenta)
+
+El aviso se reclama en el núcleo antes de mandar el correo, para que dos corridas a la vez no lo dupliquen. Si Resend falla, el aviso **se devuelve** al núcleo (`/notices/release`) y la corrida de la hora siguiente lo reintenta. Documentos y comentarios anteriores decían que «no se reintenta»: era falso; el código siempre reintentó. Consecuencia que hay que conocer: una dirección que rebota recibe un intento por hora mientras dure la causa del aviso, y eso puede dañar la reputación del remitente. La señal para actuar es `mailFailed` en el resumen de cada corrida y el último fallo de Resend en `/admin/health`. Este cambio **no** limita los reintentos (distinguir una dirección inválida de un fallo global de Resend no es fiable con solo el código HTTP).
+
+### El latido y la alerta
+
+- Cada corrida deja anotado en memoria: hora, resultado, código HTTP, duración y totales. Las que fallan por configuración o por el núcleo se anotan con su código (prueba de que la tarea llega y por qué no avanza). Los 401 no entran como corrida, pero **se cuentan** (solo cuenta y hora, sin IP ni cabeceras; con tope de 10 por hora y por dirección y 100 por hora en total, para que una ráfaga ajena no infle el contador ni tape a la tarea legítima): si la tarea llega con una clave distinta, el latido dice «la ruta SÍ recibió N peticiones con credencial no válida» en lugar de «la tarea no llega».
+- `GET /api/servicios/avisos` con el mismo portador devuelve ese latido y sus hallazgos ya evaluados. Sin `AVISOS_SECRET` responde 503.
+- `/admin/health` (panel «Cuentas, correo y avisos») muestra: última corrida, **falla si hace más de 3 h**, falta de `AVISOS_SECRET` o de núcleo o correo, y el último rechazo de Resend con fecha y código HTTP (`401/403` llave, `402/429` saldo o límite, `422` dominio del remitente). Nunca guarda ni muestra destinatarios.
+- El portal es otra aplicación y no ve la memoria del sitio público: le pregunta con `GET /api/servicios/avisos`, con su propio `AVISOS_SECRET` (el mismo valor) y `SITE_ORIGIN`. Si falta cualquiera de los dos, el panel lo dice en lugar de callar (como «Revisar», sin repetir un «ninguna corrida» que sería un falso positivo: el portal no es quien corre la tarea). Tampoco manda `AVISOS_SECRET` por `http://` a una dirección que no sea esta misma máquina (la IP cruda de Contabo por el 3050 es `http`): en ese caso el panel dice por qué no consulta; usar una dirección `https://` para el sitio público.
+
+Límites:
+
+- El latido vive en memoria y se pierde en cada reinicio o despliegue. Sin corrida anotada, el reloj de las 3 h parte del arranque del proceso; no reemplaza al historial de la tarea en Coolify.
+- Nada **avisa activamente** (no manda correo ni mensaje): hay que abrir `/admin/health`. Quien quiera una alerta activa puede consultar el `GET` desde una sonda externa y alertar si algún hallazgo trae `"level":"bad"`.
+- Solo el consumo de la API genera el aviso del 80 %. El mes del cupo y de la llave del aviso es el de **La Paz** (UTC-4), el mismo que cuenta el núcleo **solo cuando el núcleo desplegado lleva el cambio DIN-06 (mes de La Paz)**. Hoy el núcleo de `dev` cuenta el mes con `date_trunc('month', now() AT TIME ZONE 'UTC')` y solo ese cambio (en el PR #153 del núcleo, en espera) lo pasa a La Paz: sin él, entre las 00:00 y las 04:00 UTC del día 1 el tablero ya está en el mes nuevo y el núcleo todavía en el anterior (desfase de 4 h). **Dependencia declarada: el mes de La Paz del tablero (#27 y las ramas que la contienen) requiere el núcleo con DIN-06 desplegado**; desplegar el tablero antes solo afecta a ese borde de 4 h al inicio de cada mes.
+- La ventana de gracia es de 5 días: si la tarea no corre, el cliente pasa a gratis sin aviso previo.
+
+## 6. Qué comprobar en test tras desplegar
+
+### Orden de despliegue de variables (acción del USUARIO, antes de fusionar o desplegar #27/#28)
+
+Con la política «falla cerrado» (sección 2), un despliegue sin `SITE_ORIGIN` y sin etiqueta de producción explícita **deja de emitir enlaces desde el primer arranque**: `/admin/clientes` (crear cuenta, emitir enlace) y la invitación de miembros responden 503 `ORIGIN_NOT_CONFIGURED`, la recuperación de clave responde su 202 mudo sin enviar nada, y la ruta de avisos responde 503 sin reclamar ninguno. Por eso las variables van **antes** que el código, y en este orden:
+
+1. En Coolify, aplicación del **sitio público** y aplicación del **portal**, de test: `SITE_ORIGIN=https://test.datosbolivia.com`. En producción: `SITE_ORIGIN=https://datosbolivia.com` (o `ADMIN_ENVIRONMENT_LABEL=produccion`). Se leen al arrancar: basta reiniciar, sin reconstruir.
+2. Recién entonces fusionar y desplegar el tablero.
+3. Tras el despliegue, el registro de arranque no debe traer `origin-default` en nivel error, y `/admin/health` no debe mostrarlo.
+
+Lista de lo que debe fijar el usuario (el repositorio no puede hacerlo ni comprobarlo): `SITE_ORIGIN` en las dos aplicaciones de **cada** despliegue (test y producción); `ADMIN_ENVIRONMENT_LABEL` (`test` en test, `produccion` en producción) en las dos; `AVISOS_SECRET` (mismo valor en el sitio y en el portal), `CORE_API_URL` + `ADMIN_JWT_PRIVATE_KEY`, y `RESEND_API_KEY` + `SERVICIOS_CORREO_REMITENTE` donde se quiera que salgan correos; la tarea programada de avisos (sección 5).
+
+No se pudo verificar nada de esto desde el repositorio (Coolify no es legible desde aquí):
+
+1. `SITE_ORIGIN` fijada en las dos aplicaciones; en el registro de arranque no aparece `origin-default`.
+2. Un cliente de prueba: crear la cuenta desde `/admin/clientes` y comprobar que el correo (o el enlace para copiar) apunta al dominio del sitio, no al del portal; abrirlo y fijar la contraseña.
+3. `/cuenta/recuperar` con ese correo: el enlace recibido apunta a test, no a `datosbolivia.com`.
+4. Invitar a un miembro de equipo (plan con varios usuarios): mismo control.
+5. `ADMIN_OPERATORS` con `SUBSCRIPTION_ADMIN`: entrar al portal y abrir `/admin/clientes` sin 403.
+6. La tarea de avisos: ejecutarla una vez a mano desde Coolify y ver la respuesta con cifras; luego `/admin/health` debe mostrar la corrida.
+
+## 7. Cobro solo por Yape: variables y renovación del QR
+
+El único medio de pago es el QR de Yape. No hay variable de banco: la que existía en borradores anteriores se eliminó del código, de `.env.example` y del compose; si quedó cargada en Coolify, borrarla.
+
+| Variable | Por omisión | Qué hace |
+|---|---|---|
+| `SERVICIOS_QR_URL` | `/cobro/yape-qr-tarjeta.png` | Imagen del QR; una ruta de `public/` o una dirección `https://` |
+| `SERVICIOS_PAGO_BENEFICIARIO` | `Pablo Arauz Caballero` | Nombre que ve el cliente al pagar |
+| `SERVICIOS_PAGO_MEDIO` | `Yape` | El medio que dice el bloque «Cómo pagar» |
+| `SERVICIOS_WHATSAPP`, `SERVICIOS_CORREO` | (ninguno) | Opcionales: contacto de ventas |
+| `SERVICIOS_CORREO_OPERADOR` | (ninguno) | Opcional: buzón del aviso de pedidos nuevos |
+
+El compose pasa las tres primeras **con su valor por omisión**, para que una variable vacía en Coolify no tape al valor del código. Los valores por omisión viven en el código de cobro (`cobro-puro.ts`, rama `fix/cobro-ui`); `DEFAULT_QR_URL` en `src/lib/admin/config-check.ts` debe coincidir con él.
+
+**Renovación del QR.** El QR vigente vence el **06-dic-2028**: reemplazar `public/cobro/yape-qr-tarjeta.png` antes de esa fecha. El archivo lo agrega la rama de cobro, no este PR; mientras no esté, el bloque de pago dice «Pago en configuración» y `/admin/health` lo informa como nota.
