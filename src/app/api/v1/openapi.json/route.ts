@@ -335,7 +335,7 @@ const DOCUMENT = {
           {
             ...list(
               'ciudad',
-              'Obligatorio. La ciudad. Las grafías que el dato trae para una misma ciudad se unifican en la canónica: `Santa Cruz`, `Municipio Santa Cruz de la Sierra` y `Santa Cruz de la Sierra` son la misma; se leen todas las grafías, ningún lugar sale dos veces y la columna `ciudad` trae la canónica.',
+              'Obligatorio. La ciudad. Las grafías que el dato trae para una misma ciudad se unifican en la canónica: `Municipio Santa Cruz de la Sierra`, `Santa Cruz de La Sierra` y `Santa Cruz de la Sierra` son la misma; se leen todas las grafías, ningún lugar sale dos veces y la columna `ciudad` trae la canónica. `Santa Cruz` a secas (el departamento, que el dato también usa como localidad: 27 filas) es una grafía propia y NO se funde con la ciudad, hasta medir el alias.',
               12,
               undefined,
               'ciudades',

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import { readFileSync } from 'node:fs';
 
-import {
+const {
   API_KEY_PATTERN,
   BCB_NOT_AN_INDICATOR,
   DAILY_SERIES_NAMES,
@@ -52,7 +52,7 @@ import {
   toIsoInstant,
   usageLogLine,
   withinRange,
-} from '../../src/lib/api-v1/contrato.ts';
+} = await import('../../src/lib/api-v1/contrato.ts');
 import { PLANS } from '../../src/lib/plans.ts';
 import { STABLECOIN_MARKET_SURVEY } from '../../src/lib/stablecoin-market-survey.ts';
 import {
@@ -67,6 +67,8 @@ import {
   renderTable,
   usageProblems,
 } from '../../scripts/probar-api-v1.mjs';
+
+import './_api-v1-harness.mjs';
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
