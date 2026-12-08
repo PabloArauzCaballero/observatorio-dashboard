@@ -71,8 +71,10 @@ export function respuestaRodeo(
   retryAfter: number,
   limite?: LimiteAgotado,
   request?: Request,
+  /** El texto propio de una ruta cuando el genérico del motivo se queda corto (el mapa de lugares). */
+  mensajePropio?: string,
 ): Response {
-  const mensaje = mensajeRodeo(motivo, retryAfter, limite);
+  const mensaje = mensajePropio ?? mensajeRodeo(motivo, retryAfter, limite);
   const cabeceras = { 'Retry-After': String(retryAfter), 'Cache-Control': 'no-store' };
   if (request && esNavegacion(request)) {
     return new Response([mensaje, '', `Planes: ${SERVICES_PATH}`, ''].join('\n'), {
