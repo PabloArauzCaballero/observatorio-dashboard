@@ -25,10 +25,10 @@ import type { TermMonth, TermTotal } from '@/lib/series';
  * What the country's press has talked about: first across every subject, then
  * inside the one the reader opened.
  *
- * The section is read in that order on purpose. Two hundred watched subjects
+ * The section is read in that order on purpose. Three hundred watched subjects
  * cannot be understood one chart at a time, so the page opens on the whole
  * watchlist at once — the cloud, the subjects most named beside the archive
- * month by month, and then the same twenty-four families twice over, ranked by
+ * month by month, and then the same thirty families twice over, ranked by
  * how much they are named and by how badly they are covered — and only then
  * narrows to a single subject. The two family rankings share a row because
  * they are the same list read two ways, and the finding is where the two
@@ -74,6 +74,12 @@ const FAMILY_LABEL: Record<string, string> = {
   SEGURIDAD: 'Seguridad',
   AMBIENTE: 'Ambiente',
   SOCIAL: 'Social',
+  POLITICA: 'Política',
+  EXTERIOR: 'Relaciones exteriores',
+  JUSTICIA: 'Justicia',
+  DEPORTES: 'Deportes',
+  CULTURA: 'Cultura',
+  MEDIOS: 'Medios y redes',
   ACTIVIDAD: 'Actividad económica',
 };
 
@@ -101,6 +107,12 @@ const FAMILY_ICON: Record<string, IconName> = {
   SEGURIDAD: 'escudo',
   AMBIENTE: 'hoja',
   SOCIAL: 'personas',
+  POLITICA: 'campana',
+  EXTERIOR: 'globo',
+  JUSTICIA: 'balanza',
+  DEPORTES: 'diana',
+  CULTURA: 'gema',
+  MEDIOS: 'ventana',
   ACTIVIDAD: 'tendencia',
 };
 
