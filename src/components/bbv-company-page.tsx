@@ -2,43 +2,49 @@
 
 import { useState } from 'react';
 import { AbiNewsExplorer } from './abi-news-explorer';
+import { BbvYieldsPanel } from './bbv-yields-panel';
 import { FilingExplorer } from './filing-explorer';
 import { OnOpenNotice, useOnOpen } from './on-open';
 import type { CompanyFiling } from '@/lib/series';
 
+type View = 'rates' | 'filings' | 'news';
+
+const VIEWS: ReadonlyArray<readonly [View, string]> = [
+  ['rates', 'Bonos y tasas de rendimiento'],
+  ['filings', 'Hechos relevantes BBV'],
+  ['news', 'Noticias ABI'],
+];
+
 export function BbvCompanyPage() {
-  const [news, setNews] = useState(false);
+  const [view, setView] = useState<View>('rates');
   const [issuer, setIssuer] = useState('');
   return (
     <>
-      <div className="chips bbv-switch" role="group" aria-label="Información de los emisores">
-        <button
-          type="button"
-          className={news ? 'chip' : 'chip chip-on'}
-          aria-pressed={!news}
-          onClick={() => setNews(false)}
-        >
-          Hechos relevantes BBV
-        </button>
-        <button
-          type="button"
-          className={news ? 'chip chip-on' : 'chip'}
-          aria-pressed={news}
-          onClick={() => {
-            setIssuer('');
-            setNews(true);
-          }}
-        >
-          Noticias ABI
-        </button>
+      <div className="chips bbv-switch" role="group" aria-label="Información de la bolsa de valores">
+        {VIEWS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={view === id ? 'chip chip-on' : 'chip'}
+            aria-pressed={view === id}
+            onClick={() => {
+              setIssuer('');
+              setView(id);
+            }}
+          >
+            {label}
+          </button>
+        ))}
       </div>
-      {news ? (
+      {view === 'rates' ? (
+        <BbvYieldsPanel />
+      ) : view === 'news' ? (
         <AbiNewsExplorer key={issuer} initialIssuer={issuer} />
       ) : (
         <Filings
           onReadNews={(code) => {
             setIssuer(code);
-            setNews(true);
+            setView('news');
           }}
         />
       )}
