@@ -11890,3 +11890,253 @@ a {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* Estadística de la zona seleccionada (gráfico del dólar) ------------------- */
+
+.zona-grafico {
+  position: relative;
+}
+
+.zona-grafico .chart-frame {
+  cursor: crosshair;
+  user-select: none;
+}
+
+.zona-guia {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+}
+
+.zona-ficha {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  background: var(--field);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-float);
+  font-size: var(--text-sm);
+}
+
+@media (min-width: 860px) {
+  .zona-ancla .zona-ficha {
+    position: absolute;
+    top: 0;
+    z-index: 30;
+    width: min(54rem, 68%);
+    max-height: 85vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .zona-ficha-right {
+    right: 0;
+  }
+
+  .zona-ficha-left {
+    left: 0;
+  }
+}
+
+.zona-ficha header {
+  position: sticky;
+  top: calc(-1 * var(--s3));
+  z-index: 1;
+  padding-block: var(--s2);
+  margin-top: calc(-1 * var(--s2));
+  background: var(--field);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.zona-ficha header strong {
+  display: block;
+  font-size: var(--text-md);
+}
+
+.zona-ficha header span {
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+}
+
+.zona-acercar {
+  margin-left: auto;
+}
+
+.zona-aviso {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+}
+
+.zona-distribucion {
+  margin: 0;
+}
+
+.zona-distribucion figcaption {
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  margin-bottom: var(--s1);
+}
+
+.zona-distribucion svg {
+  display: block;
+  width: 100%;
+  height: 8rem;
+  overflow: visible;
+  border-bottom: 1px solid var(--rule);
+}
+
+.zona-barra {
+  fill: currentColor;
+  fill-opacity: 0.28;
+}
+
+.zona-barra:hover {
+  fill-opacity: 0.55;
+}
+
+.zona-nucleo,
+.zona-normal {
+  fill: none;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.zona-nucleo {
+  stroke: currentColor;
+}
+
+.zona-normal {
+  stroke: var(--ink-soft);
+  stroke-dasharray: 5 4;
+}
+
+.zona-media,
+.zona-mediana {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.zona-mediana {
+  stroke-dasharray: 1.5 3;
+}
+
+.zona-eje {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.zona-clave {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s3);
+  margin: var(--s1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+}
+
+.zona-clave li span {
+  color: var(--ink-soft);
+}
+
+.zona-clave li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.zona-clave i {
+  width: 0.9rem;
+  height: 0;
+  border-top: 2px solid var(--ink);
+}
+
+.zona-clave .zona-k-barra {
+  height: 0.6rem;
+  border: 0;
+  background: color-mix(in srgb, currentColor 35%, transparent);
+}
+
+.zona-clave .zona-k-nucleo {
+  border-color: currentColor;
+}
+
+.zona-clave .zona-k-normal {
+  border-top-style: dashed;
+  border-color: var(--ink-soft);
+}
+
+.zona-clave .zona-k-mediana {
+  border-top-style: dotted;
+}
+
+.zona-grupos {
+  columns: 3 15rem;
+  column-gap: var(--s4);
+}
+
+.zona-grupo {
+  break-inside: avoid;
+  margin-bottom: var(--s3);
+}
+
+.zona-grupo h4 {
+  margin: 0 0 var(--s1);
+  padding-bottom: 0.2rem;
+  border-bottom: 1px solid var(--rule-strong);
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+}
+
+.zona-grupo dl {
+  margin: 0;
+}
+
+.zona-grupo dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s2);
+  padding: 0.18rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.zona-grupo dt {
+  color: var(--ink-soft);
+}
+
+.zona-grupo dd {
+  margin: 0;
+  text-align: right;
+  white-space: nowrap;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.zona-grupo dd small {
+  display: block;
+  font-weight: 400;
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+}
+
+@media print {
+  .zona-guia,
+  .zona-ancla {
+    display: none;
+  }
+}
