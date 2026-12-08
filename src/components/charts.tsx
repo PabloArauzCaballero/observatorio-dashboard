@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useState } from 'react';
+import { Fragment, useCallback, useState } from 'react';
 import { candleSummary } from '@/lib/candles';
 import type { CandleGrouping, DayCandle } from '@/lib/candles';
 import { additive } from '@/lib/choice';
@@ -27,6 +27,8 @@ import type { NameType, ValueType } from 'recharts/types/component/DefaultToolti
 import { axisDecimals, fittedDomain, tickCountOf } from '@/lib/chart-axis';
 import { celda, useDatosDeFigura } from '@/components/ui/panel-data';
 import { filasDeSeries } from '@/lib/export/datos';
+import { ZoneStatsCard } from './zone-stats-card';
+import type { ZoneMetric } from '@/lib/zone-stats';
 
 /**
  * One chart language for the whole report.
@@ -478,14 +480,32 @@ export interface RangeZoom {
   drag: (label?: unknown) => void;
   finish: () => void;
   reset: () => void;
+  /** Acerca el gráfico a un tramo, por sus rótulos. */
+  apply: (from: string, to: string) => void;
 }
 
-export function useRangeZoom(labels: readonly string[]): RangeZoom {
+export function useRangeZoom(
+  labels: readonly string[],
+  /**
+   * Con esto, soltar el arrastre no acerca: entrega el tramo marcado (o `null` tras un clic) y
+   * quien llama decide. Acercar queda a un paso, con `apply`.
+   */
+  onSelect?: (range: { from: string; to: string } | null) => void,
+): RangeZoom {
   const [anchor, setAnchor] = useState<string | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [range, setRange] = useState<[number, number] | null>(null);
 
   const at = (label: string): number => labels.indexOf(label);
+  /*
+   * `labels` son todas las fechas de la serie, así que sus índices ya son absolutos: un
+   * acercamiento dentro de otro no suma desplazamientos (sumarlos saltaba a otras fechas).
+   */
+  const apply = (from: string, to: string): void => {
+    const low = at(from);
+    const high = at(to);
+    if (low >= 0 && high - low >= 2) setRange([low, high]);
+  };
 
   return {
     zoomed: range !== null,
@@ -511,16 +531,17 @@ export function useRangeZoom(labels: readonly string[]): RangeZoom {
         const edges = [at(anchor), at(cursor)].sort((left, right) => left - right);
         const low = edges[0] ?? -1;
         const high = edges[1] ?? -1;
-        if (low >= 0 && high - low >= 2) {
-          // Indices are into the labels of what is on screen, so a zoom inside
-          // a zoom composes with the one already applied.
-          setRange((held) => (held ? [held[0] + low, held[0] + high] : [low, high]));
-        }
+        const from = labels[low];
+        const to = labels[high];
+        const wide = low >= 0 && high - low >= 2 && from !== undefined && to !== undefined;
+        if (onSelect) onSelect(wide ? { from, to } : null);
+        else if (wide) apply(from, to);
       }
       setAnchor(null);
       setCursor(null);
     },
     reset: () => setRange(null),
+    apply,
   };
 }
 
@@ -3242,6 +3263,7 @@ export function DatedLines({
   yearTicks = false,
   clipOutliers = false,
   cadence,
+  zoneStats,
 }: {
   data: DatedLinePoint[];
   series: readonly DatedLineSeries[];
@@ -3277,6 +3299,11 @@ export function DatedLines({
    * «ene 2008 – ene 2026» en la tabla, como si fuera de enero.
    */
   cadence?: 'year' | 'quarter';
+  /**
+   * Con magnitudes aquí, arrastrar sobre el gráfico marca una zona y abre su ficha estadística
+   * (en vez de acercar directamente; acercar queda como botón de la ficha).
+   */
+  zoneStats?: readonly ZoneMetric<DatedLinePoint>[];
 }) {
   useDatosDeFigura(
     () => ({ unidad: unit, ...filasDeSeries(data, { key: 'date', label: 'Fecha' }, series) }),
@@ -3298,8 +3325,17 @@ export function DatedLines({
         : monthly
           ? longMonth
           : (label: string) => longDate.format(asDate(label));
-  const zoom = useRangeZoom(data.map((point) => point.date));
+  const [zone, setZone] = useState<{ from: string; to: string } | null>(null);
+  const zoom = useRangeZoom(
+    data.map((point) => point.date),
+    zoneStats ? setZone : undefined,
+  );
   const shown = zoom.visible(data);
+  /* La zona vale mientras sus dos fechas sigan en pantalla. */
+  const zoneFrom = zone ? shown.findIndex((row) => row.date === zone.from) : -1;
+  const zoneTo = zone ? shown.findIndex((row) => row.date === zone.to) : -1;
+  const zoneRows = zoneFrom >= 0 && zoneTo > zoneFrom ? shown.slice(zoneFrom, zoneTo + 1) : null;
+  const closeZone = useCallback(() => setZone(null), []);
   const values = shown.flatMap((row) =>
     series.map((one) => row[one.key]).filter((value): value is number => typeof value === 'number'),
   );
@@ -3332,7 +3368,8 @@ export function DatedLines({
     : 54;
 
   const renderTooltip = ({ active, payload, label }: TooltipRender) => {
-    if (!active || !payload?.length || typeof label !== 'string') return null;
+    /* Con la ficha abierta, el emergente del cursor se calla: dos cajas encimadas no se leen. */
+    if (zoneRows || !active || !payload?.length || typeof label !== 'string') return null;
     const point = payload[0]?.payload as DatedLinePoint | undefined;
     if (!point) return null;
     const rows = series
@@ -3350,8 +3387,24 @@ export function DatedLines({
         : 'chart-frame';
 
   return (
-    <div className="chart-stack">
+    <div className={zoneStats ? 'chart-stack zona-grafico' : 'chart-stack'}>
       <ZoomExit zoom={zoom} format={sayLabel} />
+      {zoneStats ? (
+        <div className="zona-guia" data-export="skip">
+          <span>Arrastre sobre el gráfico para ver la estadística de una zona.</span>
+          <button
+            type="button"
+            className="chip"
+            onClick={() => {
+              const from = shown[0]?.date;
+              const to = shown.at(-1)?.date;
+              if (from && to) setZone({ from, to });
+            }}
+          >
+            Estadística de todo lo visible
+          </button>
+        </div>
+      ) : null}
       <div className={frameClass} onContextMenu={(event) => event.preventDefault()}>
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
@@ -3440,10 +3493,37 @@ export function DatedLines({
                 animationEasing={MOTION.easing}
               />
             ))}
+            {zoneRows && zone && !zoom.marking ? (
+              <ReferenceArea
+                x1={zone.from}
+                x2={zone.to}
+                stroke="var(--ink-faint)"
+                fill="var(--ink)"
+                fillOpacity={0.08}
+              />
+            ) : null}
             <ZoomBand zoom={zoom} />
           </ComposedChart>
         </ResponsiveContainer>
       </div>
+      {zoneStats && zoneRows && !zoom.marking ? (
+        <div className="zona-ancla">
+          <ZoneStatsCard
+            rows={zoneRows}
+            metrics={zoneStats}
+            side={(zoneFrom + zoneTo) / 2 < shown.length / 2 ? 'right' : 'left'}
+            onZoom={
+              zoneRows.length > 2 && zoneRows.length < shown.length && zone
+                ? () => {
+                    zoom.apply(zone.from, zone.to);
+                    closeZone();
+                  }
+                : null
+            }
+            onClose={closeZone}
+          />
+        </div>
+      ) : null}
       {/*
        * La clave va también con una sola serie. El panel del dólar real dibuja
        * una línea y su título dice de qué trata el panel, no qué es la línea ni

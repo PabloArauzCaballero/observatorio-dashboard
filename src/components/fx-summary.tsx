@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { DatedLines } from './charts';
 import type { DatedLinePoint, DatedLineSeries } from './charts';
 import { Panel } from '@/components/ui/panel';
+import type { ZoneMetric } from '@/lib/zone-stats';
 
 /**
  * «Resumen» del tipo de cambio: lo que un lector sin formación económica viene a buscar.
@@ -47,6 +48,52 @@ const SERIES: readonly DatedLineSeries[] = [
     emphasis: true,
   },
   { key: 'official', label: 'Dólar oficial (Banco Central)', tone: 'var(--official)' },
+];
+
+const side = (row: DatedLinePoint, key: 'official' | 'parallel'): number | null => {
+  const value = row[key];
+  return typeof value === 'number' ? value : null;
+};
+
+/** Lo que se puede analizar al marcar una zona del gráfico: los dos precios y su distancia. */
+const REGIMEN = {
+  date: '2026-06-27',
+  note: 'La zona cruza el 27 de junio de 2026, cuando el dólar oficial dejó de estar fijo: sus cifras mezclan dos regímenes distintos.',
+};
+const ZONE_METRICS: readonly ZoneMetric<DatedLinePoint>[] = [
+  {
+    key: 'parallel',
+    label: 'Paralelo',
+    tone: 'var(--parallel)',
+    unit: 'Bs por USD',
+    decimals: 2,
+    kind: 'price',
+    read: (row) => side(row, 'parallel'),
+  },
+  {
+    key: 'official',
+    label: 'Oficial',
+    tone: 'var(--official)',
+    unit: 'Bs por USD',
+    decimals: 2,
+    kind: 'price',
+    read: (row) => side(row, 'official'),
+    breakAt: REGIMEN,
+  },
+  {
+    key: 'gap',
+    label: 'Brecha',
+    tone: 'var(--gap)',
+    unit: '% sobre el oficial',
+    decimals: 2,
+    kind: 'ratio',
+    read: (row) => {
+      const official = side(row, 'official');
+      const parallel = side(row, 'parallel');
+      return official && parallel !== null ? (parallel / official - 1) * 100 : null;
+    },
+    breakAt: REGIMEN,
+  },
 ];
 
 const bs = (value: number): string =>
@@ -218,6 +265,8 @@ export function FxSummary({
         </div>
         {rows.length > 1 ? (
           <DatedLines
+            key={range}
+            zoneStats={ZONE_METRICS}
             data={rows}
             series={SERIES}
             unit="Bs por USD"
