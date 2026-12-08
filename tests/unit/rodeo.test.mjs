@@ -1142,6 +1142,12 @@ test('ruta /api/lugares: el 429 por filas lleva la espera real, es de la puerta 
     assert.equal(cuerpo.motivo, 'filas');
     assert.equal(cuerpo.reintentarEnSegundos, 30 * 60);
     assert.match(cuerpo.error, /30 minutos/u);
+    // El cuerpo ya trae el mensaje claro del mapa (el mismo que arma el panel), para quien llama a la API.
+    assert.match(cuerpo.error, /^Se alcanzó el tope gratuito de lugares por hora en el mapa \(20\.000 lugares por hora\)\./u);
+    assert.match(cuerpo.error, /Volverá a haber cupo en unos 30 minutos\./u);
+    assert.match(cuerpo.error, /elegir menos ciudades o un solo rubro/u);
+    assert.doesNotMatch(cuerpo.error, /sigue a la vista/u, 'el cuerpo de la API no habla de un mapa en pantalla');
+    assert.equal(cuerpo.servicios, '/servicios');
     assert.deepEqual(cuerpo.limite, { maximo: 20_000, ventana: 'hora' });
     // Con la entrada de navegación el 429 es texto plano.
     const enlace = await GET(
@@ -1150,6 +1156,7 @@ test('ruta /api/lugares: el 429 por filas lleva la espera real, es de la puerta 
       }),
     );
     assert.match(enlace.headers.get('content-type'), /^text\/plain/u);
+    assert.match(await enlace.text(), /Volverá a haber cupo en unos 30 minutos\./u);
     // Cuarenta rechazos por filas no gastan el cupo de pedidos (120 por hora): se deshacen.
     for (let i = 0; i < 40; i += 1) assert.equal((await llamada()).status, 429);
     let quedan = 0;

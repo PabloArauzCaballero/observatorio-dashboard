@@ -21,8 +21,16 @@ export async function resolve(specifier, context, next) {
 }`),
 );
 
-const { avisoDeLimite, avisoDeError, leerAvisoDeLimite, LimiteError, RUTA_DE_PLANES } =
-  await import('../../src/lib/limite-mensajes.ts');
+const {
+  avisoDeLimite,
+  avisoDeError,
+  avisoDelMapa,
+  cuandoHayCupo,
+  leerAvisoDeLimite,
+  LimiteError,
+  mensajeTopeLugares,
+  RUTA_DE_PLANES,
+} = await import('../../src/lib/limite-mensajes.ts');
 
 test('429 de una ruta del rodeo: usa su mensaje, que ya dice la espera, y la espera en segundos', () => {
   const aviso = avisoDeLimite(
@@ -109,4 +117,135 @@ test('LimiteError lleva el aviso hasta el catch de un panel; otros errores no', 
   assert.equal(avisoDeError(new LimiteError(aviso)), aviso);
   assert.equal(avisoDeError(new Error('HTTP 500')), null);
   assert.equal(avisoDeError('texto'), null);
+});
+
+/* ---------- El mapa de lugares: tope gratuito de lugares por hora ---------- */
+
+const TOPE = { maximo: 20_000, ventana: 'hora' };
+
+test('cuandoHayCupo: minutos hacia arriba hasta el Retry-After', () => {
+  const casos = [
+    [1, 'en un minuto'],
+    [59, 'en un minuto'],
+    [60, 'en un minuto'],
+    [61, 'en unos 2 minutos'],
+    [90, 'en unos 2 minutos'],
+    [3599, 'en unos 60 minutos'],
+    [3600, 'en unos 60 minutos'],
+    [3601, 'en unas 2 horas'],
+    ['120', 'en unos 2 minutos'],
+  ];
+  for (const [segundos, dicho] of casos) assert.equal(cuandoHayCupo(segundos), dicho, String(segundos));
+  for (const sin of [null, undefined, 0, -3, 'mañana', 'Wed, 21 Oct 2026 07:28:00 GMT']) {
+    assert.equal(cuandoHayCupo(sin), 'más tarde', String(sin));
+  }
+});
+
+test('429 del mapa con Retry-After 90: el texto literal, en español llano', () => {
+  assert.equal(
+    mensajeTopeLugares({ status: 429, retryAfter: 90, ...TOPE }),
+    'Se alcanzó el tope gratuito de lugares por hora en el mapa (20.000 lugares por hora). ' +
+      'Volverá a haber cupo en unos 2 minutos. ' +
+      'Cuando vuelva, elegir menos ciudades o un solo rubro pide menos lugares y el cupo rinde más; también puede intentarlo de nuevo más tarde. ' +
+      'Los planes de DatosBolivia.com no tienen este tope e incluyen las descargas completas.',
+  );
+});
+
+test('429 del mapa: la espera sale del Retry-After en los bordes de minuto', () => {
+  const pedido = (retryAfter) => mensajeTopeLugares({ status: 429, retryAfter, ...TOPE });
+  assert.match(pedido(1), /Volverá a haber cupo en un minuto\./u);
+  assert.match(pedido(59), /Volverá a haber cupo en un minuto\./u);
+  assert.match(pedido(60), /Volverá a haber cupo en un minuto\./u);
+  assert.match(pedido(61), /Volverá a haber cupo en unos 2 minutos\./u);
+  assert.match(pedido(3599), /Volverá a haber cupo en unos 60 minutos\./u);
+  assert.match(pedido(3600), /Volverá a haber cupo en unos 60 minutos\./u);
+  assert.match(pedido('90'), /en unos 2 minutos/u);
+});
+
+test('429 del mapa sin Retry-After ni tope: no inventa ni la espera ni la cifra', () => {
+  const mensaje = mensajeTopeLugares({ status: 429 });
+  assert.match(mensaje, /Volverá a haber cupo más tarde\./u);
+  assert.doesNotMatch(mensaje, /\(\d/u);
+  assert.doesNotMatch(mensaje, /minuto/u);
+});
+
+test('429 del mapa: no culpa a quien mira y da las salidas', () => {
+  const mensaje = mensajeTopeLugares({ status: 429, retryAfter: 600, ...TOPE });
+  assert.doesNotMatch(mensaje, /uso normal|abus|excesiv|demasiad/iu);
+  assert.match(mensaje, /elegir menos ciudades o un solo rubro/u);
+  assert.match(mensaje, /intentarlo de nuevo más tarde/u);
+  assert.match(mensaje, /planes de DatosBolivia\.com/u);
+});
+
+test('429 del mapa: lo del mapa que ya cargó solo se dice si hay uno a la vista', () => {
+  const sin = mensajeTopeLugares({ status: 429, retryAfter: 600, ...TOPE });
+  assert.doesNotMatch(sin, /sigue a la vista/u);
+  const con = mensajeTopeLugares({ status: 429, retryAfter: 600, ...TOPE, mapaVisible: true });
+  assert.match(con, /El mapa que ya cargó sigue a la vista\./u);
+  assert.doesNotMatch(con, /selección anterior/u);
+  const vieja = mensajeTopeLugares({
+    status: 429,
+    retryAfter: 600,
+    ...TOPE,
+    mapaVisible: true,
+    seleccionAnterior: true,
+  });
+  assert.match(vieja, /sigue a la vista, aunque es el de la selección anterior\./u);
+});
+
+test('429 del mapa con ventana de un día dice «por día»', () => {
+  const mensaje = mensajeTopeLugares({ status: 429, retryAfter: 7200, maximo: 50_000, ventana: 'dia' });
+  assert.match(mensaje, /tope gratuito de lugares por día/u);
+  assert.match(mensaje, /\(50\.000 lugares por día\)/u);
+});
+
+test('402 del mapa: dice que es de los planes y que se sigue con una vista acotada', () => {
+  const mensaje = mensajeTopeLugares({ status: 402, mapaVisible: true });
+  assert.match(mensaje, /parte de los planes de DatosBolivia\.com/u);
+  assert.match(mensaje, /sigue a la vista/u);
+  assert.doesNotMatch(mensaje, /Volverá a haber cupo/u);
+});
+
+test('otro estado no tiene mensaje especial del mapa', () => {
+  for (const status of [200, 400, 404, 500, 503]) {
+    assert.equal(mensajeTopeLugares({ status, retryAfter: 60, ...TOPE }), null, String(status));
+  }
+});
+
+test('avisoDelMapa: el cuerpo real del 429 por filas se convierte en el mensaje del mapa, con el mapa a la vista', async () => {
+  const cuerpo = {
+    error: 'Se alcanzó el volumen de datos que se sirve a una misma dirección sin plan (20.000 filas por hora).',
+    motivo: 'filas',
+    reintentarEnSegundos: 90,
+    limite: TOPE,
+    servicios: '/servicios',
+  };
+  const respuesta = Response.json(cuerpo, { status: 429, headers: { 'Retry-After': '90' } });
+  const aviso = await leerAvisoDeLimite(respuesta);
+  assert.equal(aviso.motivo, 'filas');
+  assert.deepEqual(aviso.limite, TOPE);
+  const delMapa = avisoDelMapa(aviso, { mapaVisible: true, seleccionAnterior: false });
+  assert.equal(delMapa.tipo, 'tope');
+  assert.equal(delMapa.esperaSegundos, 90);
+  assert.equal(delMapa.planes, '/servicios');
+  assert.equal(
+    delMapa.mensaje,
+    mensajeTopeLugares({ status: 429, retryAfter: 90, ...TOPE, mapaVisible: true }),
+  );
+  assert.match(delMapa.mensaje, /en unos 2 minutos/u);
+  assert.match(delMapa.mensaje, /sigue a la vista/u);
+});
+
+test('avisoDelMapa: el 402 usa el texto del mapa y el tope de pedidos conserva el del servidor', () => {
+  const planes = avisoDeLimite(402, { error: 'Texto del servidor.', servicios: '/servicios' }, null);
+  const delMapa = avisoDelMapa(planes, { mapaVisible: false, seleccionAnterior: false });
+  assert.equal(delMapa.tipo, 'planes');
+  assert.match(delMapa.mensaje, /Dibujar todos los lugares/u);
+  const pedidos = avisoDeLimite(
+    429,
+    { error: 'Se alcanzó el límite de consultas al mapa por hora.', servicios: '/servicios' },
+    '300',
+  );
+  assert.equal(pedidos.motivo, null);
+  assert.equal(avisoDelMapa(pedidos, { mapaVisible: true, seleccionAnterior: false }), pedidos);
 });
