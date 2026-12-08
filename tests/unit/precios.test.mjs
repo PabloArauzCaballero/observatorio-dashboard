@@ -209,6 +209,8 @@ const EXCLUIDOS_YAPE = new Map([
   // «Efectivo» en el sentido de «vigente»: estado efectivo, tema efectivo.
   ['src/components/admin/clientes.tsx', /estado guardado, no el efectivo/u],
   ['src/components/theme-toggle.tsx', /tema efectivo/u],
+  // Nombre de un instrumento de la bolsa (DPF), no una forma de pago.
+  ['src/lib/bbv-yields.ts', /plazo fijo/u],
   ['src/lib/cuenta/admin.ts', /estado efectivo/u],
   ['src/app/admin/(private)/downloads/page.tsx', /transferencia completa/u],
 ]);
